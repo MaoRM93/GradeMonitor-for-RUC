@@ -75,6 +75,7 @@ class FeatureGateService {
   static const String flag1065DeveloperNotice = 'Flag-1065';
   static const String flag1066KillSwitch = 'Flag-1066';
   static const String flag1067AbuseGuard = 'Flag-1067';
+  static const String flag1068GithubContent = 'Flag-1068';
 
   static const String flag1070GradesCache = 'Flag-1070';
   static const String flag1071RankCache = 'Flag-1071';

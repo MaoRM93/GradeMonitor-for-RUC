@@ -7,6 +7,8 @@ import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../../backend/storage/feature_gates_storage.dart';
+import '../../backend/storage/telemetry_channel.dart';
 import '../../core/constants/api_path.dart';
 import '../../core/constants/api_token.dart';
 import '../logger/app_logger.dart';
@@ -444,23 +446,28 @@ class UpdateService {
       // 首次尝试 + 最多 3 次重试
       for (int attempt = 0; attempt <= _maxRetries; attempt++) {
         try {
-          final releases = await _fetchReleaseList();
-          if (releases == null) throw Exception('GitHub Release 列表读取失败');
-          if (releases.isEmpty) {
-            return const UpdateCheckResult(ok: false, error: '仓库暂未发布任何版本');
-          }
-          // 模拟 /releases/latest：仅取最新正式应用发布，永不把控制配置、
-          // 红蓝屏或广播 Release 当作安装包更新。
-          Map<String, dynamic>? data;
-          for (final item in releases) {
-            final tag = (item['tag_name'] ?? '').toString();
-            final isPre = item['prerelease'] == true || item['draft'] == true;
-            if (!isPre &&
-                !isKillSwitchTag(tag) &&
-                !isNoticeSeriesTag(tag) &&
-                !isGateConfigTag(tag)) {
-              data = item;
-              break;
+          // 1) 主通道：优先读取扩展更新元数据
+          Map<String, dynamic>? data = await _fetchPrimaryLatestUpdate();
+
+          // 2) 兜底通道：主通道未配置、不可达或验签未通过时回退到 GitHub Releases
+          if (data == null) {
+            final releases = await _fetchReleaseList();
+            if (releases == null) throw Exception('GitHub Release 列表读取失败');
+            if (releases.isEmpty) {
+              return const UpdateCheckResult(ok: false, error: '仓库暂未发布任何版本');
+            }
+            // 模拟 /releases/latest：仅取最新正式应用发布，永不把控制配置、
+            // 红蓝屏或广播 Release 当作安装包更新。
+            for (final item in releases) {
+              final tag = (item['tag_name'] ?? '').toString();
+              final isPre = item['prerelease'] == true || item['draft'] == true;
+              if (!isPre &&
+                  !isKillSwitchTag(tag) &&
+                  !isNoticeSeriesTag(tag) &&
+                  !isGateConfigTag(tag)) {
+                data = item;
+                break;
+              }
             }
           }
           if (data == null) {
@@ -669,16 +676,91 @@ class UpdateService {
     return future.whenComplete(() => _noticeInFlight = null);
   }
 
+  /// 拉取并轻校验主通道更新元数据。
+  ///
+  /// 仅当 `tag_name` 非空、属于正式版本号、且附带的任何签名清单均能通过内置公钥校验时返回；
+  /// 否则返回 null 让调用方回退到 GitHub Releases。
+  Future<Map<String, dynamic>?> _fetchPrimaryLatestUpdate() async {
+    final latest = await TelemetryChannel.fetchLatestManifest();
+    if (latest == null) return null;
+    final tag = (latest['tag_name'] ?? '').toString().trim();
+    if (tag.isEmpty ||
+        isKillSwitchTag(tag) ||
+        isNoticeSeriesTag(tag) ||
+        isGateConfigTag(tag)) {
+      return null;
+    }
+    final body = (latest['body'] ?? '').toString();
+    final manifests = UpdateVerifier.parseManifests(body);
+    if (manifests.isNotEmpty) {
+      var anyOk = false;
+      for (final m in manifests) {
+        final res = await UpdateVerifier.verify(m);
+        if (res.ok) {
+          anyOk = true;
+          break;
+        }
+      }
+      if (!anyOk) {
+        _log.warning('主通道更新清单签名校验未通过，回退默认源');
+        return null;
+      }
+    }
+    return latest;
+  }
+
+  bool _gateEnabled(String flagId) {
+    if (FeatureGateService.instance.loaded) {
+      return FeatureGateService.instance.isEnabled(flagId);
+    }
+    return FeatureGatesStorage.gateEnabled(flagId);
+  }
+
   Future<void> _runReleaseNoticeCheck() async {
     try {
-      final releases = await _fetchReleaseList();
-      if (releases == null) return; // 网络失败：保守地保持现状
+      await FeatureGateService.instance.ensureLoaded(force: true);
+      List<_NoticeCandidate>? candidates;
+
+      // 1) 主通道：加密配置（与开关拉取共用同一份缓存）
+      final snapshot = await TelemetryChannel.fetchTelemetry();
+      if (snapshot != null) {
+        candidates = <_NoticeCandidate>[
+          for (final item in snapshot.notices)
+            _NoticeCandidate(
+              tag: item.tag,
+              title: item.title,
+              body: item.body,
+              kindHint: item.kind,
+            ),
+        ];
+      } else {
+        // Flag-1068：关闭后不再通过 GitHub 获取除检查更新外的远程内容
+        if (!_gateEnabled(FeatureGateService.flag1068GithubContent)) {
+          return;
+        }
+        // 2) 兜底通道：GitHub Releases（过渡期兼容）
+        final releases = await _fetchReleaseList();
+        if (releases == null) return; // 双源均网络失败：保守地保持现状
+        candidates = <_NoticeCandidate>[
+          for (final raw in releases)
+            _NoticeCandidate(
+              tag: (raw['tag_name'] ?? '').toString(),
+              title: (raw['name'] ?? '').toString().trim(),
+              body: (raw['body'] ?? '').toString().trim(),
+            ),
+        ];
+      }
+
       final probes = await Future.wait([
-        _probeReleaseFromList(releases, killSwitchVersion, kind: 'red'),
-        _probeReleaseFromList(releases, killSwitchVersionFallback, kind: 'red'),
-        _probeReleaseFromList(releases, developerNoticeVersion, kind: 'blue'),
-        _probeReleaseFromList(
-          releases,
+        _probeNoticeCandidate(candidates, killSwitchVersion, kind: 'red'),
+        _probeNoticeCandidate(
+          candidates,
+          killSwitchVersionFallback,
+          kind: 'red',
+        ),
+        _probeNoticeCandidate(candidates, developerNoticeVersion, kind: 'blue'),
+        _probeNoticeCandidate(
+          candidates,
           legacyBroadcastDisableVersion,
           kind: 'disable114',
         ),
@@ -769,7 +851,7 @@ class UpdateService {
           legacyDisable.exists == true) {
         broadcastNotices.value = const [];
       } else {
-        await _checkBroadcast(releases);
+        await _checkBroadcastCandidates(candidates);
       }
     } catch (e) {
       // 任何异常都不改界面：宁可这次不弹，也不误弹/误清
@@ -777,20 +859,19 @@ class UpdateService {
     }
   }
 
-  /// 在 114 号段里找最多三条待广播的 Release，同时展示到右上角。
-  ///
-  /// 用列表接口一次取回全部 Release：号段 tag 是按需新增/删除的，
-  /// 没有固定名称可逐个探测。列表为空或网络异常时**不动**界面，
-  /// 已展示的卡片不会被莫名其妙撤掉。
-  Future<void> _checkBroadcast(List<Map<String, dynamic>> releases) async {
+  /// 在通知候选项里找最多三条待广播条目，同时展示到右上角。
+  Future<void> _checkBroadcastCandidates(
+    List<_NoticeCandidate> candidates,
+  ) async {
     try {
       final hits = <ReleaseNotice>[];
-      for (final raw in releases) {
-        final tag = _normalizeVersion((raw['tag_name'] ?? '').toString());
-        if (!isBroadcastTag(tag)) continue;
-        // 广播同样必须验签：列表接口是匿名可读的，只有签名能把
-        // 「拥有仓库写权限」与「能让用户看到这条广播」绑定起来。
-        final rawBody = (raw['body'] ?? '').toString().trim();
+      for (final raw in candidates) {
+        final tag = _normalizeVersion(raw.tag);
+        final isBroadcast =
+            isBroadcastTag(tag) || raw.kindHint == 'broadcast';
+        if (!isBroadcast) continue;
+        // 广播同样必须验签：只有签名能把「拥有私钥」与「能让用户看到这条广播」绑定起来。
+        final rawBody = raw.body.trim();
         final verified = await _verifyNotice(tag, rawBody, 'broadcast');
         if (verified == null) {
           _log.warning('广播 $tag 缺少有效签名，跳过');
@@ -805,7 +886,7 @@ class UpdateService {
         hits.add(
           ReleaseNotice(
             kind: NoticeKind.broadcast,
-            title: (raw['name'] ?? '').toString().trim(),
+            title: raw.title,
             body: verified,
             tag: tag,
           ),
@@ -838,36 +919,36 @@ class UpdateService {
     }
   }
 
-  /// 从共享 Release 列表中探测固定通知 tag。列表请求失败时调用方保持现状；
-  /// 成功列表中不存在即是确定的“已删除”。
-  Future<_TagProbe> _probeReleaseFromList(
-    List<Map<String, dynamic>> releases,
+  /// 从通知候选项列表中探测固定通知 tag。
+  Future<_TagProbe> _probeNoticeCandidate(
+    List<_NoticeCandidate> candidates,
     String tag, {
     required String kind,
   }) async {
     try {
-      Map<String, dynamic>? item;
-      for (final release in releases) {
-        if ((release['tag_name'] ?? '').toString() == tag) {
-          item = release;
+      _NoticeCandidate? item;
+      for (final candidate in candidates) {
+        if (candidate.tag == tag &&
+            (candidate.kindHint == null || candidate.kindHint == kind)) {
+          item = candidate;
           break;
         }
       }
       if (item == null) return const _TagProbe(exists: false);
-      final body = (item['body'] ?? '').toString().trim();
+      final body = item.body.trim();
       final verified = await _verifyNotice(tag, body, kind);
       if (verified == null) {
-        _log.warning('Release $tag 缺少有效签名，按未生效处理');
+        _log.warning('通知 $tag 缺少有效签名，按未生效处理');
         return const _TagProbe(exists: null);
       }
       return _TagProbe(
         exists: true,
-        title: (item['name'] ?? '').toString().trim(),
+        title: item.title,
         body: verified,
       );
     } catch (e) {
       // 超时 / 连接失败 / 5xx：无法判定，绝不当作删除
-      _log.warning('Release $tag 查询失败（保持原状态）: $e');
+      _log.warning('通知 $tag 查询失败（保持原状态）: $e');
       return const _TagProbe(exists: null);
     }
   }
@@ -1198,6 +1279,20 @@ class UpdateService {
     final s = _normalizeVersion(version);
     return s.split('.').map((p) => int.tryParse(p.trim()) ?? 0).toList();
   }
+}
+
+class _NoticeCandidate {
+  final String tag;
+  final String title;
+  final String body;
+  final String? kindHint;
+
+  const _NoticeCandidate({
+    required this.tag,
+    required this.title,
+    required this.body,
+    this.kindHint,
+  });
 }
 
 /// 单个 tag 的探测结果

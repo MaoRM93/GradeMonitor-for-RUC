@@ -87,6 +87,12 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
   /// 正在签发/下发远程开关。
   bool _publishing = false;
 
+  /// 是否启用了扩展发布通道及令牌状态。
+  bool _mirrorChannelEnabled = false;
+  bool _mirrorTokenConfigured = false;
+  String _gateTarget = 'both';
+  String _noticeTarget = 'both';
+
   @override
   void initState() {
     super.initState();
@@ -121,6 +127,70 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
     await _loadFlags();
     await _loadGates();
     await _loadNoticeRecords();
+    await _loadMirrorTokenStatus();
+  }
+
+  Future<void> _loadMirrorTokenStatus() async {
+    try {
+      final resp = await _api.getDeveloperMirrorTokenStatus();
+      final map = resp.data is Map ? resp.data as Map : const {};
+      final enabled = map['enabled'] == true;
+      final configured = map['configured'] == true;
+      if (mounted) {
+        setState(() {
+          _mirrorChannelEnabled = enabled;
+          _mirrorTokenConfigured = configured;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _configureMirrorToken() async {
+    final controller = TextEditingController();
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('配置扩展发布令牌'),
+        content: TextField(
+          controller: controller,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'Access Token（留空并确定可清除）',
+            hintText: '需具备目标发布通道读写权限',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (saved == null || !mounted) return;
+    try {
+      final resp = await _api.setDeveloperMirrorToken(saved);
+      final configured =
+          resp.data is Map && (resp.data as Map)['configured'] == true;
+      if (mounted) {
+        setState(() => _mirrorTokenConfigured = configured);
+        ToastHost().show(
+          (resp.data is Map ? resp.data['message'] : null)?.toString() ??
+              '操作成功',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ToastHost().show(
+          '保存失败：${_api.errorMessage(e, fallback: '请检查开发者登录状态')}',
+        );
+      }
+    }
   }
 
   Future<void> _loadNoticeRecords() async {
@@ -200,6 +270,7 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
         // 下一次 Apply 因复用旧 rev 而收到 400。
         rev: 0,
         push: push,
+        target: _mirrorChannelEnabled ? _gateTarget : 'github',
       );
       if (!mounted) return;
       final data = r.data is Map ? r.data as Map : const {};
@@ -329,6 +400,7 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
         channel: _noticeChannel!,
         title: _noticeTitle.text.trim(),
         body: _noticeBody.text.trim(),
+        target: _mirrorChannelEnabled ? _noticeTarget : 'github',
       );
       if (mounted)
         ToastHost().show(
@@ -368,7 +440,10 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
     if (confirmed != true || !mounted) return;
     setState(() => _recallingNoticeId = id);
     try {
-      final response = await _api.recallDeveloperNotice(id);
+      final response = await _api.recallDeveloperNotice(
+        id,
+        target: _mirrorChannelEnabled ? _noticeTarget : 'github',
+      );
       if (mounted) {
         ToastHost().show(
           (response.data is Map ? response.data['message'] : null)
@@ -491,7 +566,7 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
     onTap: kLockedGateIds.contains(id) ? null : () => _toggleGate(id),
   );
 
-  /// 「功能遥测」卡：58 个功能组开关 + Sign / Reload / Apply。
+  /// 「功能遥测」卡：全部功能组开关 + Sign / Reload / Apply。
   ///
   /// 点按只编辑远程草稿；Sign 只预览签名，Apply 成功后才推送并刷新生效值。
   Widget _gateCardBody() {
@@ -547,21 +622,66 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
           ],
         // 与最后一行按钮之间留出更大的行距，避免误触。
         const SizedBox(height: 22),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            _actionButton('Sign', () => _publishGates(push: false)),
-            const SizedBox(width: 8),
-            _actionButton('Reload', _loadGates),
-            const SizedBox(width: 8),
-            _actionButton(
-              'Apply',
-              () => _publishGates(push: true),
-              icon: Icons.check_rounded,
-              destructive: true,
-            ),
-          ],
+        SizedBox(
+          width: double.infinity,
+          child: Wrap(
+            alignment: _mirrorChannelEnabled
+                ? WrapAlignment.spaceBetween
+                : WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 10,
+            children: [
+              if (_mirrorChannelEnabled)
+                _targetSelector(
+                  value: _gateTarget,
+                  onChanged: (v) => setState(() => _gateTarget = v),
+                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _actionButton('Sign', () => _publishGates(push: false)),
+                  const SizedBox(width: 8),
+                  _actionButton('Reload', _loadGates),
+                  const SizedBox(width: 8),
+                  _actionButton(
+                    'Apply',
+                    () => _publishGates(push: true),
+                    icon: Icons.check_rounded,
+                    destructive: true,
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
+      ],
+    );
+  }
+
+  Widget _targetSelector({
+    required String value,
+    required ValueChanged<String> onChanged,
+  }) {
+    const items = <(String, String)>[
+      ('primary', '主通道'),
+      ('github', 'GitHub'),
+      ('both', '双发'),
+    ];
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final (key, label) in items)
+          ChoiceChip(
+            label: Text(label),
+            selected: value == key,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.compact,
+            onSelected: (selected) {
+              if (selected) onChanged(key);
+            },
+          ),
       ],
     );
   }
@@ -618,6 +738,21 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
             ),
           ),
           const Spacer(),
+          if (_mirrorChannelEnabled) ...[
+            TextButton.icon(
+              onPressed: _configureMirrorToken,
+              icon: Icon(
+                _mirrorTokenConfigured
+                    ? Icons.cloud_done_outlined
+                    : Icons.vpn_key_outlined,
+                size: 17,
+              ),
+              label: Text(
+                _mirrorTokenConfigured ? '扩展令牌已配置' : '配置扩展令牌',
+              ),
+            ),
+            const SizedBox(width: 4),
+          ],
           TextButton.icon(
             onPressed: _disableDeveloper,
             icon: const Icon(Icons.visibility_off_outlined, size: 17),
@@ -670,28 +805,46 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
               decoration: const InputDecoration(labelText: 'Body'),
             ),
             const SizedBox(height: 14),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                OutlinedButton(
-                  onPressed: _noticeReady && !_sendingNotice
-                      ? _previewNotice
-                      : null,
-                  child: const Text('Preview'),
-                ),
-                const SizedBox(width: 8),
-                FilledButton.icon(
-                  onPressed: _noticeReady && !_sendingNotice
-                      ? _sendNotice
-                      : null,
-                  icon: const Icon(Icons.send_rounded, size: 17),
-                  label: const Text('Send'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.error,
-                    foregroundColor: Theme.of(context).colorScheme.onError,
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                alignment: _mirrorChannelEnabled
+                    ? WrapAlignment.spaceBetween
+                    : WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 10,
+                children: [
+                  if (_mirrorChannelEnabled)
+                    _targetSelector(
+                      value: _noticeTarget,
+                      onChanged: (v) => setState(() => _noticeTarget = v),
+                    ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      OutlinedButton(
+                        onPressed: _noticeReady && !_sendingNotice
+                            ? _previewNotice
+                            : null,
+                        child: const Text('Preview'),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.icon(
+                        onPressed: _noticeReady && !_sendingNotice
+                            ? _sendNotice
+                            : null,
+                        icon: const Icon(Icons.send_rounded, size: 17),
+                        label: const Text('Send'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Theme.of(context).colorScheme.error,
+                          foregroundColor: Theme.of(context).colorScheme.onError,
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
         ),

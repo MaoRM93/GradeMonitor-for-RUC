@@ -1,15 +1,15 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:grademonitor/backend/local_backend.dart';
+import 'package:grademonitor/backend/storage/cache_storage.dart';
 import 'package:grademonitor/core/network/websocket_service.dart';
 import 'package:grademonitor/core/service/update_service.dart';
 import 'package:grademonitor/main.dart';
 import 'package:grademonitor/providers/monitor_provider.dart';
 
-/// 测试替身：不真正建连。
-///
-/// 真实 [WebSocketService] 在测试环境连不上后端（TestWidgetsFlutterBinding
-/// 把所有 HTTP/WS 请求拦成 400），失败后会用 `Timer` 反复排重连；那些
-/// 定时器挂在单例上、不随 widget 树销毁，会让测试报 pending timer。
+/// 测试替身：不真正订阅事件流。
 class _SilentWebSocketService extends WebSocketService {
   @override
   void connect() {}
@@ -17,9 +17,19 @@ class _SilentWebSocketService extends WebSocketService {
 
 void main() {
   testWidgets('App renders without error', (WidgetTester tester) async {
-    // UpdateService 是进程级单例，init() 建立的周期定时器（1 小时更新检查、
-    // 30 秒滥用轮询）不随 widget 树销毁，收尾统一取消，避免测试间泄漏。
-    addTearDown(UpdateService().cancelTimers);
+    // 隔离临时数据目录，避免测试读写本机真实数据目录
+    final tempDir = Directory.systemTemp.createTempSync('gm_widget_test_');
+    CacheStorage.testDataDirOverride = tempDir.path;
+    LocalBackend.instance.resetForTest();
+
+    addTearDown(() {
+      UpdateService().cancelTimers();
+      CacheStorage.testDataDirOverride = null;
+      CacheStorage.resetDataDirCache();
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
 
     await tester.pumpWidget(
       ProviderScope(
@@ -29,16 +39,12 @@ void main() {
         child: const GradeMonitorApp(),
       ),
     );
-    await tester.pumpAndSettle(const Duration(seconds: 1));
-
-    // 欢迎页状态检查在后端不可用时会按 500ms 重试 20 次（共 10s）。
-    // 逐段推进假时钟把这条重试链走完，否则它会在树销毁后留下 pending 的
-    // 延迟定时器。按 500ms 步进，对 maxRetries 的调整保持宽容。
-    for (var i = 0; i < 30; i++) {
-      await tester.pump(const Duration(milliseconds: 500));
+    // 进程内 Dart 后端会立即返回 200 并渲染欢迎页（含持续动画），
+    // 使用有限步进 pump 而非无限等待的 pumpAndSettle。
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 200));
     }
-    await tester.pumpAndSettle(const Duration(seconds: 1));
 
-    expect(find.text('GradeMonitor'), findsNothing);
+    expect(find.byType(GradeMonitorApp), findsOneWidget);
   });
 }

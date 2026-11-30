@@ -1,0 +1,494 @@
+/// 自动监控服务。
+///
+/// 1:1 移植自 `backend/service/monitor_service.py`：
+/// 使用纯 Dart 异步循环 + 可取消定时器（非阻塞主 isolate）定时查询成绩/排名，
+/// 与本地缓存对比，检测变化后触发系统通知并广播事件。
+library;
+
+import 'dart:async';
+import 'dart:math';
+
+import 'package:grademonitor/core/logger/app_logger.dart';
+
+import '../storage/cache_storage.dart';
+import '../storage/feature_gates_storage.dart';
+import '../storage/settings_storage.dart';
+import 'grade_service.dart';
+import 'notification_service.dart';
+import 'rank_service.dart';
+
+final AppLogger _logger = AppLogger('backend.service.monitor_service');
+
+/// 监控事件监听回调类型（同步或异步均可）。
+typedef MonitorEventListener = FutureOr<void> Function(
+  Map<String, dynamic> event,
+);
+
+/// 后台自动监控服务（进程内单例）。
+///
+/// 用法：
+/// ```dart
+/// MonitorService.instance.onGradesUpdated = ...;
+/// MonitorService.instance.onRankUpdated = ...;
+/// MonitorService.instance.onEvent = ...;
+/// await MonitorService.instance.start();
+/// ```
+class MonitorService {
+  MonitorService._();
+
+  /// 全局单例。
+  static final MonitorService instance = MonitorService._();
+
+  final Random _random = Random();
+  final List<MonitorEventListener> _listeners = <MonitorEventListener>[];
+
+  bool _running = false;
+  bool _checking = false;
+  int _loopGeneration = 0;
+  Future<void>? _loopFuture;
+  Timer? _sleepTimer;
+  Completer<void>? _sleepCompleter;
+
+  /// 最近一次完成查询的时间（未查询过时为 `null`）。
+  DateTime? lastQueryAt;
+
+  /// 成绩更新回调（用于同步内存缓存与落盘）。
+  void Function(Map<String, dynamic>)? onGradesUpdated;
+
+  /// 排名更新回调（用于同步内存缓存与落盘）。
+  void Function(Map<String, dynamic>)? onRankUpdated;
+
+  /// 事件广播回调（如 `grades_changed` / `rank_changed`）。
+  void Function(Map<String, dynamic>)? onEvent;
+
+  /// 检查前刷新内存缓存回调（允许用户手动编辑 JSON 触发通知）。
+  void Function()? onRefreshCache;
+
+  /// 监控循环是否正在运行。
+  bool get isRunning => _running;
+
+  // ---------- 事件订阅与回调设置 ----------
+
+  /// 注册事件监听器。
+  void addListener(MonitorEventListener callback) {
+    if (!_listeners.contains(callback)) {
+      _listeners.add(callback);
+    }
+  }
+
+  /// 移除事件监听器。
+  void removeListener(MonitorEventListener callback) {
+    _listeners.remove(callback);
+  }
+
+  /// 一次性设置缓存同步回调（对齐 Python `set_cache_callbacks`）。
+  void setCacheCallbacks({
+    required void Function(Map<String, dynamic>) onGradesUpdated,
+    required void Function(Map<String, dynamic>) onRankUpdated,
+    void Function()? onRefreshCache,
+  }) {
+    this.onGradesUpdated = onGradesUpdated;
+    this.onRankUpdated = onRankUpdated;
+    this.onRefreshCache = onRefreshCache;
+  }
+
+  Future<void> _broadcast(Map<String, dynamic> event) async {
+    final eventHook = onEvent;
+    if (eventHook != null) {
+      try {
+        eventHook(event);
+      } catch (_) {}
+    }
+
+    final snapshot = List<MonitorEventListener>.from(_listeners);
+    for (final listener in snapshot) {
+      try {
+        await listener(event);
+      } catch (_) {}
+    }
+  }
+
+  // ---------- 生命周期 ----------
+
+  /// 启动监控循环（防重入：已在运行时直接返回 `true`）。
+  Future<bool> start() async {
+    if (_running) {
+      return true;
+    }
+    _running = true;
+    final generation = ++_loopGeneration;
+    _loopFuture = _loop(generation);
+    _logger.info('监控服务已启动');
+    return true;
+  }
+
+  /// 停止监控循环并立即唤醒/取消休眠定时器。
+  Future<void> stop() async {
+    _running = false;
+    _loopGeneration++;
+    _cancelSleep();
+
+    final pending = _loopFuture;
+    _loopFuture = null;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
+    _logger.info('监控服务已停止');
+  }
+
+  /// 重启监控（设置变更后调用）。
+  Future<bool> restart() async {
+    await stop();
+    return start();
+  }
+
+  /// 返回当前监控状态快照，字段与 Python `/api/monitor/status` 完全一致。
+  Map<String, dynamic> getStatus() {
+    final settings = SettingsStorage.loadSettings();
+    return <String, dynamic>{
+      'auto_monitor_enabled': settings['auto_monitor_enabled'] == true,
+      'rank_monitor_enabled': settings['rank_monitor_enabled'] == true,
+      'interval_seconds': _parseInterval(settings['interval_seconds']),
+      'start_time': (settings['start_time'] ?? '08:00').toString(),
+      'end_time': (settings['end_time'] ?? '22:00').toString(),
+      'is_running': _running,
+      'last_query_at': lastQueryAt?.toIso8601String(),
+      'total_queries': CacheStorage.loadTotalQueryCount(),
+    };
+  }
+
+  // ---------- 可取消休眠 ----------
+
+  void _cancelSleep() {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    final completer = _sleepCompleter;
+    _sleepCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+  }
+
+  Future<void> _cancellableSleep(Duration duration, int generation) async {
+    if (!_running || generation != _loopGeneration) return;
+    final completer = Completer<void>();
+    _sleepCompleter = completer;
+    _sleepTimer = Timer(duration, () {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    });
+    try {
+      await completer.future;
+    } finally {
+      _sleepTimer?.cancel();
+      _sleepTimer = null;
+      if (identical(_sleepCompleter, completer)) {
+        _sleepCompleter = null;
+      }
+    }
+  }
+
+  // ---------- 监控主循环 ----------
+
+  Future<void> _loop(int generation) async {
+    while (_running && generation == _loopGeneration) {
+      try {
+        final settings = SettingsStorage.loadSettings();
+        final username = (settings['username'] ?? '').toString();
+        final password = (settings['password'] ?? '').toString();
+
+        // 是否为「这台机器安装以来累计的第一次查询」：
+        // 用持久化的累计查询计数判断（stats.json 的 total_queries），
+        // 而不是内存标志位 —— 否则每次开机自启动都会被当成第一次。
+        var isFirstEverQuery = false;
+        try {
+          isFirstEverQuery = CacheStorage.loadTotalQueryCount() == 0;
+        } catch (_) {
+          isFirstEverQuery = false;
+        }
+
+        // 工作模式：view（仅查看与管理）不自动查询，等下一轮再看。
+        // 界面已经隐藏了开关，这里再兜一层，防止旧配置残留导致后台偷跑。
+        if ((settings['work_mode'] ?? 'full').toString() == 'view') {
+          await _cancellableSleep(const Duration(seconds: 30), generation);
+          continue;
+        }
+
+        // 无凭据时跳过
+        if (username.isEmpty || password.isEmpty) {
+          _logger.info('[自动监控] 无登录凭据，等待 30s 后重试');
+          await _cancellableSleep(const Duration(seconds: 30), generation);
+          continue;
+        }
+
+        // 时间窗口检查（功能组 Flag-1092 可远程关闭时间窗，改为全天查询）
+        final startTime = (settings['start_time'] ?? '08:00').toString();
+        final endTime = (settings['end_time'] ?? '22:00').toString();
+        if (FeatureGatesStorage.gateEnabled('Flag-1092') &&
+            !inTimeWindow(startTime, endTime)) {
+          final now = DateTime.now();
+          final nowStr =
+              '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+          _logger.info(
+            '[自动监控] 当前时间 $nowStr 不在监控时段 $startTime-$endTime 内，等待 60s',
+          );
+          await _cancellableSleep(const Duration(seconds: 60), generation);
+          continue;
+        }
+
+        // 防重入保护：确保同一时刻不会有重叠的查询周期
+        if (_checking) {
+          await _cancellableSleep(const Duration(seconds: 5), generation);
+          continue;
+        }
+
+        var queried = false;
+        final isSimple = (settings['notify_mode'] ?? '详细').toString() == '简洁';
+        final autoMonitorEnabled = settings['auto_monitor_enabled'] == true;
+        final rankMonitorEnabled = settings['rank_monitor_enabled'] == true;
+        final rawInterval = _parseInterval(settings['interval_seconds']);
+
+        _logger.info(
+          '[自动监控] 开始检测: auto_monitor=$autoMonitorEnabled, '
+          'rank_monitor=$rankMonitorEnabled, '
+          'interval=${rawInterval}s',
+        );
+
+        _checking = true;
+        try {
+          // 功能组闸门：Flag-1090 / Flag-1091 可远程静默停掉对应那一路监控
+          if (autoMonitorEnabled &&
+              FeatureGatesStorage.gateEnabled('Flag-1090')) {
+            await _checkGrades(username, password, isSimple: isSimple);
+            queried = true;
+          }
+
+          if (!_running || generation != _loopGeneration) {
+            break;
+          }
+
+          // 排名监控
+          if (rankMonitorEnabled &&
+              FeatureGatesStorage.gateEnabled('Flag-1091')) {
+            await _checkRank(username, password, isSimple: isSimple);
+            queried = true;
+          }
+        } finally {
+          _checking = false;
+        }
+
+        if (!_running || generation != _loopGeneration) {
+          break;
+        }
+
+        if (queried) {
+          CacheStorage.incrementQueryCount();
+        }
+
+        lastQueryAt = DateTime.now();
+
+        // 首次安装后的第一个查询必须「立刻执行」：本轮不进入随机/定时等待，
+        // 直接回到循环顶部继续下一次查询。判断依据是本轮开头读到的持久化
+        // 累计计数是否为 0（见 isFirstEverQuery），本轮已完成
+        // incrementQueryCount()，计数变 1，下一轮就恢复原有的随机/定时逻辑。
+        // 注意：只有本轮真的查询过（queried）才跳过等待，避免两路监控都关闭时
+        // 计数永远为 0 导致空转。
+        if (isFirstEverQuery &&
+            queried &&
+            FeatureGatesStorage.gateEnabled('Flag-1094')) {
+          _logger.info('[自动监控] 首次安装后的首轮查询完成，跳过本轮等待');
+          continue;
+        }
+
+        // 等待下一轮
+        // 安全模式（默认开启）：每轮结束后在设定间隔 ±100 秒内重新
+        // 随机取等待时间，降低固定间隔轮询被风控识别的风险。
+        // 设置文件可能来自旧版本或被手工编辑；运行时再次收紧边界，
+        // 避免负数/零间隔造成对教务系统的紧循环请求。
+        final interval = rawInterval.clamp(60, 86400);
+        final randomEnabled = settings['random_interval_enabled'] != false;
+        int waitSeconds;
+        if (randomEnabled && FeatureGatesStorage.gateEnabled('Flag-1093')) {
+          final jitter = _random.nextInt(201) - 100; // [-100, +100]
+          waitSeconds = max(60, interval + jitter);
+          _logger.info('[自动监控] 安全模式生效，本次实际等待 ${waitSeconds}s');
+        } else {
+          waitSeconds = interval;
+        }
+
+        await _cancellableSleep(Duration(seconds: waitSeconds), generation);
+      } catch (e, st) {
+        if (!_running || generation != _loopGeneration) {
+          break;
+        }
+        _logger.error('循环异常: $e', e, st);
+        await _cancellableSleep(const Duration(seconds: 60), generation);
+      }
+    }
+  }
+
+  // ---------- 成绩检查 ----------
+
+  Future<void> _checkGrades(
+    String username,
+    String password, {
+    bool isSimple = false,
+  }) async {
+    try {
+      // 先从 JSON 文件重新加载，确保与内存缓存同步（允许用户手动编辑 JSON）
+      onRefreshCache?.call();
+
+      final oldGrades = CacheStorage.loadLocalGradesOrNull();
+      if (oldGrades == null) {
+        // JSON 彻底无法解析：跳过本轮，避免以空基准误报"全部课程新增"
+        _logger.warning('[自动监控] 本地JSON损坏且无法修复，跳过本轮成绩对比');
+        return;
+      }
+      _logger.info('[自动监控] 本地JSON中有 ${oldGrades.length} 门课程');
+
+      final service = GradeService(username, password);
+      final result = await service.fetchGradeJson();
+
+      final rawCourses = result['data'];
+      final newGrades = rawCourses is List
+          ? GradeService.indexByKth(rawCourses)
+          : <String, dynamic>{};
+      _logger.info('[自动监控] 服务器返回 ${newGrades.length} 门课程');
+
+      // 对比差异
+      final (newCourses, changedCourses) =
+          CacheStorage.diffGrades(oldGrades, newGrades);
+      _logger.info(
+        '[自动监控] 对比结果: 新增 ${newCourses.length} 门, 变动 ${changedCourses.length} 门',
+      );
+
+      // 保存最新数据
+      final gradesHook = onGradesUpdated;
+      if (gradesHook != null) {
+        gradesHook(newGrades);
+      } else {
+        CacheStorage.saveLocalGrades(newGrades);
+      }
+
+      // 有变化则发通知（首次也按统一模板通知）
+      if (newCourses.isNotEmpty || changedCourses.isNotEmpty) {
+        final allChanged = <Map<String, dynamic>>[
+          ...newCourses,
+          ...changedCourses,
+        ];
+        BackendNotificationService.sendGradesNotification(
+          newCount: newCourses.length,
+          changedCount: changedCourses.length,
+          courseDetails: allChanged,
+          isSimple: isSimple,
+        );
+        await _broadcast(<String, dynamic>{
+          'type': 'grades_changed',
+          'new_count': newCourses.length,
+          'changed_count': changedCourses.length,
+          'total': newGrades.length,
+          'timestamp': DateTime.now().toIso8601String(),
+        });
+        _logger.info(
+          '成绩变化: +${newCourses.length} 新, ~${changedCourses.length} 变动',
+        );
+      }
+    } catch (e, st) {
+      _logger.error('成绩检查失败: $e', e, st);
+    }
+  }
+
+  // ---------- 排名检查 ----------
+
+  Future<void> _checkRank(
+    String username,
+    String password, {
+    bool isSimple = false,
+  }) async {
+    try {
+      // 先从 JSON 文件重新加载，确保与内存缓存同步
+      onRefreshCache?.call();
+
+      final oldRank = CacheStorage.loadLocalRank();
+      _logger.info(
+        "[自动监控] 本地排名: pm=${oldRank != null ? oldRank['pm'] : 'None'}",
+      );
+
+      final service = RankService(username, password);
+      final semesters = CacheStorage.deriveSemestersFromLocalGrades();
+      final newRank = await service.fetchLatestRank(semesters: semesters);
+      if (newRank == null) {
+        _logger.info('[自动监控] 服务器未返回排名数据');
+        return;
+      }
+
+      // 通过回调更新内存缓存+文件
+      final rankHook = onRankUpdated;
+      if (rankHook != null) {
+        rankHook(newRank);
+      } else {
+        CacheStorage.saveLocalRanks(newRank);
+      }
+
+      if (oldRank != null && oldRank.isNotEmpty) {
+        final changes = RankService.diffRank(oldRank, newRank);
+        if (changes.isNotEmpty) {
+          BackendNotificationService.sendRankNotification(
+            newRank,
+            changeMsgs: changes,
+            isSimple: isSimple,
+          );
+          await _broadcast(<String, dynamic>{
+            'type': 'rank_changed',
+            'changes': changes,
+            'timestamp': DateTime.now().toIso8601String(),
+          });
+          _logger.info("排名变化: ${changes.join('; ')}");
+        }
+      }
+    } catch (e, st) {
+      _logger.error('排名检查失败: $e', e, st);
+    }
+  }
+
+  // ---------- 时间窗口与数值工具 ----------
+
+  static int _parseInterval(dynamic raw) {
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    if (raw is String) return int.tryParse(raw.trim()) ?? 300;
+    return 300;
+  }
+
+  static int? _parseTimeOfDaySeconds(String raw) {
+    final parts = raw.trim().split(':');
+    if (parts.length < 2 || parts.length > 3) return null;
+    final hour = int.tryParse(parts[0]);
+    final minute = int.tryParse(parts[1]);
+    final second = parts.length == 3 ? int.tryParse(parts[2]) : 0;
+    if (hour == null || minute == null || second == null) return null;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+      return null;
+    }
+    return hour * 3600 + minute * 60 + second;
+  }
+
+  /// 判断当前时间是否在窗口内（含跨天）。
+  static bool inTimeWindow(String startStr, String endStr, {DateTime? now}) {
+    final startSec = _parseTimeOfDaySeconds(startStr);
+    final endSec = _parseTimeOfDaySeconds(endStr);
+    if (startSec == null || endSec == null) {
+      return true;
+    }
+    final current = now ?? DateTime.now();
+    final nowSec = current.hour * 3600 + current.minute * 60 + current.second;
+    if (startSec <= endSec) {
+      return nowSec >= startSec && nowSec <= endSec;
+    } else {
+      return nowSec >= startSec || nowSec <= endSec;
+    }
+  }
+}

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/material.dart';
@@ -9,9 +8,9 @@ import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 import 'core/theme/app_theme.dart';
 import 'core/logger/app_logger.dart';
-import 'core/constants/api_token.dart';
 import 'core/service/backend_service.dart';
 import 'core/service/feature_gate_service.dart';
+import 'backend/storage/settings_storage.dart';
 import 'core/service/tray_service.dart';
 import 'core/service/notification_service.dart';
 import 'core/network/websocket_service.dart';
@@ -209,25 +208,13 @@ Future<_InitialWindowSize> _resolveInitialWindowSize(AppLogger log) async {
   }
 }
 
-/// 从后端读取设置，决定是否显示托盘图标
+/// 从本地设置读取，决定是否显示托盘图标
 Future<bool> _shouldShowTray(AppLogger log) async {
   try {
-    final client = HttpClient();
-    client.connectionTimeout = const Duration(seconds: 3);
-    final request = await client.get('127.0.0.1', 18923, '/api/settings');
-    if (ApiToken.value.isNotEmpty) {
-      request.headers.set(ApiToken.headerName, ApiToken.value);
-    }
-    final response = await request.close();
-    if (response.statusCode == 200) {
-      final body = await response.transform(utf8.decoder).join();
-      final data = json.decode(body) as Map<String, dynamic>;
-      client.close();
-      final show = data['show_menubar_icon'] ?? true;
-      log.info('托盘图标设置: $show');
-      return show;
-    }
-    client.close();
+    final data = SettingsStorage.loadSettings();
+    final show = data['show_menubar_icon'] as bool? ?? true;
+    log.info('托盘图标设置: $show');
+    return show;
   } catch (e) {
     log.warning('读取托盘设置失败，默认开启: $e');
   }

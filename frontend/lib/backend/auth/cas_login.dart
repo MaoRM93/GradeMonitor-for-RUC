@@ -1,0 +1,361 @@
+/// CAS 统一身份认证登录（登录方式 3：`cas.ruc.edu.cn`）。
+///
+/// 1:1 移植自 `backend/auth/cas_login.py`：
+/// - 入口链：`GET jw /secService/oauthlogin` → 302 `cas/oauth2.0/authorize`
+///   → 302 `cas/cas/login?service=...callbackAuthorize`。
+/// - 强制验证码（`/cas/captcha.jpg`）；必须先取登录页再取验证码。
+/// - 明文 `password` 直接提交，无需 RSA 加密。
+/// - 使用 `package:html/parser.dart` 提取表单隐藏字段（`execution` 等）。
+/// - `rememberMe=true` 下发 `CASTGC`（7 天），可用 [silentRenew] 免验证码静默续期。
+library;
+
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:grademonitor/backend/auth/jw_login.dart';
+import 'package:grademonitor/backend/auth/login_manager.dart';
+import 'package:grademonitor/backend/utils/http_session.dart';
+import 'package:grademonitor/core/logger/app_logger.dart';
+import 'package:html/parser.dart' as html_parser;
+
+final AppLogger _logger = AppLogger('backend.auth.cas_login');
+
+/// CAS 统一身份认证登录与 CASTGC 静默续期。
+class CasLogin {
+  CasLogin._();
+
+  static const String casBase = 'https://cas.ruc.edu.cn';
+  static const String casLoginPage = '$casBase/cas/login';
+  static const String casCaptcha = '$casBase/cas/captcha.jpg';
+  static const String jwBase = 'https://jw.ruc.edu.cn';
+  static const String oauthloginEntry = '$jwBase/secService/oauthlogin';
+
+  static const String casHost = 'cas.ruc.edu.cn';
+
+  static const String _userAgent =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+      'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+  static const List<String> _requiredJwCookies = <String>[
+    'SESSION',
+    'token',
+    'authcode',
+  ];
+
+  /// 创建 CAS 登录用的 [HttpSession]。
+  static HttpSession newSession() {
+    return HttpSession(
+      defaultHeaders: const <String, String>{
+        'User-Agent': _userAgent,
+        'Accept':
+            'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9',
+      },
+      trustEnv: false,
+    );
+  }
+
+  /// 走一遍入口链，拿到带 `service` 参数的 CAS 登录页地址。
+  static Future<String> _casLoginUrl(HttpSession session) async {
+    final resp = await session.get(
+      oauthloginEntry,
+      timeout: const Duration(seconds: 20),
+    );
+    final url = resp.url;
+    if (url.contains('/cas/login')) {
+      return url;
+    }
+    // 未自动跳到登录页时，手动补一跳
+    final resp2 = await session.get(
+      '$casBase/cas/oauth2.0/authorize',
+      timeout: const Duration(seconds: 20),
+      allowRedirects: true,
+    );
+    return resp2.url.isNotEmpty ? resp2.url : casLoginPage;
+  }
+
+  /// CAS 是否强制验证码 —— 实测始终为 `true`，保留函数以便将来兼容。
+  static bool captchaRequired() => true;
+
+  /// 下载验证码图片并返回 `(图片字节, CAS 登录页 URL)`。
+  ///
+  /// 必须**先取登录页再取验证码**：每次 GET 登录页都会刷新 `execution`，
+  /// 旧验证码随之失效。
+  static Future<(Uint8List, String)> fetchCaptcha(HttpSession session) async {
+    final loginUrl = await _casLoginUrl(session);
+    final resp = await session.get(
+      casCaptcha,
+      timeout: const Duration(seconds: 20),
+      headers: <String, String>{'Referer': loginUrl},
+    );
+    if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) {
+      throw StateError('获取 CAS 验证码失败: HTTP ${resp.statusCode}');
+    }
+    return (resp.bodyBytes, loginUrl);
+  }
+
+  /// 提取表单里的隐藏字段（`execution` 等）。
+  static Map<String, String> _hiddenFields(
+    String html, {
+    String formId = 'fm1',
+  }) {
+    final doc = html_parser.parse(html);
+    final form = doc.querySelector('form#$formId') ?? doc.querySelector('form');
+    if (form == null) {
+      return <String, String>{};
+    }
+    final fields = <String, String>{};
+    for (final inp in form.querySelectorAll('input')) {
+      final name = inp.attributes['name'];
+      if (name == null || name.isEmpty) continue;
+      final type = (inp.attributes['type'] ?? '').toLowerCase();
+      if (type == 'hidden') {
+        fields[name] = inp.attributes['value'] ?? '';
+      }
+    }
+    return fields;
+  }
+
+  static List<String> _applyJwCookies(HttpSession session) {
+    return session.getCookieDict(domain: 'jw.ruc.edu.cn').keys.toList();
+  }
+
+  /// 执行 CAS 统一认证登录。
+  ///
+  /// [session] 为 CAS 登录用的 [HttpSession]（同一实例后续会被复用）。
+  /// [rememberMe] 决定 `CASTGC` 是 7 天还是会话级。
+  /// 失败抛出分类后的 [LoginError]。
+  static Future<void> login(
+    HttpSession session,
+    String username,
+    String password,
+    String captcha, {
+    bool rememberMe = true,
+  }) async {
+    if (captcha.isEmpty) {
+      throw LoginError(LoginError.kindCaptchaRequired, 'CAS 登录需要验证码');
+    }
+
+    String loginUrl;
+    try {
+      loginUrl = await _casLoginUrl(session);
+    } catch (e) {
+      if (_isNetworkException(e)) {
+        throw LoginError(LoginError.kindNetwork, '无法访问 CAS 登录入口: $e');
+      }
+      rethrow;
+    }
+
+    // 取登录页（刷新 execution）—— 注意顺序：页面 → 验证码 → POST
+    HttpSessionResponse page;
+    try {
+      page = await session.get(loginUrl, timeout: const Duration(seconds: 20));
+    } catch (e) {
+      if (_isNetworkException(e)) {
+        throw LoginError(LoginError.kindNetwork, '无法打开 CAS 登录页: $e');
+      }
+      rethrow;
+    }
+
+    final hidden = _hiddenFields(page.text);
+    final execution = hidden['execution'] ?? '';
+    if (execution.isEmpty) {
+      throw LoginError(
+        LoginError.kindMaintenance,
+        'CAS 登录页未找到 execution 字段 (HTTP ${page.statusCode})',
+      );
+    }
+
+    final form = <String, String>{
+      'username': username,
+      'password': password,
+      'authcode': captcha,
+      'rememberMe': rememberMe ? 'true' : 'false',
+      'execution': execution,
+      '_eventId': 'submit',
+      'loginType': '1',
+      'submit': '登 录',
+    };
+
+    HttpSessionResponse resp;
+    try {
+      resp = await session.post(
+        loginUrl,
+        formData: form,
+        timeout: const Duration(seconds: 30),
+        allowRedirects: false,
+        headers: <String, String>{'Referer': loginUrl},
+      );
+    } catch (e) {
+      if (_isNetworkException(e)) {
+        throw LoginError(LoginError.kindNetwork, 'CAS 登录请求失败: $e');
+      }
+      rethrow;
+    }
+
+    // ---- 失败：CAS 用 200 + 页面错误文案 表达失败 ----
+    if (resp.statusCode != 302) {
+      final text = resp.text;
+      if (text.contains('验证码') &&
+          (text.contains('无效') || text.contains('错误'))) {
+        throw LoginError(LoginError.kindCaptchaInvalid, 'CAS 验证码无效');
+      }
+      if (text.contains('密码错误') || text.contains('用户名或密码')) {
+        throw LoginError(LoginError.kindBadCredentials, 'CAS 账号或密码错误');
+      }
+      if (text.contains('必须录入用户名')) {
+        throw LoginError(LoginError.kindBadCredentials, 'CAS 未录入用户名');
+      }
+      if (text.contains('维护') || resp.statusCode >= 500) {
+        throw LoginError(
+          LoginError.kindMaintenance,
+          'CAS 登录页异常 (HTTP ${resp.statusCode})',
+        );
+      }
+      final preview = text.length > 200 ? text.substring(0, 200) : text;
+      throw LoginError(
+        LoginError.kindMaintenance,
+        'CAS 登录未跳转 (HTTP ${resp.statusCode}): $preview',
+      );
+    }
+
+    final rawLocation = resp.header('location') ?? '';
+    if (!rawLocation.contains('ticket=')) {
+      throw LoginError(LoginError.kindSsoFailed, 'CAS 未下发 ticket: $rawLocation');
+    }
+    final ticketUrl = Uri.parse(loginUrl).resolve(rawLocation).toString();
+
+    _logger.info('CAS 已下发 ticket，开始换取教务系统会话');
+
+    // ---- 跟随跳转链：callbackAuthorize → oauthlogin2 → index.html ----
+    HttpSessionResponse finalResp;
+    try {
+      finalResp = await session.get(
+        ticketUrl,
+        timeout: const Duration(seconds: 30),
+        allowRedirects: true,
+      );
+    } catch (e) {
+      if (_isNetworkException(e)) {
+        throw LoginError(LoginError.kindNetwork, 'CAS ticket 换取会话失败: $e');
+      }
+      rethrow;
+    }
+
+    var cookies = _applyJwCookies(session);
+    var missing =
+        _requiredJwCookies.where((n) => !cookies.contains(n)).toList();
+    if (missing.isEmpty) {
+      _logger.info('CAS 登录成功，jw cookies: $cookies');
+      return;
+    }
+
+    // 有些情况下跳转链在 callbackAuthorize 处停止，需要再走一跳
+    if (finalResp.url.contains('callbackAuthorize')) {
+      try {
+        await session.get(
+          oauthloginEntry,
+          timeout: const Duration(seconds: 30),
+          allowRedirects: true,
+        );
+      } catch (_) {}
+      cookies = _applyJwCookies(session);
+      missing = _requiredJwCookies.where((n) => !cookies.contains(n)).toList();
+      if (missing.isEmpty) {
+        _logger.info('CAS 登录成功（补跳一次），jw cookies: $cookies');
+        return;
+      }
+    }
+
+    throw LoginError(
+      LoginError.kindSsoFailed,
+      'CAS 登录后教务系统未建立完整会话（缺少 $missing，已有 $cookies）',
+    );
+  }
+
+  // ---------------------------------------------------------------- 静默续期
+
+  /// 会话里是否还有 `CASTGC`（决定能否免验证码续期）。
+  static bool hasCastgc(HttpSession session) {
+    final castgc = session.getCookieDict(domain: casHost)['CASTGC'];
+    return castgc != null && castgc.isNotEmpty;
+  }
+
+  /// 用 `CASTGC` 静默换新 jw 会话（不需要验证码）。
+  ///
+  /// 原理：`CASTGC` 有效时，GET `cas/oauth2.0/authorize` 会被 CAS 直接
+  /// 302 回 `callbackAuthorize?ticket=ST-...`，自动发新票。
+  /// 返回 `true` 表示续期成功（jw cookies 齐全）。
+  static Future<bool> silentRenew(HttpSession session) async {
+    if (!hasCastgc(session)) {
+      _logger.info('没有 CASTGC，无法静默续期');
+      return false;
+    }
+
+    try {
+      await session.get(
+        oauthloginEntry,
+        timeout: const Duration(seconds: 25),
+        allowRedirects: true,
+      );
+    } catch (e) {
+      _logger.warning('静默续期请求失败: $e');
+      return false;
+    }
+
+    var cookies = _applyJwCookies(session);
+    var missing =
+        _requiredJwCookies.where((n) => !cookies.contains(n)).toList();
+    if (missing.isEmpty) {
+      _logger.info('CAS 静默续期成功，jw cookies: $cookies');
+      return true;
+    }
+
+    // 再补一跳 oauthlogin2（部分情况下链路停在中途）
+    try {
+      await session.get(
+        '$jwBase/secService/oauthlogin2',
+        timeout: const Duration(seconds: 25),
+        allowRedirects: true,
+      );
+    } catch (_) {}
+
+    cookies = _applyJwCookies(session);
+    missing = _requiredJwCookies.where((n) => !cookies.contains(n)).toList();
+    if (missing.isEmpty) {
+      _logger.info('CAS 静默续期成功（补跳），jw cookies: $cookies');
+      return true;
+    }
+
+    _logger.info('静默续期未成功（缺少 $missing）');
+    return false;
+  }
+
+  /// `CASTGC` 的过期时间戳提示（无则返回 `null`）。
+  ///
+  /// CAS 的 `CASTGC` 值是加密串，无法本地解析；这里只用于判断"是否存在"。
+  static double? castgcExpiryHint(HttpSession session) {
+    if (!hasCastgc(session)) {
+      return null;
+    }
+    return DateTime.now().millisecondsSinceEpoch / 1000.0;
+  }
+
+  /// 验证 CAS 登录后建立的教务系统会话是否仍然有效。
+  static Future<bool> verifySession(
+    HttpSession session, {
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    return JwLogin.verifySession(session, timeout: timeout);
+  }
+
+  static bool _isNetworkException(Object e) {
+    return e is SocketException ||
+        e is HttpException ||
+        e is HandshakeException ||
+        e is TlsException ||
+        e is TimeoutException ||
+        e is IOException;
+  }
+}

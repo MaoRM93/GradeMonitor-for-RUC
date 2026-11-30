@@ -47,9 +47,9 @@ ICON_SIZE=128
 # 即内容区 (355, 233)；两个图标分别落在箭头左右两侧，与箭头留出间距。
 # 箭头在 x 方向占 0.421W~0.594W（内容区 295~416），图标中心放在其外侧。
 APP_X=160   # app 图标中心 x
-APP_Y=233   # app 图标中心 y
+APP_Y=219   # app 图标中心 y
 DIR_X=540   # Applications 图标中心 x
-DIR_Y=233
+DIR_Y=219
 
 if [[ ! -d "$APP_PATH" ]]; then
   echo "错误：找不到 App：$APP_PATH" >&2

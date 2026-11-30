@@ -41,3 +41,14 @@ docs/DevelopDOC.docx
 # Flag 对照表：内部资料，仅本地保留，永远不进公开仓库
 docs/GradeMonitor_Flags.xlsx
 docs/GradeMonitor_功能Flag对照表.md
+
+# 本地打包安装包与私钥加密备份：仅本地保留，禁止提交到仓库
+*.dmg
+*.backup.enc
+
+# 私有发布配置、发布脚本与签名工具：仅本地保留，不进公开仓库
+.local/
+scripts/publish_notice.sh
+scripts/sign_gates.py
+scripts/sign_release.sh
+scripts/rotate_signing_keys.py

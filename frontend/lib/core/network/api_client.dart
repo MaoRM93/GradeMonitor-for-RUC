@@ -4,6 +4,7 @@ import 'dart:io';
 import '../constants/api_path.dart';
 import '../constants/api_token.dart';
 import '../logger/app_logger.dart';
+import '../../backend/local_backend.dart';
 import '../../core/service/update_service.dart';
 
 /// Dio HTTP 请求封装（macOS 优化版）
@@ -30,6 +31,10 @@ class ApiClient {
         validateStatus: (status) => status != null && status < 400,
       ),
     );
+
+    // 默认直接路由到进程内纯 Dart 后端（零 TCP / 零 18923 端口 / 零 Python 进程）。
+    // 测试仍可通过替换 dio.httpClientAdapter 注入 mock，100% 向后兼容。
+    dio.httpClientAdapter = LocalBackendHttpAdapter();
 
     // 令牌拦截器：为每个请求附加本地后端访问令牌。
     // 必须放在最前（先于日志），且用拦截器而非静态 header——令牌在
@@ -289,6 +294,9 @@ class ApiClient {
     int rev = 0,
     bool push = true,
     String githubToken = '',
+    String mirrorToken = '',
+    bool dualPublish = true,
+    String target = 'both',
   }) => dio.post(
     ApiPath.developerGatesPublish,
     data: {
@@ -296,22 +304,46 @@ class ApiClient {
       'rev': rev,
       'push': push,
       'github_token': githubToken,
+      if (mirrorToken.isNotEmpty) 'mirror_token': mirrorToken,
+      'dual_publish': dualPublish,
+      'target': target,
     },
   );
+
+  Future<Response> getDeveloperMirrorTokenStatus() =>
+      dio.get(ApiPath.developerMirrorToken);
+
+  Future<Response> setDeveloperMirrorToken(String token) =>
+      dio.post(ApiPath.developerMirrorToken, data: {'token': token});
 
   Future<Response> publishDeveloperNotice({
     required String channel,
     required String title,
     required String body,
+    String mirrorToken = '',
+    bool dualPublish = true,
+    String target = 'both',
   }) => dio.post(
     ApiPath.developerNoticePublish,
-    data: {'channel': channel, 'title': title, 'body': body},
+    data: {
+      'channel': channel,
+      'title': title,
+      'body': body,
+      if (mirrorToken.isNotEmpty) 'mirror_token': mirrorToken,
+      'dual_publish': dualPublish,
+      'target': target,
+    },
   );
 
   Future<Response> getDeveloperNotices() => dio.get(ApiPath.developerNotices);
 
-  Future<Response> recallDeveloperNotice(String id) =>
-      dio.post('${ApiPath.developerNotices}/$id/recall');
+  Future<Response> recallDeveloperNotice(
+    String id, {
+    String target = 'both',
+  }) => dio.post(
+    '${ApiPath.developerNotices}/$id/recall',
+    data: {'target': target},
+  );
 
   /// 打开培养方案。
   ///

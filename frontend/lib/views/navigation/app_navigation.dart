@@ -15,6 +15,7 @@ import '../forwarders/notification_forwarders_page.dart';
 import 'developer_login_dialog.dart';
 import '../welcome/welcome_flow.dart';
 import '../../core/service/feature_gate_service.dart';
+import '../../core/service/platform_info.dart';
 import '../../widgets/feature_gate.dart';
 import '../../widgets/window_controls.dart';
 import '../../widgets/beta_badge.dart';
@@ -96,23 +97,25 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
   /// welcome=欢迎向导展示中，main=进入主界面
   String _welcomePhase = 'checking';
 
-  /// 本会话是否已自动弹过「发现新版本」（避免每小时重复打扰）
+  /// 本会话是否已自动弹过“发现新版本”（避免每小时重复打扰）
   bool _autoUpdatePrompted = false;
 
-  /// 本会话是否已弹过「预发行版本」告警（只弹一次）
+  /// 本会话是否已弹过“预发行版本”告警（只弹一次）
   bool _preReleasePrompted = false;
 
   @override
   void initState() {
     super.initState();
-    // 自动检查（开启程序/每小时）发现更新 → 弹「发现新版本」
+    // 自动检查（开启程序/每小时）发现更新 → 弹“发现新版本”
     UpdateService.updateFound.addListener(_onAutoUpdateFound);
-    // 当前版本高于最新 Release → 弹「您可能在使用预发行版本」
+    // 当前版本高于最新 Release → 弹“您可能在使用预发行版本”
     UpdateService.preReleaseFound.addListener(_onPreReleaseFound);
     // 设置页退出登录 → 切回欢迎向导重新登录
     SessionService.logoutSignal.addListener(_onLoggedOut);
-    // 跨页面导航请求（仪表板「查看完整成绩 →」等）
+    // 跨页面导航请求（仪表板“查看完整成绩 →”等）
     navRequest.addListener(_onNavRequest);
+    // 监听远端功能遥测开关变化，确保底栏/侧栏与受控页即时启停
+    FeatureGateService.instance.states.addListener(_onFeatureGatesChanged);
     // 首帧渲染后再检查欢迎页，确保 context 可用
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkWelcomeWithRetry();
@@ -148,7 +151,12 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     UpdateService.preReleaseFound.removeListener(_onPreReleaseFound);
     SessionService.logoutSignal.removeListener(_onLoggedOut);
     navRequest.removeListener(_onNavRequest);
+    FeatureGateService.instance.states.removeListener(_onFeatureGatesChanged);
     super.dispose();
+  }
+
+  void _onFeatureGatesChanged() {
+    if (mounted) setState(() {});
   }
 
   /// 响应跨页面导航请求：切换左侧导航目的地
@@ -223,7 +231,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
 
   /// 功能组开关下线某一项后，整组可能变空；空组不渲染，否则会留下空隙。
   ///
-  /// 「仅查看与管理」工作模式下，通知转发没有意义（不会自动查询、不会推送），
+  /// “仅查看与管理”工作模式下，通知转发没有意义（不会自动查询、不会推送），
   /// 入口一并隐藏，避免用户配置了通道却收不到任何消息。
   List<NavDestination>? _visibleGroup(int index, {required bool viewOnly}) {
     final group = _navigationGroups[index]
@@ -277,12 +285,90 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     );
   }
 
+  /// 移动端底部导航栏可见目的地列表：
+  /// 隐藏“通知转发”入口（底层功能与代码保留），只保留核心学业与设置页。
+  List<NavDestination> _mobileDestinations() {
+    const ordered = <NavDestination>[
+      NavDestination.dashboard,
+      NavDestination.grades,
+      NavDestination.scheme,
+      NavDestination.progress,
+      NavDestination.settings,
+    ];
+    return ordered
+        .where((d) => d.flag == null || featureEnabled(d.flag!))
+        .toList();
+  }
+
+  /// 移动端导航栏使用精简短标签与线条风格图标，严格遵循当前 M3 Expressive 规范。
+  String _mobileLabel(NavDestination d) => switch (d) {
+    NavDestination.dashboard => '仪表板',
+    NavDestination.grades => '成绩单',
+    NavDestination.scheme => '方案',
+    NavDestination.progress => '进度',
+    NavDestination.settings => '设置',
+    NavDestination.forwarders => '转发',
+  };
+
+  IconData _mobileIcon(NavDestination d, {required bool selected}) =>
+      switch (d) {
+        NavDestination.dashboard =>
+          selected ? Icons.dashboard_rounded : Icons.dashboard_outlined,
+        NavDestination.grades =>
+          selected ? Icons.school_rounded : Icons.school_outlined,
+        NavDestination.scheme =>
+          selected ? Icons.calculate_rounded : Icons.calculate_outlined,
+        NavDestination.progress => Icons.checklist_rtl_rounded,
+        NavDestination.settings =>
+          selected ? Icons.settings_rounded : Icons.settings_outlined,
+        NavDestination.forwarders => Icons.send_to_mobile_outlined,
+      };
+
+  Widget _buildMobileBottomBar({
+    required List<NavDestination> destinations,
+    required NavDestination activeDest,
+    required Color barSurface,
+    required Color onBarSurface,
+    required Color selectedSurface,
+  }) {
+    return Material(
+      elevation: 0,
+      color: barSurface,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+          child: Row(
+            children: [
+              for (final dest in destinations)
+                Expanded(
+                  child: _MobileNavItem(
+                    icon: _mobileIcon(dest, selected: dest == activeDest),
+                    label: _mobileLabel(dest),
+                    selected: dest == activeDest,
+                    onColor: onBarSurface,
+                    selectedColor: selectedSurface,
+                    onTap: () {
+                      if (_currentDest != dest) {
+                        setState(() => _currentDest = dest);
+                      }
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final viewOnly = ref.watch(settingsProvider).workMode == 'view';
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final isRucRed = ThemeController.instance.preset == ThemePreset.rucRed;
+    final compact = isCompactLayout(context);
     final navigationSurface = Color.alphaBlend(
       colorScheme.primary.withValues(alpha: isDark ? .14 : .08),
       colorScheme.surfaceContainerHighest,
@@ -297,11 +383,33 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
         ? const Color(0xFFB34C44)
         : colorScheme.primary.withValues(alpha: isDark ? .24 : .15);
 
+    final mobileDests = _mobileDestinations();
+    final destFlagDisabled =
+        _currentDest.flag != null && !featureEnabled(_currentDest.flag!);
+    final effectiveDest =
+        destFlagDisabled ||
+            (compact && _currentDest == NavDestination.forwarders)
+        ? NavDestination.dashboard
+        : _currentDest;
+    final showMobileNav =
+        compact &&
+        _welcomePhase == 'main' &&
+        featureEnabled(FeatureGateService.flag1051SideNav);
+
     return Scaffold(
       // 自绘标题栏已移除：内容直接铺满整个窗口，
       // Windows 的最小化/最大化/关闭改为右上角悬浮胶囊（WindowControlsOverlay），
       // 窗口拖拽由顶部透明拖拽带（WindowDragStrip）接管；
       // macOS 不使用这两个浮层，继续走系统原生红绿灯与原生拖拽。
+      bottomNavigationBar: showMobileNav
+          ? _buildMobileBottomBar(
+              destinations: mobileDests,
+              activeDest: effectiveDest,
+              barSurface: railSurface,
+              onBarSurface: railOnSurface,
+              selectedSurface: selectedSurface,
+            )
+          : null,
       body: Stack(
         fit: StackFit.expand,
         children: [
@@ -323,6 +431,8 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                       _onPreReleaseFound();
                     },
                   )
+                : compact
+                ? _buildPage(effectiveDest)
                 : Row(
                     children: [
                       // Flag-1051：左侧导航栏可被远程静默下线。
@@ -549,6 +659,100 @@ class _NavItem extends StatelessWidget {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 移动端底部导航单项：与桌面侧栏共享表面与选中胶囊语义，无阴影。
+/// 按压反馈仅作用于图标处的小胶囊，不渲染包裹整项的外层大水波纹。
+class _MobileNavItem extends StatefulWidget {
+  const _MobileNavItem({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onColor,
+    required this.selectedColor,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final Color onColor;
+  final Color selectedColor;
+  final VoidCallback onTap;
+
+  @override
+  State<_MobileNavItem> createState() => _MobileNavItemState();
+}
+
+class _MobileNavItemState extends State<_MobileNavItem> {
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (_pressed == value) return;
+    setState(() => _pressed = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = widget.selected
+        ? widget.onColor
+        : widget.onColor.withValues(alpha: .66);
+    final pillColor = widget.selected
+        ? (_pressed
+              ? Color.alphaBlend(
+                  widget.onColor.withValues(alpha: .08),
+                  widget.selectedColor,
+                )
+              : widget.selectedColor)
+        : (_pressed
+              ? widget.onColor.withValues(alpha: .10)
+              : Colors.transparent);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: widget.onTap,
+      onTapDown: (_) => _setPressed(true),
+      onTapUp: (_) => _setPressed(false),
+      onTapCancel: () => _setPressed(false),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedScale(
+              scale: _pressed ? .92 : 1.0,
+              duration: Duration(milliseconds: _pressed ? 80 : 210),
+              curve: _pressed ? Curves.easeOutCubic : Curves.easeOutBack,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                padding: EdgeInsets.symmetric(
+                  horizontal: widget.selected ? 16 : 14,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: pillColor,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Icon(widget.icon, size: 21, color: fg),
+              ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              widget.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: widget.selected ? FontWeight.w700 : FontWeight.w500,
+                color: fg,
+              ),
+            ),
+          ],
         ),
       ),
     );

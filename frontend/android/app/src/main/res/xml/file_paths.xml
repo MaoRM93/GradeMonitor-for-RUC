@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="gm_downloads" path="downloads/" />
+    <files-path name="gm_files" path="." />
+    <cache-path name="gm_cache" path="." />
+</paths>

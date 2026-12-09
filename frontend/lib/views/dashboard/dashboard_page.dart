@@ -1,19 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/service/nav_signal.dart';
+import '../../core/service/platform_info.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/network/websocket_service.dart';
 import '../../providers/monitor_provider.dart';
 import '../../providers/grades_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../core/service/feature_gate_service.dart';
+import '../../widgets/android_keep_alive_guide.dart';
 import '../../widgets/feature_gate.dart';
 import '../../widgets/glass_card.dart';
 import '../../widgets/toast_host.dart';
 
 // ── 仪表板纵向节奏的标定基准 ──────────────────────────────────────
 //
-// 以下数值是「1100×720 窗口、100% 缩放」下的设计稿尺寸，**不能**直接当作
+// 以下数值是“1100×720 窗口、100% 缩放”下的设计稿尺寸，**不能**直接当作
 // 固定行高使用：整页设计高度约 752px，默认 720px 高时装不下。早期版本把
 // 行高写死成设计值，于是第二行统计卡在默认窗口下被底边裁掉。
 //
@@ -117,6 +119,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
   @override
   void initState() {
     super.initState();
+    FeatureGateService.instance.states.addListener(_onFeatureGatesChanged);
     Future.microtask(_initLoad);
     final ws = ref.read(webSocketProvider);
     ws.connect();
@@ -131,6 +134,16 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     });
   }
 
+  @override
+  void dispose() {
+    FeatureGateService.instance.states.removeListener(_onFeatureGatesChanged);
+    super.dispose();
+  }
+
+  void _onFeatureGatesChanged() {
+    if (mounted) setState(() {});
+  }
+
   Future<void> _initLoad() async {
     // 先加载设置
     await ref.read(settingsProvider.notifier).fetchSettings();
@@ -143,8 +156,9 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     // 如果开启了自动监控但未运行，自动启动
     if (!mounted) return;
     final status = ref.read(monitorProvider);
-    // 工作模式为「仅查看与管理」时不自动拉起监控
+    // 工作模式为“仅查看与管理”或 Flag-1001 停用时不自动拉起监控
     if (settings.workMode != 'view' &&
+        featureEnabled(FeatureGateService.flag1001Monitor) &&
         (settings.autoMonitorEnabled || settings.rankMonitorEnabled) &&
         !status.isRunning &&
         settings.username.isNotEmpty) {
@@ -182,10 +196,15 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
   /// 手动查询一次。
   ///
   /// 结果反馈统一走 Toast，三态文案固定：
-  /// · 有新变化（成绩新增/变动，或排名变动）→「查询成功」
-  /// · 查询完成但没有差异 →「查询成功，没有新的变动」
-  /// · 请求异常或后端报错 →「查询失败，请稍后再试」
+  /// · 有新变化（成绩新增/变动，或排名变动）→“查询成功”
+  /// · 查询完成但没有差异 →“查询成功，没有新的变动”
+  /// · 请求异常或后端报错 →“查询失败，请稍后再试”
   Future<void> _queryOnce() async {
+    if (!FeatureGateService.instance.isEnabled(
+      FeatureGateService.flag1002QueryOnce,
+    )) {
+      return;
+    }
     if (_isQuerying) return;
     setState(() => _isQuerying = true);
     final api = ref.read(apiClientProvider);
@@ -208,7 +227,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
   ///
   /// 后端结构：{"results": {"grades": {"new_count", "changed_count"},
   /// "rank": {"changes": [...]}, "grades_error", "rank_error"}}。
-  /// 任一侧有新增/变动即视为「有新变化」；解析不出来时按「没有新的变动」处理，
+  /// 任一侧有新增/变动即视为“有新变化”；解析不出来时按“没有新的变动”处理，
   /// 避免把异常数据说成成功更新。
   bool _hasNewChange(dynamic data) {
     if (data is! Map) return false;
@@ -276,7 +295,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
       Future.microtask(_refreshAll);
     }
 
-    // 「仅查看与管理」模式：仪表板不再展示任何数据卡，只保留一枚「立即查询」
+    // “仅查看与管理”模式：仪表板不再展示任何数据卡，只保留一枚“立即查询”
     // 按钮（几何位置与完整模式完全一致），并在屏幕正中给出模式提示。
     final viewOnly = settings.workMode == 'view';
 
@@ -292,13 +311,15 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
             LayoutBuilder(
               builder: (context, constraints) {
                 final metrics = _DashMetrics.of(constraints.maxHeight);
-                return SingleChildScrollView(
-                  padding: EdgeInsets.fromLTRB(
-                    28,
-                    metrics.topPad,
-                    28,
-                    metrics.bottomPad,
-                  ),
+                final compact = constraints.maxWidth < 600;
+                final hPad = compact ? 16.0 : 28.0;
+                final topPad = compact ? 30.0 : metrics.topPad;
+                final bottomPad = compact ? 16.0 : metrics.bottomPad;
+                final scroll = SingleChildScrollView(
+                  physics: compact
+                      ? const AlwaysScrollableScrollPhysics()
+                      : null,
+                  padding: EdgeInsets.fromLTRB(hPad, topPad, hPad, bottomPad),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -306,12 +327,12 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                         '仪表板',
                         style: TextStyle(
                           fontFamily: AppTheme.serifFontFamily,
-                          fontSize: 28,
+                          fontSize: compact ? 26 : 28,
                           fontWeight: FontWeight.w700,
                           color: colorScheme.onSurface,
                         ),
                       ),
-                      SizedBox(height: metrics.titleGap),
+                      SizedBox(height: compact ? 12 : metrics.titleGap),
                       // 监控行始终保留：即使只看不推，用户也需要一枚手动查询入口。
                       FeatureGate(
                         flag: FeatureGateService.flag1001Monitor,
@@ -319,16 +340,34 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                           monitorState,
                           metrics,
                           viewOnly: viewOnly,
+                          compact: compact,
                         ),
                       ),
+                      if (!viewOnly && monitorState.isRunning)
+                        FeatureGate(
+                          flag: FeatureGateService.flag1001Monitor,
+                          child: const Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              SizedBox(height: 8),
+                              AndroidKeepAliveReminderBanner(),
+                            ],
+                          ),
+                        ),
                       if (!viewOnly) ...[
                         FeatureGate(
                           flag: FeatureGateService.flag1003LatestCard,
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              SizedBox(height: metrics.sectionGap),
-                              _buildLatestCard(gradesAsync, metrics),
+                              SizedBox(
+                                height: compact ? 14 : metrics.sectionGap,
+                              ),
+                              _buildLatestCard(
+                                gradesAsync,
+                                metrics,
+                                compact: compact,
+                              ),
                             ],
                           ),
                         ),
@@ -337,8 +376,15 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              SizedBox(height: metrics.sectionGap),
-                              _buildStatTiles(monitorState, rankAsync, metrics),
+                              SizedBox(
+                                height: compact ? 14 : metrics.sectionGap,
+                              ),
+                              _buildStatTiles(
+                                monitorState,
+                                rankAsync,
+                                metrics,
+                                compact: compact,
+                              ),
                             ],
                           ),
                         ),
@@ -346,10 +392,19 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                     ],
                   ),
                 );
+                if (isMobilePlatform &&
+                    featureEnabled(FeatureGateService.flag1002QueryOnce)) {
+                  return RefreshIndicator(
+                    onRefresh: _queryOnce,
+                    color: colorScheme.primary,
+                    child: scroll,
+                  );
+                }
+                return scroll;
               },
             ),
             if (viewOnly)
-              // 居中提示：不拦截点击，保证「立即查询」始终可操作。
+              // 居中提示：不拦截点击，保证“立即查询”始终可操作。
               Positioned.fill(
                 child: IgnorePointer(
                   child: Center(
@@ -382,15 +437,81 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
 
   /// 监控状态卡（整行）：状态与按钮在同一行垂直居中，按钮靠右
   ///
-  /// [viewOnly] 为 true（「仅查看与管理」工作模式）时：状态圆点、状态文字与
-  /// 启动/停止监控按钮全部不显示，但「立即查询」按钮仍留在原来的位置上——
+  /// [viewOnly] 为 true（“仅查看与管理”工作模式）时：状态圆点、状态文字与
+  /// 启动/停止监控按钮全部不显示，但“立即查询”按钮仍留在原来的位置上——
   /// 用等尺寸的透明占位保住它的坐标，保证两种模式下按钮位置完全一致。
   Widget _buildMonitorCard(
     MonitorStatus status,
     _DashMetrics metrics, {
     bool viewOnly = false,
+    bool compact = false,
   }) {
     final colorScheme = Theme.of(context).colorScheme;
+
+    if (compact) {
+      return Container(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!viewOnly) ...[
+              Row(
+                children: [
+                  PulsingStatusDot(active: status.isRunning),
+                  const SizedBox(width: 10),
+                  Text(
+                    status.isRunning ? '监控运行中' : '监控已停止',
+                    style: TextStyle(
+                      fontFamily: AppTheme.serifFontFamily,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: status.isRunning
+                          ? AppTheme.success
+                          : colorScheme.onSurface.withValues(alpha: .5),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+            ],
+            Row(
+              children: [
+                Expanded(
+                  child: FeatureGate(
+                    flag: FeatureGateService.flag1002QueryOnce,
+                    child: _ControlButton(
+                      icon: _isQuerying ? null : Icons.search_rounded,
+                      label: _isQuerying ? '查询中…' : '立即查询',
+                      color: colorScheme.primary,
+                      loading: _isQuerying,
+                      expanded: true,
+                      onTap: _isQuerying ? null : _queryOnce,
+                    ),
+                  ),
+                ),
+                if (!viewOnly) ...[
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _ControlButton(
+                      icon: status.isRunning
+                          ? Icons.stop_rounded
+                          : Icons.play_arrow_rounded,
+                      label: status.isRunning ? '停止监控' : '启动监控',
+                      color: status.isRunning
+                          ? AppTheme.error
+                          : AppTheme.success,
+                      loading: _isTogglingMonitor,
+                      expanded: true,
+                      onTap: _isTogglingMonitor ? null : _toggleMonitor,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
+      );
+    }
 
     // 监控状态行不再套白底卡片：状态与按钮直接落在页面背景上，
     // 只靠文字颜色与两枚带浅色底的按钮区分层级。
@@ -451,12 +572,13 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     );
   }
 
-  /// 「最新出分」卡：展示最近一次成绩（或排名）变动的结构化内容。
+  /// “最新出分”卡：展示最近一次成绩（或排名）变动的结构化内容。
   /// 数据源：后端 recent_change.json（courses 为结构化课程数组）。
   Widget _buildLatestCard(
     AsyncValue<List<GradeCourse>> gradesAsync,
-    _DashMetrics metrics,
-  ) {
+    _DashMetrics metrics, {
+    bool compact = false,
+  }) {
     final cs = Theme.of(context).colorScheme;
     final settings = ref.read(settingsProvider);
     final tinyColor = cs.onSurface.withValues(alpha: .3);
@@ -465,7 +587,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     final entries = _parseEntries(change, gradesAsync.asData?.value);
     final at = (change?['at'] ?? '').toString();
 
-    // 小标题：1 门=课程名；2 门=「课程名 等 2 门」；3 门以上=n 门课程有更新
+    // 小标题：1 门=课程名；2 门=“课程名 等 2 门”；3 门以上=n 门课程有更新
     String subtitle;
     String body;
     var tagText = '最新出分';
@@ -498,7 +620,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
           ? raw.substring(idx + 1)
           : (raw.isEmpty ? '成绩与排名更新' : raw);
       final msg = (change['message'] ?? '').toString();
-      body = msg.isEmpty ? '详情见「成绩单」' : msg.replaceAll('\n', '　·　');
+      body = msg.isEmpty ? '详情见“成绩单”' : msg.replaceAll('\n', '；');
     } else {
       empty = true;
       tagText = '暂无更新';
@@ -526,8 +648,8 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
       // 仪表板整页保持更大的组合圆角，与下方统计卡组同一套轮廓。
       borderRadius: AppShape.cornerHero,
       padding: EdgeInsets.symmetric(
-        horizontal: 26,
-        vertical: metrics.latestPadV,
+        horizontal: compact ? 18 : 26,
+        vertical: compact ? 14 : metrics.latestPadV,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -559,28 +681,28 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          SizedBox(height: compact ? 10 : 14),
           Text(
             subtitle,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontFamily: AppTheme.serifFontFamily,
-              fontSize: 22,
+              fontSize: compact ? 19 : 22,
               fontWeight: FontWeight.w800,
               color: cs.onSurface,
             ),
           ),
-          const SizedBox(height: 8),
+          SizedBox(height: compact ? 6 : 8),
           Text(
             body,
-            // 高度紧张时收到 3 行：正文是固定字号的整块文本，
+            // 高度紧张时收到 2–3 行：正文是固定字号的整块文本，
             // 只压留白腾不出足够空间。
-            maxLines: metrics.bodyMaxLines,
+            maxLines: compact ? 2 : metrics.bodyMaxLines,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 14,
-              height: 1.6,
+              fontSize: compact ? 13 : 14,
+              height: compact ? 1.5 : 1.6,
               color: empty ? cs.onSurface.withValues(alpha: .45) : cs.onSurface,
             ),
           ),
@@ -686,54 +808,106 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
   Widget _buildStatTiles(
     MonitorStatus status,
     AsyncValue<RankData?> rankAsync,
-    _DashMetrics metrics,
-  ) {
+    _DashMetrics metrics, {
+    bool compact = false,
+  }) {
     final rd = rankAsync.asData?.value;
 
-    final topRow = <_StatTileData>[
-      _StatTileData(
-        icon: Icons.school_rounded,
-        iconColor: const Color(0xFF8B5CF6),
-        label: 'GPA',
-        value: rd?.pjxfjd ?? 'N/A',
-        numberSize: 76,
-        decimalSmall: true,
-      ),
-      _StatTileData(
-        icon: Icons.groups_rounded,
-        iconColor: const Color(0xFFF59E0B),
-        label: '班级排名',
-        value: rd?.bjpm ?? 'N/A',
-        numberSize: 64,
-      ),
-      _StatTileData(
-        icon: Icons.emoji_events_rounded,
-        iconColor: const Color(0xFF6366F1),
-        label: '专业排名',
-        value: rd?.pm ?? 'N/A',
-        numberSize: 64,
-      ),
-    ];
+    final gpaTile = _StatTileData(
+      icon: Icons.school_rounded,
+      iconColor: const Color(0xFF8B5CF6),
+      label: 'GPA',
+      value: rd?.pjxfjd ?? 'N/A',
+      numberSize: compact ? 50 : 76,
+      decimalSmall: true,
+    );
+    final classRankTile = _StatTileData(
+      icon: Icons.groups_rounded,
+      iconColor: const Color(0xFFF59E0B),
+      label: '班级排名',
+      value: rd?.bjpm ?? 'N/A',
+      numberSize: compact ? 42 : 64,
+    );
+    final majorRankTile = _StatTileData(
+      icon: Icons.emoji_events_rounded,
+      iconColor: const Color(0xFF6366F1),
+      label: '专业排名',
+      value: rd?.pm ?? 'N/A',
+      numberSize: compact ? 42 : 64,
+    );
+    final courseCountTile = _StatTileData(
+      icon: Icons.menu_book_rounded,
+      iconColor: const Color(0xFF10B981),
+      label: '修读课程',
+      value: rd?.countnum ?? 'N/A',
+      numberSize: compact ? 40 : 60,
+    );
+    final queryCountTile = _StatTileData(
+      icon: Icons.query_stats_rounded,
+      iconColor: const Color(0xFF3B82F6),
+      label: '查询次数',
+      value: '${status.totalQueries}',
+      numberSize: compact ? 40 : 60,
+    );
 
     final bottomRow = <_StatTileData>[
-      _StatTileData(
-        icon: Icons.menu_book_rounded,
-        iconColor: const Color(0xFF10B981),
-        label: '修读课程',
-        value: rd?.countnum ?? 'N/A',
-        numberSize: 60,
-      ),
-      // Flag-1073：查询次数卡可被远程下线；下线后修读课程卡独占整行，
-      // 角落规则由 _statCornerRadius 按实际位置推导，不需要另写分支。
-      if (featureEnabled(FeatureGateService.flag1073QueryCount))
-        _StatTileData(
-          icon: Icons.query_stats_rounded,
-          iconColor: const Color(0xFF3B82F6),
-          label: '查询次数',
-          value: '${status.totalQueries}',
-          numberSize: 60,
-        ),
+      courseCountTile,
+      if (featureEnabled(FeatureGateService.flag1073QueryCount)) queryCountTile,
     ];
+
+    if (compact) {
+      // 移动端 1-2-2 Bento Grid：严格保持“仅最外侧四角为 cornerHero (32px)，
+      // 其余全部 cornerSmall (8px)，缝隙 4px”的组合形状规范；适当增加行高与
+      // 顶部间距，让标题避开状态栏并使整组卡片自然填满首页视野。
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            height: 94,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: _statRow(
+                [gpaTile],
+                isTopRow: true,
+                isBottomRow: false,
+                vertical: false,
+                compact: true,
+              ),
+            ),
+          ),
+          const SizedBox(height: _statGap),
+          SizedBox(
+            height: 108,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: _statRow(
+                [classRankTile, majorRankTile],
+                isTopRow: false,
+                isBottomRow: false,
+                vertical: true,
+                compact: true,
+              ),
+            ),
+          ),
+          const SizedBox(height: _statGap),
+          SizedBox(
+            height: 108,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: _statRow(
+                bottomRow,
+                isTopRow: false,
+                isBottomRow: true,
+                vertical: true,
+                compact: true,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    final topRow = <_StatTileData>[gpaTile, classRankTile, majorRankTile];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -774,6 +948,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     required bool isTopRow,
     required bool isBottomRow,
     required bool vertical,
+    bool compact = false,
   }) {
     final row = <Widget>[];
     for (var i = 0; i < items.length; i++) {
@@ -788,8 +963,8 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
               isLast: i == items.length - 1,
             ),
             child: vertical
-                ? _statTileVertical(items[i])
-                : _statTileHorizontal(items[i]),
+                ? _statTileVertical(items[i], compact: compact)
+                : _statTileHorizontal(items[i], compact: compact),
           ),
         ),
       );
@@ -819,10 +994,12 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
   ///
   /// 数字用 Spacer 顶到卡片底边而不是居中，是为了让 GPA(104) 与两个排名(88)
   /// 三个不同字号的数字共享同一条基线 —— 标题基线与内边距也因此完全一致。
-  Widget _statTileVertical(_StatTileData tile) {
+  Widget _statTileVertical(_StatTileData tile, {bool compact = false}) {
     final cs = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+      padding: compact
+          ? const EdgeInsets.fromLTRB(16, 13, 16, 13)
+          : const EdgeInsets.fromLTRB(16, 14, 16, 12),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final size = _statNumberSize(
@@ -833,7 +1010,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _statHeader(tile, cs),
+              _statHeader(tile, cs, compact: compact),
               const Spacer(),
               _statNumber(
                 tile.value,
@@ -849,10 +1026,12 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
   }
 
   /// 第二行：左侧图标+指标名，右侧超大数字，左右垂直居中、数字靠右。
-  Widget _statTileHorizontal(_StatTileData tile) {
+  Widget _statTileHorizontal(_StatTileData tile, {bool compact = false}) {
     final cs = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 20, 12),
+      padding: compact
+          ? const EdgeInsets.fromLTRB(16, 12, 18, 12)
+          : const EdgeInsets.fromLTRB(16, 12, 20, 12),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final size = _statNumberSize(
@@ -863,8 +1042,11 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
           return Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // 左侧留 6 份，保证「修读课程」这类四字标签在最小窗口下不被截断
-              Expanded(flex: 6, child: _statHeader(tile, cs)),
+              // 左侧留 6 份，保证“修读课程”这类四字标签在最小窗口下不被截断
+              Expanded(
+                flex: 6,
+                child: _statHeader(tile, cs, compact: compact),
+              ),
               const SizedBox(width: 16),
               Expanded(
                 flex: 5,
@@ -887,18 +1069,26 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
   }
 
   /// 图标 + 指标名（同一行，两行卡片共用，保证基线与内边距一致）
-  Widget _statHeader(_StatTileData tile, ColorScheme cs) {
+  Widget _statHeader(
+    _StatTileData tile,
+    ColorScheme cs, {
+    bool compact = false,
+  }) {
     return Row(
       children: [
-        Icon(tile.icon, size: _statIconSize, color: tile.iconColor),
-        const SizedBox(width: 10),
+        Icon(
+          tile.icon,
+          size: compact ? 20 : _statIconSize,
+          color: tile.iconColor,
+        ),
+        SizedBox(width: compact ? 8 : 10),
         Expanded(
           child: Text(
             tile.label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: _statLabelSize,
+              fontSize: compact ? 13.5 : _statLabelSize,
               fontWeight: FontWeight.w600,
               height: 1.1,
               color: cs.onSurfaceVariant,
@@ -1021,24 +1211,30 @@ class _ControlButton extends StatelessWidget {
   final Color color;
   final VoidCallback? onTap;
   final bool loading;
+  final bool expanded;
   const _ControlButton({
     this.icon,
     required this.label,
     required this.color,
     this.onTap,
     this.loading = false,
+    this.expanded = false,
   });
   @override
   Widget build(BuildContext c) => Material(
     color: color.withValues(alpha: .1),
-    borderRadius: AppShape.inner,
+    borderRadius: expanded ? BorderRadius.circular(999) : AppShape.inner,
     child: InkWell(
       onTap: onTap,
-      borderRadius: AppShape.inner,
+      borderRadius: expanded ? BorderRadius.circular(999) : AppShape.inner,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        padding: EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: expanded ? 12 : 10,
+        ),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
             if (loading) ...[
               const SizedBox(

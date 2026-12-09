@@ -1,65 +1,147 @@
 import 'dart:io';
+import 'dart:ui' show Color;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import '../../backend/storage/feature_gates_storage.dart';
 import '../logger/app_logger.dart';
+import 'android_platform_service.dart';
 import 'feature_gate_service.dart';
 
-/// macOS 原生通知服务
+/// 跨平台原生通知服务（macOS UNUserNotification + Android NotificationChannel）
 ///
-/// 重要性（2026-11 修复）：这是 macOS 上**首选的通知投递通道**。
-/// 后端不再直接调用 `osascript display notification` —— 那条路径的通知由
-/// osascript/Script Editor 代发，因此图标永远是系统通用占位图，点击也
-/// 不会回到 App。改由本服务（App 自身进程，UNUserNotification）投递后：
-///   · 通知图标 = 本 App 的 CFBundleIconName 图标
-///   · 点击通知 = 激活本 App 并显示主窗口（见 main.dart 的响应处理）
-///
-/// 可靠性兜底：若原生插件初始化失败或投递异常，会回退到 `osascript`
-/// （图标虽不理想，但提醒不会丢）。
-///
-/// 后端生成的通知**内容**（标题/正文/触发条件/去重）完全不变，仅改投递方。
+/// - macOS：通过 App 自身进程投递原生通知（图标=App 图标，点击激活主窗口），
+///   原生通道异常时兜底 `osascript`。
+/// - Android：创建高优先级成绩提醒通知渠道（`grademonitor_alerts`），支持
+///   BigTextStyle 长文本完整展开、Android 13+ 通知权限申请与点击直达 App。
 class NotificationService {
   static final NotificationService _instance = NotificationService._();
   factory NotificationService() => _instance;
   NotificationService._();
 
+  static const String androidGradeChannelId = 'grademonitor_grade_updates';
+  static const String androidGradeChannelName = '成绩更新';
+  static const String androidGradeChannelDesc =
+      '检测到新出成绩或成绩变动时以顶部横幅弹出提醒';
+
+  static const String androidRankChannelId = 'grademonitor_rank_updates';
+  static const String androidRankChannelName = '排名更新';
+  static const String androidRankChannelDesc =
+      '检测到专业排名或班级排名变动时以顶部横幅弹出提醒';
+
   final _log = AppLogger('notification');
   FlutterLocalNotificationsPlugin? _plugin;
   bool _initialized = false;
+  int _nextNotificationId = 2000;
 
-  /// 点击通知时执行（由 main.dart 注入：显示并激活主窗口）
+  /// 点击通知时执行（由 main.dart 注入：桌面激活主窗口 / 手机跳转成绩页）
   static void Function()? onNotificationTap;
 
   Future<void> init() async {
     if (_initialized) return;
-    if (!Platform.isMacOS) {
-      _log.info('非 macOS 平台，跳过前端通知初始化（由后端负责系统通知）');
+    if (!Platform.isMacOS && !Platform.isAndroid) {
+      _log.info('当前平台无需前端本地通知初始化');
       return;
     }
     try {
       _plugin = FlutterLocalNotificationsPlugin();
 
-      // 权限已在 AppDelegate 请求过，这里不重复弹窗
       const macOSSettings = DarwinInitializationSettings(
         requestAlertPermission: false,
         requestBadgePermission: false,
         requestSoundPermission: false,
       );
 
-      const initSettings = InitializationSettings(macOS: macOSSettings);
+      const androidSettings = AndroidInitializationSettings(
+        '@drawable/ic_notification',
+      );
+
+      const initSettings = InitializationSettings(
+        macOS: macOSSettings,
+        android: androidSettings,
+      );
 
       await _plugin!.initialize(
         initSettings,
         onDidReceiveNotificationResponse: _onSelect,
       );
+
+      if (Platform.isAndroid) {
+        await _registerAndroidBannerChannels();
+      }
+
       _initialized = true;
-      _log.info('通知服务初始化成功（原生通道，图标=App 图标）');
+      _log.info(
+        Platform.isAndroid
+            ? 'Android 原生通知服务初始化成功（横幅渠道=$androidGradeChannelId,$androidRankChannelId）'
+            : '通知服务初始化成功（原生通道，图标=App 图标）',
+      );
     } catch (e, stack) {
-      _log.error('通知服务初始化失败，将回退 osascript', e, stack);
+      _log.error('通知服务初始化失败', e, stack);
       _initialized = false;
     }
   }
 
+  /// 注册“成绩更新”和“排名更新”两个支持顶部横幅弹出（IMPORTANCE_HIGH/MAX）的系统通知渠道。
+  Future<void> _registerAndroidBannerChannels() async {
+    if (!Platform.isAndroid) return;
+    await AndroidPlatformService.instance.ensureBannerNotificationChannels();
+    final androidPlugin = _plugin
+        ?.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+    await androidPlugin?.createNotificationChannel(
+      const AndroidNotificationChannel(
+        androidGradeChannelId,
+        androidGradeChannelName,
+        description: androidGradeChannelDesc,
+        importance: Importance.max,
+        playSound: true,
+        enableVibration: true,
+        enableLights: true,
+        showBadge: true,
+      ),
+    );
+    await androidPlugin?.createNotificationChannel(
+      const AndroidNotificationChannel(
+        androidRankChannelId,
+        androidRankChannelName,
+        description: androidRankChannelDesc,
+        importance: Importance.max,
+        playSound: true,
+        enableVibration: true,
+        enableLights: true,
+        showBadge: true,
+      ),
+    );
+  }
+
+  /// Android 13+ 运行时通知权限申请，并立即注册“成绩更新”和“排名更新”横幅通知渠道；
+  /// 非 Android 返回 true。
+  Future<bool> requestAndroidPermission() async {
+    if (!Platform.isAndroid) return true;
+    await init();
+    await _registerAndroidBannerChannels();
+    try {
+      final androidPlugin = _plugin
+          ?.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >();
+      final granted = await androidPlugin?.requestNotificationsPermission();
+      await _registerAndroidBannerChannels();
+      if (granted != null) return granted;
+    } catch (e) {
+      _log.warning('申请 Android 通知权限失败: $e');
+    }
+    return AndroidPlatformService.instance.areNotificationsEnabled();
+  }
+
+  /// 检查 Android 系统通知权限是否已开启；非 Android 返回 true。
+  Future<bool> areAndroidNotificationsEnabled() async {
+    if (!Platform.isAndroid) return true;
+    return AndroidPlatformService.instance.areNotificationsEnabled();
+  }
+
   void _onSelect(NotificationResponse response) {
-    _log.info('用户点击了通知 (payload=${response.payload})，尝试激活主窗口');
+    _log.info('用户点击了通知 (payload=${response.payload})');
     try {
       onNotificationTap?.call();
     } catch (e) {
@@ -67,26 +149,101 @@ class NotificationService {
     }
   }
 
-  /// 显示 macOS 原生通知；原生不可用时回退 osascript。
-  Future<void> show(String title, String message) async {
-    // Flag-1053：原生系统通知可被远程静默下线。
-    // 放在最前面：下线后既不走原生通道，也不回退 osascript，
-    // 彻底不弹窗（后端侧另有同编号闸门，此处是前端兜底）。
-    if (!FeatureGateService.instance.isEnabled(
-      FeatureGateService.flag1053Notification,
-    )) {
+  /// 显示原生系统通知（macOS / Android）。
+  Future<void> show(String title, String message, {String? kind}) async {
+    // Flag-1053：原生系统通知可被远程静默下线（兼容前台 UI 引擎与无头后台 Isolate）。
+    final notificationEnabled = FeatureGateService.instance.loaded
+        ? FeatureGateService.instance.isEnabled(
+            FeatureGateService.flag1053Notification,
+          )
+        : FeatureGatesStorage.gateEnabled(
+            FeatureGateService.flag1053Notification,
+          );
+    if (!notificationEnabled) {
       _log.info('系统通知已被远程下线，跳过投递: $title');
       return;
     }
-    if (!Platform.isMacOS) {
-      _log.warning('非 macOS 平台，跳过前端通知: $title');
+    if (!Platform.isMacOS && !Platform.isAndroid) {
+      _log.warning('当前平台跳过前端通知: $title');
       return;
     }
 
+    if (!_initialized) {
+      await init();
+    }
+
+    if (Platform.isAndroid) {
+      if (_initialized && _plugin != null) {
+        try {
+          final id = _nextNotificationId++;
+          if (_nextNotificationId > 29999) _nextNotificationId = 2000;
+          final bodyText = message.trim();
+          final isRankOnly =
+              kind == 'rank' ||
+              (kind == null &&
+                  title.contains('排名') &&
+                  !title.contains('成绩') &&
+                  !title.contains('出分'));
+          final channelId = isRankOnly
+              ? androidRankChannelId
+              : androidGradeChannelId;
+          final channelName = isRankOnly
+              ? androidRankChannelName
+              : androidGradeChannelName;
+          final channelDesc = isRankOnly
+              ? androidRankChannelDesc
+              : androidGradeChannelDesc;
+          final androidDetails = AndroidNotificationDetails(
+            channelId,
+            channelName,
+            channelDescription: channelDesc,
+            importance: Importance.max,
+            priority: Priority.max,
+            playSound: true,
+            enableVibration: true,
+            enableLights: true,
+            visibility: NotificationVisibility.public,
+            category: AndroidNotificationCategory.message,
+            ticker: title,
+            icon: '@drawable/ic_notification',
+            largeIcon: const DrawableResourceAndroidBitmap(
+              '@drawable/ic_notification_large',
+            ),
+            color: const Color(0xFF2563EB),
+            autoCancel: true,
+            styleInformation: bodyText.isNotEmpty
+                ? BigTextStyleInformation(
+                    bodyText,
+                    contentTitle: title,
+                    summaryText: channelName,
+                  )
+                : null,
+          );
+          await _plugin!.show(
+            id,
+            title,
+            bodyText.isEmpty ? null : bodyText,
+            NotificationDetails(android: androidDetails),
+            payload: 'grades',
+          );
+          _log.info('Android 横幅通知已发送 (id=$id, channel=$channelId): $title');
+          return;
+        } catch (e, stack) {
+          _log.error('Android 原生通知发送失败: $title', e, stack);
+        }
+      } else {
+        _log.warning('Android 通知服务未初始化，无法投递: $title');
+      }
+      return;
+    }
+
+    // macOS 原生通知（每次分配递增 ID，避免新排名通知覆盖刚弹出的出分通知）
     if (_initialized && _plugin != null) {
       try {
+        final id = _nextNotificationId++;
+        if (_nextNotificationId > 29999) _nextNotificationId = 2000;
         await _plugin!.show(
-          0, // id 固定为 0，每次覆盖上一条
+          id,
           title,
           message,
           const NotificationDetails(
@@ -96,7 +253,6 @@ class NotificationService {
               presentList: true,
               presentBadge: false,
               presentSound: true,
-              // 同一类通知归入 App 的通知线程，便于系统聚焦/分组
               threadIdentifier: 'GradeMonitor',
             ),
           ),

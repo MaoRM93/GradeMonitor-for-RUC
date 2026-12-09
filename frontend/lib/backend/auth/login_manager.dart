@@ -124,7 +124,7 @@ class LoginManager {
   /// 固定需要验证码的登录入口。
   static const List<String> modesNeedCaptcha = <String>[modeCas];
 
-  /// 判定「教务系统维护中」的页面特征词。
+  /// 判定“教务系统维护中”的页面特征词。
   static const List<String> _maintenanceHints = <String>[
     '维护',
     '暂停使用',
@@ -248,7 +248,7 @@ class LoginManager {
   static Future<String> getCsrfToken(HttpSession session) async {
     final resp = await session.get(OAuthHelper.authLoginUrl);
 
-    // 先判断是不是被 WebVPN / CAS 劫走了 —— 这是「不在校园网」，不是「维护」
+    // 先判断是不是被 WebVPN / CAS 劫走了 —— 这是“不在校园网”，不是“维护”
     final gateway = _offCampusGateway(resp);
     if (gateway.isNotEmpty) {
       _logger.warning('登录页被重定向到 $gateway，当前不在校园网内');

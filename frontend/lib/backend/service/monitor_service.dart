@@ -6,9 +6,13 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:grademonitor/core/logger/app_logger.dart';
+import 'package:grademonitor/core/service/android_platform_service.dart';
+import 'package:grademonitor/core/service/ui_prefs_service.dart';
 
 import '../storage/cache_storage.dart';
 import '../storage/feature_gates_storage.dart';
@@ -38,6 +42,14 @@ class MonitorService {
 
   /// 全局单例。
   static final MonitorService instance = MonitorService._();
+
+  /// 同一轮检测到出分并引起排名变化时，两次通知之间的间隔。
+  static const Duration rankNotificationDelayAfterGrades = Duration(
+    seconds: 5,
+  );
+
+  @visibleForTesting
+  static Duration? testRankDelayOverride;
 
   final Random _random = Random();
   final List<MonitorEventListener> _listeners = <MonitorEventListener>[];
@@ -113,11 +125,13 @@ class MonitorService {
   /// 启动监控循环（防重入：已在运行时直接返回 `true`）。
   Future<bool> start() async {
     if (_running) {
+      await _syncAndroidBackgroundState(running: true);
       return true;
     }
     _running = true;
     final generation = ++_loopGeneration;
     _loopFuture = _loop(generation);
+    await _syncAndroidBackgroundState(running: true);
     _logger.info('监控服务已启动');
     return true;
   }
@@ -135,7 +149,114 @@ class MonitorService {
         await pending;
       } catch (_) {}
     }
+    await _syncAndroidBackgroundState(running: false);
     _logger.info('监控服务已停止');
+  }
+
+  /// 外部刷新 Android 后台保活配置（如设置页切换前台保活通知开关、改时段/间隔后调用）。
+  Future<void> refreshAndroidBackgroundState() =>
+      _syncAndroidBackgroundState(running: _running);
+
+  Future<void> _syncAndroidBackgroundState({required bool running}) async {
+    if (!Platform.isAndroid) return;
+    try {
+      final settings = SettingsStorage.loadSettings();
+      final viewOnly = (settings['work_mode'] ?? 'full').toString() == 'view';
+      final gradesAllowed =
+          settings['auto_monitor_enabled'] == true &&
+          FeatureGatesStorage.gateEnabled('Flag-1090');
+      final rankAllowed =
+          settings['rank_monitor_enabled'] == true &&
+          FeatureGatesStorage.gateEnabled('Flag-1091');
+      final anyMonitor = gradesAllowed || rankAllowed;
+      final shouldKeepAlive = running && !viewOnly && anyMonitor;
+      await UiPrefsService.ensureLoaded();
+      final useForeground = UiPrefsService.readBoolPref(
+        UiPrefsService.prefAndroidForegroundKeepAlive,
+        fallback: true,
+      );
+      await AndroidPlatformService.instance.setUiMonitorActive(shouldKeepAlive);
+      await AndroidPlatformService.instance.syncBackgroundMonitor(
+        enabled: shouldKeepAlive,
+        intervalSeconds: _parseInterval(settings['interval_seconds']),
+        foregroundKeepAlive: useForeground,
+        startTime: (settings['start_time'] ?? '08:00').toString(),
+        endTime: (settings['end_time'] ?? '23:00').toString(),
+      );
+    } catch (e) {
+      _logger.warning('同步 Android 后台保活状态失败: $e');
+    }
+  }
+
+  /// 供 Android WorkManager 无头后台任务调用的单次检测入口。
+  ///
+  /// 完整复用主循环的时段检查、防重入保护、成绩/排名差异比较与通知发送逻辑。
+  Future<bool> runOnceForBackground() async {
+    if (_checking) {
+      _logger.info('[后台任务] 已有检测在执行中，跳过本次触发');
+      return true;
+    }
+
+    final settings = SettingsStorage.loadSettings();
+    if ((settings['work_mode'] ?? 'full').toString() == 'view') {
+      _logger.info('[后台任务] 工作模式为仅查看，跳过检测');
+      return true;
+    }
+
+    final username = (settings['username'] ?? '').toString();
+    final password = (settings['password'] ?? '').toString();
+    if (username.isEmpty || password.isEmpty) {
+      _logger.info('[后台任务] 无登录凭据，跳过检测');
+      return true;
+    }
+
+    final startTime = (settings['start_time'] ?? '08:00').toString();
+    final endTime = (settings['end_time'] ?? '22:00').toString();
+    if (FeatureGatesStorage.gateEnabled('Flag-1092') &&
+        !inTimeWindow(startTime, endTime)) {
+      _logger.info('[后台任务] 当前不在监控时段 $startTime-$endTime 内，跳过检测');
+      return true;
+    }
+
+    final isSimple = (settings['notify_mode'] ?? '详细').toString() == '简洁';
+    final autoMonitorEnabled = settings['auto_monitor_enabled'] == true;
+    final rankMonitorEnabled = settings['rank_monitor_enabled'] == true;
+    if (!autoMonitorEnabled && !rankMonitorEnabled) {
+      return true;
+    }
+
+    var queried = false;
+    _checking = true;
+    try {
+      DateTime? gradesNotifiedAt;
+      if (autoMonitorEnabled && FeatureGatesStorage.gateEnabled('Flag-1090')) {
+        gradesNotifiedAt = await _checkGrades(
+          username,
+          password,
+          isSimple: isSimple,
+        );
+        queried = true;
+      }
+      if (rankMonitorEnabled && FeatureGatesStorage.gateEnabled('Flag-1091')) {
+        await _checkRank(
+          username,
+          password,
+          isSimple: isSimple,
+          gradesNotifiedAt: gradesNotifiedAt,
+        );
+        queried = true;
+      }
+      if (queried) {
+        CacheStorage.incrementQueryCount();
+        lastQueryAt = DateTime.now();
+      }
+      return true;
+    } catch (e, st) {
+      _logger.error('[后台任务] 单次检测异常: $e', e, st);
+      return false;
+    } finally {
+      _checking = false;
+    }
   }
 
   /// 重启监控（设置变更后调用）。
@@ -200,7 +321,7 @@ class MonitorService {
         final username = (settings['username'] ?? '').toString();
         final password = (settings['password'] ?? '').toString();
 
-        // 是否为「这台机器安装以来累计的第一次查询」：
+        // 是否为“这台机器安装以来累计的第一次查询”：
         // 用持久化的累计查询计数判断（stats.json 的 total_queries），
         // 而不是内存标志位 —— 否则每次开机自启动都会被当成第一次。
         var isFirstEverQuery = false;
@@ -259,10 +380,15 @@ class MonitorService {
 
         _checking = true;
         try {
+          DateTime? gradesNotifiedAt;
           // 功能组闸门：Flag-1090 / Flag-1091 可远程静默停掉对应那一路监控
           if (autoMonitorEnabled &&
               FeatureGatesStorage.gateEnabled('Flag-1090')) {
-            await _checkGrades(username, password, isSimple: isSimple);
+            gradesNotifiedAt = await _checkGrades(
+              username,
+              password,
+              isSimple: isSimple,
+            );
             queried = true;
           }
 
@@ -273,7 +399,13 @@ class MonitorService {
           // 排名监控
           if (rankMonitorEnabled &&
               FeatureGatesStorage.gateEnabled('Flag-1091')) {
-            await _checkRank(username, password, isSimple: isSimple);
+            await _checkRank(
+              username,
+              password,
+              isSimple: isSimple,
+              gradesNotifiedAt: gradesNotifiedAt,
+              generation: generation,
+            );
             queried = true;
           }
         } finally {
@@ -290,7 +422,7 @@ class MonitorService {
 
         lastQueryAt = DateTime.now();
 
-        // 首次安装后的第一个查询必须「立刻执行」：本轮不进入随机/定时等待，
+        // 首次安装后的第一个查询必须“立刻执行”：本轮不进入随机/定时等待，
         // 直接回到循环顶部继续下一次查询。判断依据是本轮开头读到的持久化
         // 累计计数是否为 0（见 isFirstEverQuery），本轮已完成
         // incrementQueryCount()，计数变 1，下一轮就恢复原有的随机/定时逻辑。
@@ -332,7 +464,7 @@ class MonitorService {
 
   // ---------- 成绩检查 ----------
 
-  Future<void> _checkGrades(
+  Future<DateTime?> _checkGrades(
     String username,
     String password, {
     bool isSimple = false,
@@ -345,7 +477,7 @@ class MonitorService {
       if (oldGrades == null) {
         // JSON 彻底无法解析：跳过本轮，避免以空基准误报"全部课程新增"
         _logger.warning('[自动监控] 本地JSON损坏且无法修复，跳过本轮成绩对比');
-        return;
+        return null;
       }
       _logger.info('[自动监控] 本地JSON中有 ${oldGrades.length} 门课程');
 
@@ -385,20 +517,23 @@ class MonitorService {
           courseDetails: allChanged,
           isSimple: isSimple,
         );
+        final notifiedAt = DateTime.now();
         await _broadcast(<String, dynamic>{
           'type': 'grades_changed',
           'new_count': newCourses.length,
           'changed_count': changedCourses.length,
           'total': newGrades.length,
-          'timestamp': DateTime.now().toIso8601String(),
+          'timestamp': notifiedAt.toIso8601String(),
         });
         _logger.info(
           '成绩变化: +${newCourses.length} 新, ~${changedCourses.length} 变动',
         );
+        return notifiedAt;
       }
     } catch (e, st) {
       _logger.error('成绩检查失败: $e', e, st);
     }
+    return null;
   }
 
   // ---------- 排名检查 ----------
@@ -407,6 +542,8 @@ class MonitorService {
     String username,
     String password, {
     bool isSimple = false,
+    DateTime? gradesNotifiedAt,
+    int? generation,
   }) async {
     try {
       // 先从 JSON 文件重新加载，确保与内存缓存同步
@@ -436,6 +573,21 @@ class MonitorService {
       if (oldRank != null && oldRank.isNotEmpty) {
         final changes = RankService.diffRank(oldRank, newRank);
         if (changes.isNotEmpty) {
+          // 若本轮先弹出了出分通知，等待满 5 秒再弹排名通知
+          if (gradesNotifiedAt != null) {
+            final targetDelay =
+                testRankDelayOverride ?? rankNotificationDelayAfterGrades;
+            final remaining =
+                targetDelay - DateTime.now().difference(gradesNotifiedAt);
+            if (remaining > Duration.zero) {
+              if (generation != null) {
+                await _cancellableSleep(remaining, generation);
+                if (!_running || generation != _loopGeneration) return;
+              } else {
+                await Future<void>.delayed(remaining);
+              }
+            }
+          }
           BackendNotificationService.sendRankNotification(
             newRank,
             changeMsgs: changes,

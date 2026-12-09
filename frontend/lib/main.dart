@@ -6,11 +6,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:screen_retriever/screen_retriever.dart';
 import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
+import 'backend/service/monitor_service.dart';
+import 'backend/service/notification_service.dart';
+import 'backend/storage/remote_gates_storage.dart';
+import 'backend/storage/settings_storage.dart';
 import 'core/theme/app_theme.dart';
 import 'core/logger/app_logger.dart';
+import 'core/service/android_platform_service.dart';
 import 'core/service/backend_service.dart';
 import 'core/service/feature_gate_service.dart';
-import 'backend/storage/settings_storage.dart';
+import 'core/service/nav_signal.dart';
+import 'core/service/platform_info.dart';
 import 'core/service/tray_service.dart';
 import 'core/service/notification_service.dart';
 import 'core/network/websocket_service.dart';
@@ -30,8 +36,52 @@ final navigatorKey = toastNavigatorKey;
 
 const _launchChannel = MethodChannel('com.grademonitor.app/launch');
 
+/// Android WorkManager 无头后台任务入口（由 `GradeMonitorWorker.kt` 拉起）。
+@pragma('vm:entry-point')
+Future<void> androidBackgroundMain() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  var ok = true;
+  try {
+    await AndroidPlatformService.instance.init();
+    await AppLogger.init(minLevel: LogLevel.info);
+    final log = AppLogger('android_bg');
+    log.info('=== Android WorkManager 后台单次检测启动 ===');
+
+    // 无头后台检测前同步远端功能遥测开关，确保 Flag-1090/1091/1092/1053 实时生效
+    try {
+      await RemoteGatesStorage.refresh();
+    } catch (e) {
+      log.warning('后台同步远端功能开关失败（沿用本地缓存）: $e');
+    }
+
+    await NotificationService().init();
+    BackendNotificationService.onEmitEvent = (event) {
+      if (event['type'] == 'show_notification') {
+        final title = event['title'] as String? ?? '';
+        final message = event['message'] as String? ?? '';
+        final kind = event['kind'] as String?;
+        unawaited(NotificationService().show(title, message, kind: kind));
+      }
+    };
+
+    ok = await MonitorService.instance.runOnceForBackground();
+    await AndroidPlatformService.instance.flushSecureWrites();
+    log.info('=== Android WorkManager 后台单次检测结束 (ok=$ok) ===');
+  } catch (e, stack) {
+    ok = false;
+    debugPrint('[androidBackgroundMain] 后台检测失败: $e\n$stack');
+  } finally {
+    await AndroidPlatformService.instance.notifyBackgroundCheckComplete(ok: ok);
+  }
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Android 端需优先获取应用私有目录与 Keystore 密钥缓存，再初始化主题与日志。
+  if (Platform.isAndroid) {
+    await AndroidPlatformService.instance.init();
+  }
 
   // 主题在启动阶段先从本机偏好恢复，避免首帧显示默认蓝色后再跳变。
   await ThemeController.instance.load();
@@ -52,42 +102,46 @@ void main() async {
     return true;
   };
 
-  await windowManager.ensureInitialized();
+  if (isDesktopPlatform) {
+    await windowManager.ensureInitialized();
 
-  // 必须在 main() 中、ensureInitialized 之后立即调用，
-  // 确保原生层在窗口创建前就注册好关闭拦截
-  await windowManager.setPreventClose(true);
+    // 必须在 main() 中、ensureInitialized 之后立即调用，
+    // 确保原生层在窗口创建前就注册好关闭拦截
+    await windowManager.setPreventClose(true);
 
-  // 恢复 waitUntilReadyToShow，确保 NSWindowDelegate 正确挂载，
-  // 使 WindowListener.onWindowClose 能被触发
-  final windowSize = await _resolveInitialWindowSize(log);
-  await windowManager.waitUntilReadyToShow(
-    WindowOptions(
-      title: 'GradeMonitor',
-      size: windowSize.size,
-      minimumSize: windowSize.minimum,
-      center: true,
-      titleBarStyle: TitleBarStyle.hidden,
-      backgroundColor: Colors.transparent,
-    ),
-    // 回调中不调用 show()，等首帧渲染后再显示，避免黑屏
-    () async {},
-  );
+    // 恢复 waitUntilReadyToShow，确保 NSWindowDelegate 正确挂载，
+    // 使 WindowListener.onWindowClose 能被触发
+    final windowSize = await _resolveInitialWindowSize(log);
+    await windowManager.waitUntilReadyToShow(
+      WindowOptions(
+        title: 'GradeMonitor',
+        size: windowSize.size,
+        minimumSize: windowSize.minimum,
+        center: true,
+        titleBarStyle: TitleBarStyle.hidden,
+        backgroundColor: Colors.transparent,
+      ),
+      // 回调中不调用 show()，等首帧渲染后再显示，避免黑屏
+      () async {},
+    );
+  }
 
   runApp(const ProviderScope(child: GradeMonitorApp()));
 
-  // 首帧真正落盘前不显示原生主窗口，避免 Dock 重开路径出现黑窗口。
-  await WidgetsBinding.instance.waitUntilFirstFrameRasterized;
-  if (Platform.isMacOS) {
-    try {
-      await _launchChannel.invokeMethod<void>('firstFrameRendered');
-    } on PlatformException catch (e) {
-      log.warning('通知原生层首帧已就绪失败: $e');
+  if (isDesktopPlatform) {
+    // 首帧真正落盘前不显示原生主窗口，避免 Dock 重开路径出现黑窗口。
+    await WidgetsBinding.instance.waitUntilFirstFrameRasterized;
+    if (Platform.isMacOS) {
+      try {
+        await _launchChannel.invokeMethod<void>('firstFrameRendered');
+      } on PlatformException catch (e) {
+        log.warning('通知原生层首帧已就绪失败: $e');
+      }
     }
+    await windowManager.show();
+    await windowManager.focus();
+    log.info('窗口已显示');
   }
-  await windowManager.show();
-  await windowManager.focus();
-  log.info('窗口已显示');
 
   // 后端与远程服务可能等待进程或网络，不能阻塞首个界面。
   unawaited(_initializeBackgroundServices(log));
@@ -108,6 +162,12 @@ Future<void> _initializeBackgroundServices(AppLogger log) async {
     await NotificationService().init();
     NotificationService.onNotificationTap = () async {
       if (!gates.isEnabled(FeatureGateService.flag1054NotificationTap)) return;
+      if (Platform.isAndroid) {
+        requestNav(AppNavTarget.grades);
+        log.info('通过通知点击跳转到成绩单');
+        return;
+      }
+      if (!isDesktopPlatform) return;
       try {
         if (!await windowManager.isVisible()) await windowManager.show();
         await windowManager.focus();
@@ -123,12 +183,14 @@ Future<void> _initializeBackgroundServices(AppLogger log) async {
         if (event.type == WsEventType.showNotification) {
           final title = event.data['title'] as String? ?? '';
           final message = event.data['message'] as String? ?? '';
-          NotificationService().show(title, message);
+          final kind = event.data['kind'] as String?;
+          NotificationService().show(title, message, kind: kind);
         }
       });
     }
 
-    if (gates.isEnabled(FeatureGateService.flag1052Tray) &&
+    if (isDesktopPlatform &&
+        gates.isEnabled(FeatureGateService.flag1052Tray) &&
         await _shouldShowTray(log)) {
       await TrayService().init();
     }
@@ -138,11 +200,6 @@ Future<void> _initializeBackgroundServices(AppLogger log) async {
 }
 
 /// 初始窗口尺寸的计算结果。
-///
-/// 为什么需要它：Windows 上窗口尺寸是按**逻辑像素**解释的，而系统可能开着
-/// 150% 之类的显示缩放。此时 1280x800 的物理屏只有 853x501 逻辑像素，
-/// 写死的 1100x720 会让窗口比屏幕还大，底部内容被屏幕边缘裁掉——表现就是
-/// "下面的窗口被截断"。因此必须把设计尺寸夹到显示器工作区内。
 class _InitialWindowSize {
   const _InitialWindowSize(this.size, this.minimum);
 
@@ -157,21 +214,14 @@ const Size _designWindowSize = Size(1100, 720);
 const Size _designMinimumSize = Size(900, 600);
 
 /// 计算把窗口完整放进屏幕所需的初始尺寸与最小尺寸。
-///
-/// 取值规则：
-/// - 优先使用显示器工作区（扣除任务栏），拿不到工作区时退回整屏尺寸；
-/// - 宽高都夹到工作区内，并留出少量边距，避免窗口边缘压到任务栏或屏幕边缘；
-/// - 最小尺寸同步下调，否则窗口管理器会拒绝收缩到比 minimumSize 更小。
 Future<_InitialWindowSize> _resolveInitialWindowSize(AppLogger log) async {
   try {
     final display = await screenRetriever.getPrimaryDisplay();
-    // visibleSize 是工作区（不含任务栏），个别平台可能为空，退回整屏尺寸。
     final area = display.visibleSize ?? display.size;
     if (area.width <= 0 || area.height <= 0) {
       return const _InitialWindowSize(_designWindowSize, _designMinimumSize);
     }
 
-    // 预留 24 逻辑像素边距，避免贴边。
     final maxW = area.width - 24;
     final maxH = area.height - 24;
 
@@ -182,7 +232,6 @@ Future<_InitialWindowSize> _resolveInitialWindowSize(AppLogger log) async {
         ? _designWindowSize.height
         : maxH;
 
-    // 最小尺寸同样不得超过工作区，否则无法缩小到屏幕内。
     final minW = _designMinimumSize.width < width
         ? _designMinimumSize.width
         : width;
@@ -202,7 +251,6 @@ Future<_InitialWindowSize> _resolveInitialWindowSize(AppLogger log) async {
       Size(minW.floorToDouble(), minH.floorToDouble()),
     );
   } catch (e) {
-    // 拿不到显示器信息时退回设计尺寸，至少不比原来更差。
     log.warning('读取显示器尺寸失败，使用默认窗口尺寸: $e');
     return const _InitialWindowSize(_designWindowSize, _designMinimumSize);
   }
@@ -218,7 +266,7 @@ Future<bool> _shouldShowTray(AppLogger log) async {
   } catch (e) {
     log.warning('读取托盘设置失败，默认开启: $e');
   }
-  return true; // 默认显示托盘
+  return true;
 }
 
 class GradeMonitorApp extends StatefulWidget {
@@ -228,23 +276,46 @@ class GradeMonitorApp extends StatefulWidget {
   State<GradeMonitorApp> createState() => _GradeMonitorAppState();
 }
 
-class _GradeMonitorAppState extends State<GradeMonitorApp> with WindowListener {
+class _GradeMonitorAppState extends State<GradeMonitorApp>
+    with WindowListener, WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    windowManager.addListener(this);
+    WidgetsBinding.instance.addObserver(this);
+    if (isDesktopPlatform) {
+      windowManager.addListener(this);
+    }
   }
 
   @override
   void dispose() {
-    windowManager.removeListener(this);
+    WidgetsBinding.instance.removeObserver(this);
+    if (isDesktopPlatform) {
+      windowManager.removeListener(this);
+    }
     BackendService().stop();
     super.dispose();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && Platform.isAndroid) {
+      unawaited(ThemeController.instance.refreshDynamicPalette());
+    }
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    if (Platform.isAndroid) {
+      unawaited(ThemeController.instance.refreshDynamicPalette());
+    }
+  }
+
+  @override
   void onWindowClose() {
-    windowManager.hide();
+    if (isDesktopPlatform) {
+      windowManager.hide();
+    }
   }
 
   @override
@@ -277,17 +348,20 @@ class _GradeMonitorAppState extends State<GradeMonitorApp> with WindowListener {
               if (notice != null && notice.kind == NoticeKind.developerNotice) {
                 return DeveloperNoticeScreen(notice: notice);
               }
-              // Windows 下右上角被悬浮三键胶囊占用（6+30px），
-              // 广播浮层要下移避让；macOS 无自绘三键，保持原位置。
+              final compact = isCompactLayout(context);
+              final topInset = MediaQuery.paddingOf(context).top;
               final toastTop = Platform.isWindows
                   ? kWindowControlsReservedHeight + 12
+                  : compact
+                  ? topInset + 12
                   : 30.0;
               return Stack(
                 children: [
                   const AppNavigation(),
                   Positioned(
                     top: toastTop,
-                    right: 26,
+                    left: compact ? 16 : null,
+                    right: compact ? 16 : 26,
                     child: const BroadcastToast(),
                   ),
                 ],

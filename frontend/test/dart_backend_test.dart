@@ -8,6 +8,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grademonitor/backend/local_backend.dart';
 import 'package:grademonitor/backend/service/curriculum_service.dart';
+import 'package:grademonitor/backend/service/monitor_service.dart';
 import 'package:grademonitor/backend/service/notification_service.dart';
 import 'package:grademonitor/backend/storage/cache_storage.dart';
 import 'package:grademonitor/backend/storage/feature_gates_storage.dart';
@@ -436,6 +437,64 @@ void main() {
       expect(gatedRes['reason'], 'disabled');
       expect(hitFallback, isFalse);
       dio.close();
+    });
+  });
+
+  group('Notifications format & sequencing', () {
+    test('uses simplified grade and rank titles while keeping body unchanged', () {
+      final emitted = <Map<String, dynamic>>[];
+      final prevEmitter = BackendNotificationService.onEmitEvent;
+      BackendNotificationService.onEmitEvent = emitted.add;
+      addTearDown(() {
+        BackendNotificationService.onEmitEvent = prevEmitter;
+      });
+
+      BackendNotificationService.sendGradesNotification(
+        courseDetails: <Map<String, dynamic>>[
+          <String, dynamic>{
+            'kcname': '数据结构与算法',
+            'cjxm1': '92',
+            'cjxm3': '95',
+            'zcj': '94',
+            'jd': '4.0',
+            'xf': '1.0',
+          },
+        ],
+      );
+      expect(emitted, hasLength(1));
+      expect(emitted.last['title'], '数据结构与算法 出分了！');
+      expect(emitted.last['kind'], 'grades');
+      expect(emitted.last['message'], contains('平时分：92；期末分：95；加权分：94'));
+
+      BackendNotificationService.sendGradesNotification(
+        courseDetails: <Map<String, dynamic>>[
+          <String, dynamic>{'kcname': '高等数学', 'zcj': '90'},
+          <String, dynamic>{'kcname': '线性代数', 'zcj': '88'},
+        ],
+      );
+      expect(emitted, hasLength(2));
+      expect(emitted.last['title'], '高等数学 等 2 门 出分了！');
+      expect(emitted.last['kind'], 'grades');
+
+      BackendNotificationService.sendRankNotification(<String, dynamic>{
+        'pjxfjd': '3.87',
+        'bjpm': '3',
+        'pm': '12',
+      }, changeMsgs: <String>['专业排名: 15/100 → 12/100']);
+      expect(emitted, hasLength(3));
+      expect(emitted.last['title'], '您的排名有变化');
+      expect(emitted.last['kind'], 'rank');
+      expect(emitted.last['message'], contains('平均学分绩点：3.87'));
+      expect(emitted.last['message'], contains('年名：12；班名：3'));
+
+      expect(
+        BackendNotificationService.sendNotificationPreview(false),
+        startsWith('标题：高等数学 出分了！'),
+      );
+      expect(
+        MonitorService.rankNotificationDelayAfterGrades,
+        const Duration(seconds: 5),
+      );
     });
   });
 }

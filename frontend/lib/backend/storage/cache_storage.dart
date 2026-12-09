@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:grademonitor/core/logger/app_logger.dart';
+import 'package:grademonitor/core/service/android_platform_service.dart';
 import 'package:path/path.dart' as p;
 
 final AppLogger _logger = AppLogger('backend.storage.cache');
@@ -79,6 +80,12 @@ class CacheStorage {
     final envDir = Platform.environment['GRADEMONITOR_DATA_DIR'] ?? '';
     if (envDir.isNotEmpty) {
       return p.canonicalize(_expandUser(envDir));
+    }
+    if (Platform.isAndroid) {
+      final androidDir = AndroidPlatformService.instance.appDataDir;
+      if (androidDir != null && androidDir.isNotEmpty) {
+        return p.join(androidDir, appName);
+      }
     }
     if (Platform.isMacOS) {
       final home = _homeDir();

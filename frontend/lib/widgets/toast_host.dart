@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import '../core/service/android_platform_service.dart';
+import '../core/service/platform_info.dart';
 import '../core/theme/app_theme.dart';
 
 /// 全局 Toast 专用导航器 Key（main.dart 中注册到 MaterialApp）
@@ -22,6 +25,17 @@ class ToastHost {
   OverlayEntry? _entry;
 
   void show(String message) {
+    // Android 手机端统一接入系统原生 Toast，不再自绘浮层
+    if (Platform.isAndroid) {
+      unawaited(
+        AndroidPlatformService.instance.showToast(
+          message,
+          long: message.length > 24,
+        ),
+      );
+      return;
+    }
+
     final overlay = toastNavigatorKey.currentState?.overlay;
     if (overlay == null) return;
 
@@ -96,7 +110,11 @@ class _ToastCardState extends State<_ToastCard>
       child: Align(
         alignment: Alignment.bottomCenter,
         child: Padding(
-          padding: const EdgeInsets.only(left: 24, right: 24, bottom: 56),
+          padding: EdgeInsets.only(
+            left: 24,
+            right: 24,
+            bottom: isCompactLayout(context) ? 88 : 56,
+          ),
           child: FadeTransition(
             opacity: _ctrl,
             child: Material(

@@ -17,6 +17,7 @@ import 'package:grademonitor/backend/storage/cache_storage.dart';
 import 'package:grademonitor/backend/storage/credentials_storage.dart';
 import 'package:grademonitor/backend/utils/http_session.dart';
 import 'package:grademonitor/core/logger/app_logger.dart';
+import 'package:grademonitor/core/service/android_platform_service.dart';
 
 final AppLogger _logger = AppLogger('backend.auth.session_store');
 
@@ -162,6 +163,23 @@ class SessionStore {
     final plain = jsonEncode(payload);
     final path = _dataFile(sessionFileName);
 
+    if (Platform.isAndroid) {
+      if (AndroidPlatformService.instance.writeSecureSync(
+        keychainAccount,
+        plain,
+      )) {
+        try {
+          final file = File(path);
+          if (file.existsSync()) {
+            file.deleteSync();
+          }
+        } catch (_) {}
+        return true;
+      }
+      _logger.warning('Android Keystore 写会话失败，拒绝降级为明文 Base64');
+      return false;
+    }
+
     if (Platform.isMacOS) {
       if (_macEncrypt(plain)) {
         try {
@@ -209,7 +227,9 @@ class SessionStore {
 
     String? plain;
 
-    if (Platform.isMacOS) {
+    if (Platform.isAndroid) {
+      plain = AndroidPlatformService.instance.readSecureSync(keychainAccount);
+    } else if (Platform.isMacOS) {
       plain = _macDecrypt();
     }
 
@@ -262,7 +282,9 @@ class SessionStore {
     _cache = null;
     _loaded = true;
 
-    if (Platform.isMacOS) {
+    if (Platform.isAndroid) {
+      AndroidPlatformService.instance.deleteSecureSync(keychainAccount);
+    } else if (Platform.isMacOS) {
       try {
         Process.runSync(
           'security',

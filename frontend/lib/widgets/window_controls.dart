@@ -61,7 +61,7 @@ Future<void> _toggleMaximize() async {
 
 /// 窗口顶部透明拖拽带
 ///
-/// 只接管「按住拖动」与「双击最大化」，用 `HitTestBehavior.translucent` 保证
+/// 只接管“按住拖动”与“双击最大化”，用 `HitTestBehavior.translucent` 保证
 /// 落在带子上的单击仍能穿透到下面的页面内容（返回按钮、标题等）。
 class WindowDragStrip extends StatelessWidget {
   const WindowDragStrip({super.key, this.height = kWindowDragStripHeight});

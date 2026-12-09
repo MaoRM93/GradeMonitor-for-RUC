@@ -22,12 +22,19 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import '../service/android_platform_service.dart';
 
 /// 日志级别
 enum LogLevel { debug, info, warning, error }
 
 /// 获取日志目录（绝对路径）
 String _getLogDir() {
+  if (Platform.isAndroid) {
+    final androidDir = AndroidPlatformService.instance.appDataDir;
+    if (androidDir != null && androidDir.isNotEmpty) {
+      return '$androidDir/GradeMonitor/logs';
+    }
+  }
   // 回退：尝试从可执行文件路径推导（开发模式或便携部署时，
   // 向上查找含 logs/ 目录的项目根，兼容 macOS .app 与 Windows 目录布局）
   try {

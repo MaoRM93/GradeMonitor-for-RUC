@@ -4,11 +4,12 @@ import 'dart:io';
 import 'package:archive/archive.dart';
 
 import '../logger/app_logger.dart';
+import 'android_platform_service.dart';
 import 'backend_service.dart';
 
-/// 「下载完成 → 退出即装」的安装编排
+/// “下载完成 → 退出即装”的安装编排
 ///
-/// 总体流程（用户在更新弹窗点「立即安装并重启」后）：
+/// 总体流程（用户在更新弹窗点“立即安装并重启”后）：
 /// 1. 解包已下载的 zip，校验内容完整；
 /// 2. 在 **安装目录同级** 暂存（保证同卷 rename 原子替换），生成看守脚本；
 /// 3. 先正确停掉后端（释放 18923 端口与文件占用），再启动 detached 脚本
@@ -23,16 +24,20 @@ import 'backend_service.dart';
 ///   `%LOCALAPPDATA%\Programs\GradeMonitor`），无 UAC；dart 解包不写
 ///   Zone.Identifier ADS，静默安装比浏览器下载少一层拦截；
 /// - 若安装目录不可写（如 app 被装进 `/Applications` 且当前为普通用户），
-///   返回 `plan == null`，弹窗切换为「打开下载文件夹手动安装」。
+///   返回 `plan == null`，弹窗切换为“打开下载文件夹手动安装”。
 class InstallPlan {
   const InstallPlan({
     required this.isMac,
     required this.scriptPath,
     required this.scriptArgs,
     required this.targetLabel,
+    this.isAndroid = false,
+    this.apkPath = '',
   });
 
   final bool isMac;
+  final bool isAndroid;
+  final String apkPath;
 
   /// macOS：交给 `/bin/bash` 的看守脚本；Windows：交给 `cmd /c` 的中继批处理
   final String scriptPath;
@@ -64,7 +69,7 @@ class UpdateInstaller {
   static final RegExp _absWin = RegExp(r'^[A-Za-z]:');
 
   /// 从下载好的 zip 准备自动安装。解包为同步操作（几十 MB 约 1–3 秒），
-  /// 调用方以「准备中…」状态 await 即可。
+  /// 调用方以“准备中…”状态 await 即可。
   Future<PrepareOutcome> prepareInstall(String zipPath) async {
     try {
       if (Platform.isMacOS) {
@@ -78,6 +83,34 @@ class UpdateInstaller {
         }
         return _prepareMac(zipPath);
       }
+      if (Platform.isAndroid) {
+        final apkFile = File(zipPath);
+        if (!apkFile.existsSync()) {
+          return const PrepareOutcome(reason: '未找到已下载的 APK 文件，请重新下载');
+        }
+        // 在 Ed25519 + SHA-256 发布清单验签之外，追加 Android 系统级包名与
+        // 发布证书 SHA-256 一致性校验，防止跨包替换、重签名与降级安装。
+        final sigCheck = await AndroidPlatformService.instance
+            .verifyApkSignature(zipPath);
+        if (!sigCheck.ok) {
+          _log.warning('Android APK 证书/包名校验失败: ${sigCheck.reason}');
+          return PrepareOutcome(
+            reason: sigCheck.reason.isNotEmpty
+                ? sigCheck.reason
+                : 'APK 签名证书校验未通过，已拒绝安装',
+          );
+        }
+        return PrepareOutcome(
+          plan: InstallPlan(
+            isMac: false,
+            isAndroid: true,
+            apkPath: zipPath,
+            scriptPath: '',
+            scriptArgs: const [],
+            targetLabel: 'Android 系统安装器',
+          ),
+        );
+      }
       if (Platform.isWindows) return _prepareWindows(zipPath);
       return PrepareOutcome(reason: '当前平台不支持自动安装');
     } catch (e) {
@@ -86,8 +119,11 @@ class UpdateInstaller {
     }
   }
 
-  /// 停后端 → 启动 detached 看守脚本 → 本进程退出
-  Future<void> quitAndInstall(InstallPlan plan) async {
+  /// 停后端 → 启动 detached 看守脚本 → 本进程退出（Android 拉起系统安装器并返回状态）
+  Future<String> quitAndInstall(InstallPlan plan) async {
+    if (plan.isAndroid) {
+      return AndroidPlatformService.instance.installApk(plan.apkPath);
+    }
     try {
       await BackendService().stop();
     } catch (_) {

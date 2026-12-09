@@ -195,7 +195,7 @@ class BackendNotificationService {
 
     if (courses.length == 1) {
       final c = formatCourse(courses.first);
-      final title = '您有成绩或排名更新：${c['name']}';
+      final title = '${c['name']} 出分了！';
       final lines = <String>[
         '平时分：${c['cjxm1']}；期末分：${c['cjxm3']}；加权分：${c['zcj']}',
         '平均学分绩点：${c['pjxfjd']}；班名：$bjpm；年名：$pm',
@@ -208,7 +208,7 @@ class BackendNotificationService {
       );
     } else {
       final firstName = (courses.first['kcname'] ?? '未知课程').toString();
-      final title = '您有成绩或排名更新：$firstName 等 ${courses.length} 门';
+      final title = '$firstName 等 ${courses.length} 门 出分了！';
       final lines = <String>[];
       for (final course in courses) {
         final c = formatCourse(course);
@@ -244,7 +244,7 @@ class BackendNotificationService {
     final pm = (rankData['pm'] ?? 'N/A').toString();
     final bjpm = (rankData['bjpm'] ?? 'N/A').toString();
     final pjxfjd = (rankData['pjxfjd'] ?? 'N/A').toString();
-    const title = '您有成绩或排名更新：排名';
+    const title = '您的排名有变化';
     final lines = <String>[
       '平均学分绩点：$pjxfjd',
       '年名：$pm；班名：$bjpm',
@@ -276,7 +276,7 @@ class BackendNotificationService {
       courseName = (courseDetails.first['kcname'] ?? '高等数学').toString();
     }
 
-    final title = '您有成绩或排名更新：$courseName';
+    final title = '$courseName 出分了！';
     const message = '平时分：90；期末分：82；加权分：85.5\n平均学分绩点：3.7；班名：3；年名：15';
 
     final sample = (courseDetails != null && courseDetails.isNotEmpty)
@@ -305,7 +305,7 @@ class BackendNotificationService {
     if (isSimple) {
       return '标题：您有成绩或排名更新\n内容：（无正文）';
     }
-    return '标题：您有成绩或排名更新：高等数学\n'
+    return '标题：高等数学 出分了！\n'
         '正文：\n'
         '  平时分：90；期末分：82；加权分：85.5\n'
         '  平均学分绩点：3.7；班名：3；年名：15';
@@ -365,6 +365,7 @@ class BackendNotificationService {
           'type': 'show_notification',
           'title': title,
           'message': message,
+          if (extra?['kind'] != null) 'kind': extra!['kind'],
         });
         _logger.info('通知已交由 App 原生通道投递: $title');
         return;

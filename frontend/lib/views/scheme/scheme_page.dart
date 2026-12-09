@@ -7,6 +7,7 @@ import '../../providers/settings_provider.dart';
 import '../../widgets/toast_host.dart';
 import '../../providers/grades_provider.dart';
 import '../../core/service/feature_gate_service.dart';
+import '../../core/service/platform_info.dart';
 import '../../widgets/feature_gate.dart';
 import '../../widgets/glass_card.dart';
 import '../../widgets/note_banner.dart';
@@ -18,7 +19,7 @@ import 'scheme_core.dart';
 /// `Enable_PYFA_EvyGrde` 开启时，这里每个年级都会渲染成一个独立入口。
 const List<String> kCurriculumGrades = <String>['2024', '2025', '2026'];
 
-/// 「方案计算」页：根据推免方案计算 811 / 82 结果。
+/// “方案计算”页：根据推免方案计算 811 / 82 结果。
 ///
 /// 计算规则（用户给定，勿改）：
 /// - 811 方案 = 核心绩×80% + 学术科研能力×10% + 素质拓展×10%
@@ -78,7 +79,11 @@ class _SchemePageState extends ConsumerState<SchemePage> {
     try {
       await ApiClient().openCurriculum();
       if (mounted) {
-        ToastHost().show('已在浏览器中打开培养方案；如无法打开，请检查网络条件后重试。');
+        ToastHost().show(
+          isMobilePlatform
+              ? '已打开培养方案，如未弹出请确认已安装 PDF 查看器。'
+              : '已在浏览器中打开培养方案；如无法打开，请检查网络条件后重试。',
+        );
       }
     } catch (e) {
       if (mounted) ToastHost().show('打开失败：请检查网络条件后重试。');
@@ -93,7 +98,11 @@ class _SchemePageState extends ConsumerState<SchemePage> {
     try {
       await ApiClient().openCurriculum(grade: grade);
       if (mounted) {
-        ToastHost().show('已在浏览器中打开 $grade 级培养方案；如无法打开，请检查网络条件后重试。');
+        ToastHost().show(
+          isMobilePlatform
+              ? '已打开 $grade 级培养方案，如未弹出请确认已安装 PDF 查看器。'
+              : '已在浏览器中打开 $grade 级培养方案；如无法打开，请检查网络条件后重试。',
+        );
       }
     } catch (e) {
       if (mounted) ToastHost().show('打开失败：请检查网络条件后重试。');
@@ -118,6 +127,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
   @override
   void initState() {
     super.initState();
+    FeatureGateService.instance.states.addListener(_onFeatureGatesChanged);
     // 首次加载：从已缓存的成绩数据同步核心绩自动值
     WidgetsBinding.instance.addPostFrameCallback((_) => _syncCore());
     _loadFlags();
@@ -125,10 +135,15 @@ class _SchemePageState extends ConsumerState<SchemePage> {
 
   @override
   void dispose() {
+    FeatureGateService.instance.states.removeListener(_onFeatureGatesChanged);
     _coreCtrl.dispose();
     _academicCtrl.dispose();
     _comprehensiveCtrl.dispose();
     super.dispose();
+  }
+
+  void _onFeatureGatesChanged() {
+    if (mounted) setState(() {});
   }
 
   /// 与成绩数据同步核心绩自动值（仅自动模式下写入）
@@ -230,10 +245,13 @@ class _SchemePageState extends ConsumerState<SchemePage> {
       }
     }
 
+    final compact = isCompactLayout(context);
+    final hPad = compact ? 16.0 : 28.0;
+
     return Scaffold(
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(28, 44, 28, 40),
+          padding: EdgeInsets.fromLTRB(hPad, compact ? 30 : 44, hPad, 32),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -241,7 +259,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
                 '方案计算',
                 style: TextStyle(
                   fontFamily: AppTheme.serifFontFamily,
-                  fontSize: 28,
+                  fontSize: compact ? 26 : 28,
                   fontWeight: FontWeight.w700,
                   color: colorScheme.onSurface,
                 ),
@@ -296,11 +314,11 @@ class _SchemePageState extends ConsumerState<SchemePage> {
                     ),
                   ),
                 ),
-              const SizedBox(height: 20),
+              SizedBox(height: compact ? 14 : 20),
               _buildWarningBanner(),
-              const SizedBox(height: 12),
+              SizedBox(height: compact ? 8 : 12),
               _buildInfoBanner(),
-              const SizedBox(height: 16),
+              SizedBox(height: compact ? 12 : 16),
               FeatureGate(
                 flag: FeatureGateService.flag1020SchemeChooser,
                 child: _buildSchemeChooser(colorScheme),
@@ -390,14 +408,23 @@ class _SchemePageState extends ConsumerState<SchemePage> {
         ),
         child: Row(
           children: [
-            Radio<String>(value: value, activeColor: cs.primary),
+            Radio<String>(
+              value: value,
+              activeColor: cs.primary,
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
             const SizedBox(width: 4),
-            Text(
-              value == '811' ? '811 政策' : '82 政策',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                color: cs.onSurface.withValues(alpha: selected ? .95 : .8),
+            Flexible(
+              child: Text(
+                value == '811' ? '811 政策' : '82 政策',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: cs.onSurface.withValues(alpha: selected ? .95 : .8),
+                ),
               ),
             ),
           ],
@@ -408,13 +435,19 @@ class _SchemePageState extends ConsumerState<SchemePage> {
 
   // ---------- 核心绩卡 ----------
 
-  Widget _buildCoreCard(ColorScheme cs, {required BorderRadius radius}) {
+  Widget _buildCoreCard(
+    ColorScheme cs, {
+    required BorderRadius radius,
+    bool stacked = false,
+  }) {
     final invalid = _invalidShown(_coreCtrl.text);
+    final input = _buildCoreInput(cs, invalid: invalid, stacked: stacked);
     return GlassCard(
       shape: radius,
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: stacked ? MainAxisSize.min : MainAxisSize.max,
         children: [
           Row(
             children: [
@@ -464,19 +497,24 @@ class _SchemePageState extends ConsumerState<SchemePage> {
             ],
           ),
           const SizedBox(height: 8),
-          Expanded(child: _buildCoreInput(cs, invalid: invalid)),
+          if (stacked) input else Expanded(child: input),
         ],
       ),
     );
   }
 
-  /// 核心绩输入：未编辑态渲染纯文本（无边框文本框，双击进入编辑态）。
+  /// 核心绩输入：未编辑态渲染纯文本（无边框文本框，桌面双击/手机轻触进入编辑态）。
   /// 不能用 enabled:false 的 TextField——其内部 IgnorePointer 会吞掉
-  /// 双击手势，导致自定义功能失效。
-  Widget _buildCoreInput(ColorScheme cs, {required bool invalid}) {
+  /// 手势，导致自定义功能失效。
+  Widget _buildCoreInput(
+    ColorScheme cs, {
+    required bool invalid,
+    bool stacked = false,
+  }) {
     if (!_coreEditing) {
       final value = _coreCtrl.text.trim();
       return InkWell(
+        onTap: stacked ? () => setState(() => _coreEditing = true) : null,
         onDoubleTap: () => setState(() => _coreEditing = true),
         borderRadius: AppShape.inner,
         child: Column(
@@ -495,7 +533,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
             ),
             const SizedBox(height: 3),
             Text(
-              '双击可自定义',
+              stacked ? '点击可自定义' : '双击可自定义',
               style: TextStyle(
                 fontSize: 11.5,
                 color: cs.onSurface.withValues(alpha: .35),
@@ -553,6 +591,31 @@ class _SchemePageState extends ConsumerState<SchemePage> {
       if (showManual) const _InputCardSpec(_InputKind.comprehensive),
     ];
     if (specs.isEmpty) return const SizedBox.shrink();
+
+    final stacked = isCompactLayout(context);
+    if (stacked) {
+      // 移动端改为纵向分段组（首项上大圆角、末项下大圆角、中间小圆角、2px 缝隙）
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < specs.length; i++) ...[
+            if (i > 0) const SizedBox(height: AppShape.gapInner),
+            _dimBlock(
+              _inputCard(
+                cs,
+                kind: specs[i].kind,
+                radius: AppShape.segmented(
+                  first: i == 0,
+                  last: i == specs.length - 1,
+                ),
+                stacked: true,
+              ),
+            ),
+          ],
+        ],
+      );
+    }
+
     final cards = <Widget>[
       for (var i = 0; i < specs.length; i++)
         Expanded(
@@ -589,17 +652,48 @@ class _SchemePageState extends ConsumerState<SchemePage> {
     ColorScheme cs, {
     required _InputKind kind,
     required BorderRadius radius,
+    bool stacked = false,
   }) {
-    if (kind == _InputKind.core) return _buildCoreCard(cs, radius: radius);
+    if (kind == _InputKind.core) {
+      return _buildCoreCard(cs, radius: radius, stacked: stacked);
+    }
     final isAcademic = kind == _InputKind.academic;
     final ctrl = isAcademic ? _academicCtrl : _comprehensiveCtrl;
     final enabled = isAcademic || _scheme == '811';
     final invalid = _invalidShown(ctrl.text);
+    final field = TextField(
+      controller: ctrl,
+      enabled: enabled,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      textAlignVertical: TextAlignVertical.center,
+      maxLength: 4,
+      style: TextStyle(
+        fontSize: 16,
+        fontWeight: FontWeight.w700,
+        color: cs.onSurface,
+      ),
+      decoration: InputDecoration(
+        counterText: '',
+        hintText: enabled ? '0 – 4.0' : '素质拓展能力不参与 82 方案',
+        hintStyle: TextStyle(
+          fontSize: 13,
+          color: cs.onSurface.withValues(alpha: .35),
+        ),
+        errorText: invalid ? '请输入 0 – 4.0 之间的数值' : null,
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 12,
+        ),
+      ),
+      onChanged: (_) => setState(() {}),
+    );
     return GlassCard(
       shape: radius,
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: stacked ? MainAxisSize.min : MainAxisSize.max,
         children: [
           Text(
             isAcademic ? '学术科研能力' : '素质拓展能力',
@@ -610,37 +704,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
             ),
           ),
           const SizedBox(height: 8),
-          Expanded(
-            child: TextField(
-              controller: ctrl,
-              enabled: enabled,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              textAlignVertical: TextAlignVertical.center,
-              maxLength: 4,
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                color: cs.onSurface,
-              ),
-              decoration: InputDecoration(
-                counterText: '',
-                hintText: enabled ? '0 – 4.0' : '素质拓展能力不参与 82 方案',
-                hintStyle: TextStyle(
-                  fontSize: 13,
-                  color: cs.onSurface.withValues(alpha: .35),
-                ),
-                errorText: invalid ? '请输入 0 – 4.0 之间的数值' : null,
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 12,
-                ),
-              ),
-              onChanged: (_) => setState(() {}),
-            ),
-          ),
+          if (stacked) field else Expanded(child: field),
         ],
       ),
     );
@@ -677,105 +741,118 @@ class _SchemePageState extends ConsumerState<SchemePage> {
           '后自动出结果';
     }
 
-    return GlassCard(
-      padding: const EdgeInsets.all(20),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '计算结果',
-                      style: TextStyle(
-                        fontFamily: AppTheme.serifFontFamily,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: cs.onSurface.withValues(alpha: .85),
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: Checkbox(
-                        value: _precise5,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        onChanged: (v) =>
-                            setState(() => _precise5 = v ?? false),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      '精确计算',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: cs.onSurface.withValues(alpha: .55),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  formula,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    height: 1.5,
-                    color: cs.onSurface.withValues(alpha: .55),
-                  ),
-                ),
-                if (anyInvalid) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    '存在无效输入（应为 0 – 4.0），暂不出结果。',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: AppTheme.error,
-                      height: 1.4,
-                    ),
-                  ),
-                ],
-              ],
+    final compact = isCompactLayout(context);
+    final scoreWidget = Column(
+      crossAxisAlignment: compact
+          ? CrossAxisAlignment.start
+          : CrossAxisAlignment.end,
+      children: [
+        if (result != null) ...[
+          Text(
+            '${_scheme ?? ''} 方案'.trim(),
+            style: TextStyle(
+              fontSize: 11.5,
+              color: cs.onSurface.withValues(alpha: .45),
             ),
           ),
-          const SizedBox(width: 16),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              if (result != null) ...[
-                Text(
-                  '${_scheme ?? ''} 方案'.trim(),
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: cs.onSurface.withValues(alpha: .45),
-                  ),
-                ),
-                Text(
-                  _formatGpa(result),
-                  style: TextStyle(
-                    fontSize: 40,
-                    fontWeight: FontWeight.w700,
-                    color: cs.primary,
-                    height: 1.1,
-                  ),
-                ),
-              ] else
-                Text(
-                  '--',
-                  style: TextStyle(
-                    fontSize: 40,
-                    fontWeight: FontWeight.w700,
-                    color: cs.onSurface.withValues(alpha: .2),
-                    height: 1.1,
-                  ),
-                ),
-            ],
+          Text(
+            _formatGpa(result),
+            style: TextStyle(
+              fontSize: compact ? 36 : 40,
+              fontWeight: FontWeight.w700,
+              color: cs.primary,
+              height: 1.1,
+            ),
+          ),
+        ] else
+          Text(
+            '--',
+            style: TextStyle(
+              fontSize: compact ? 36 : 40,
+              fontWeight: FontWeight.w700,
+              color: cs.onSurface.withValues(alpha: .2),
+              height: 1.1,
+            ),
+          ),
+      ],
+    );
+
+    final infoColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '计算结果',
+              style: TextStyle(
+                fontFamily: AppTheme.serifFontFamily,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: cs.onSurface.withValues(alpha: .85),
+              ),
+            ),
+            const SizedBox(width: 14),
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: Checkbox(
+                value: _precise5,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                onChanged: (v) => setState(() => _precise5 = v ?? false),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Text(
+              '精确计算',
+              style: TextStyle(
+                fontSize: 12,
+                color: cs.onSurface.withValues(alpha: .55),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          formula,
+          style: TextStyle(
+            fontSize: 12.5,
+            height: 1.5,
+            color: cs.onSurface.withValues(alpha: .55),
+          ),
+        ),
+        if (anyInvalid) ...[
+          const SizedBox(height: 6),
+          Text(
+            '存在无效输入（应为 0 – 4.0），暂不出结果。',
+            style: TextStyle(
+              fontSize: 12,
+              color: AppTheme.error,
+              height: 1.4,
+            ),
           ),
         ],
-      ),
+      ],
+    );
+
+    return GlassCard(
+      padding: const EdgeInsets.all(20),
+      child: compact
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                infoColumn,
+                const SizedBox(height: 14),
+                scoreWidget,
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(child: infoColumn),
+                const SizedBox(width: 16),
+                scoreWidget,
+              ],
+            ),
     );
   }
 }

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/theme/app_theme.dart';
 
-/// 「Beta」标签：标记仍在打磨、口径可能调整的功能。
+/// “Beta”标签：标记仍在打磨、口径可能调整的功能。
 ///
 /// 取主色的低透明度底色 + 主色文字，跟应用整体同色系，不另起一套配色；
 /// 这样在浅色/深色以及不同主题预设下都能自然跟随。

@@ -14,6 +14,7 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 import 'package:grademonitor/backend/storage/cache_storage.dart';
 import 'package:grademonitor/core/logger/app_logger.dart';
+import 'package:grademonitor/core/service/android_platform_service.dart';
 import 'package:path/path.dart' as p;
 
 final AppLogger _logger = AppLogger('backend.storage.credentials');
@@ -573,7 +574,9 @@ class CredentialsStorage {
     }
 
     String? value;
-    if (Platform.isMacOS) {
+    if (Platform.isAndroid) {
+      value = AndroidPlatformService.instance.readSecureSync(keychainAccount);
+    } else if (Platform.isMacOS) {
       value = _macFind();
     } else if (Platform.isWindows) {
       final path = _dataFile(_credFileName);
@@ -608,7 +611,16 @@ class CredentialsStorage {
     }
 
     var ok = false;
-    if (Platform.isMacOS) {
+    if (Platform.isAndroid) {
+      ok = AndroidPlatformService.instance.writeSecureSync(
+        keychainAccount,
+        password,
+      );
+      if (!ok) {
+        _logger.error('Android Keystore 不可用，已拒绝写入不安全兜底文件');
+        return false;
+      }
+    } else if (Platform.isMacOS) {
       ok = _macSave(password);
     } else if (Platform.isWindows) {
       final blob = winDpapiProtect(Uint8List.fromList(utf8.encode(password)));
@@ -639,7 +651,9 @@ class CredentialsStorage {
 
   /// 清除已保存的教务密码。
   static void clearPassword() {
-    if (Platform.isMacOS) {
+    if (Platform.isAndroid) {
+      AndroidPlatformService.instance.deleteSecureSync(keychainAccount);
+    } else if (Platform.isMacOS) {
       _macClear();
     } else if (Platform.isWindows) {
       final path = _dataFile(_credFileName);
@@ -680,7 +694,9 @@ class CredentialsStorage {
     }
 
     String? value;
-    if (Platform.isMacOS) {
+    if (Platform.isAndroid) {
+      value = AndroidPlatformService.instance.readSecureSync('secret_$key');
+    } else if (Platform.isMacOS) {
       value = _macFindNamed(key);
     } else if (Platform.isWindows) {
       final path = _secretFile(key);
@@ -724,7 +740,16 @@ class CredentialsStorage {
     }
 
     var ok = false;
-    if (Platform.isMacOS) {
+    if (Platform.isAndroid) {
+      ok = AndroidPlatformService.instance.writeSecureSync(
+        'secret_$key',
+        value,
+      );
+      if (!ok) {
+        _logger.error('Android Keystore 不可用（$key），已拒绝写入不安全兜底文件');
+        return false;
+      }
+    } else if (Platform.isMacOS) {
       ok = _macSaveNamed(key, value);
     } else if (Platform.isWindows) {
       final blob = winDpapiProtect(Uint8List.fromList(utf8.encode(value)));
@@ -768,7 +793,9 @@ class CredentialsStorage {
       return;
     }
 
-    if (Platform.isMacOS) {
+    if (Platform.isAndroid) {
+      AndroidPlatformService.instance.deleteSecureSync('secret_$key');
+    } else if (Platform.isMacOS) {
       _macClearNamed(key);
     } else if (Platform.isWindows) {
       final path = _secretFile(key);

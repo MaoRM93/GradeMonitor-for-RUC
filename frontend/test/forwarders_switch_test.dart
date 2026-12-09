@@ -1,18 +1,20 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grademonitor/core/network/api_client.dart';
+import 'package:grademonitor/core/service/update_service.dart';
 import 'package:grademonitor/core/theme/app_theme.dart';
 import 'package:grademonitor/views/forwarders/notification_forwarders_page.dart';
 import 'package:grademonitor/widgets/expressive_switch.dart';
+import 'package:grademonitor/widgets/toast_host.dart';
 
 /// 记录请求体并按后端语义回包的假适配器。
 ///
-/// 后端 `save_config` 只在字段出现时覆盖，所以这里也按「合并」实现，才能验证
-/// 「保存只存凭据、开关才改 enabled」这条边界没有被前端自己绕过。
+/// 后端 `save_config` 只在字段出现时覆盖，所以这里也按“合并”实现，才能验证
+/// “保存只存凭据、开关才改 enabled”这条边界没有被前端自己绕过。
 class _RecordingAdapter implements HttpClientAdapter {
   _RecordingAdapter(this.state);
 
@@ -91,6 +93,7 @@ Future<_RecordingAdapter> _pumpPage(WidgetTester tester) async {
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
     MaterialApp(
+      navigatorKey: toastNavigatorKey,
       theme: AppTheme.lightTheme,
       home: const NotificationForwardersPage(),
     ),
@@ -125,7 +128,7 @@ void main() {
     final adapter = await _pumpPage(tester);
     adapter.posts.clear();
 
-    // 先在输入框里改成新地址，验证开关会把「当前输入」一起提交，
+    // 先在输入框里改成新地址，验证开关会把“当前输入”一起提交，
     // 而不是只翻转 enabled、把旧地址留给后端。
     await tester.enterText(
       find.byType(TextField).first,
@@ -154,5 +157,71 @@ void main() {
 
     expect(adapter.posts, isEmpty);
     expect(adapter.state['meow']!['enabled'], isFalse);
+  });
+
+  testWidgets('桌面端隐藏 ntfy 入口并展示 Android 推广卡片，可复制国内源链接', (tester) async {
+    const mirrorUrl =
+        'https://cnb.cool/Roaming593/GradeMonitor/-/releases/download/110.1.0.201/GradeMonitor_110.1.0.201_Android.apk';
+    UpdateService.androidMirrorUrlLoaderOverride = () async => mirrorUrl;
+    String? copiedText;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copiedText = (call.arguments as Map)['text'] as String?;
+        }
+        return null;
+      },
+    );
+    addTearDown(() {
+      UpdateService.androidMirrorUrlLoaderOverride = null;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      );
+    });
+
+    await _pumpPage(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('ntfy'), findsNothing);
+    expect(find.text('Android 端 GradeMonitor 现已推出'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Android 端 GradeMonitor 现已推出')).dy,
+      lessThan(tester.getTopLeft(find.text('Bark')).dy),
+    );
+    expect(
+      find.text('请您复制下面的下载链接，在您的 Android 手机上粘贴、下载、安装。'),
+      findsOneWidget,
+    );
+    expect(find.text(mirrorUrl), findsOneWidget);
+    expect(find.text('复制链接'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(FilledButton, '复制链接'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
+
+    expect(copiedText, mirrorUrl);
+    expect(find.text('复制成功'), findsOneWidget);
+
+    // 清理 Toast 与按钮状态定时器
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('国内源链接获取失败时点击复制链接给出失败提示', (tester) async {
+    UpdateService.androidMirrorUrlLoaderOverride = () async => null;
+    addTearDown(() {
+      UpdateService.androidMirrorUrlLoaderOverride = null;
+    });
+
+    await _pumpPage(tester);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(FilledButton, '复制链接'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
+
+    expect(find.text('复制失败，请前往发布页手动获取'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
   });
 }

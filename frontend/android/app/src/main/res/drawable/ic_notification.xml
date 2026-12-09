@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Document outline matching GradeMonitor icon silhouette -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6,2C4.9,2 4,2.9 4,4V19C4,20.1 4.9,21 6,21H11.5C11.1,20.4 10.8,19.7 10.6,19H6V4H16V10.6C16.7,10.8 17.4,11.1 18,11.5V4C18,2.9 17.1,2 16,2H6Z" />
+    <!-- Magnifying glass inside document -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M10.2,6.2A2.5,2.5 0 1,0 10.2,11.2A2.5,2.5 0 1,0 10.2,6.2ZM10.2,7.5A1.2,1.2 0 1,1 10.2,9.9A1.2,1.2 0 1,1 10.2,7.5Z" />
+    <!-- Summary lines -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7.5,12.8H12.5V14.2H7.5ZM7.5,15.4H11.2V16.8H7.5Z" />
+    <!-- Circular check badge bottom-right -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M16.5,12A4.5,4.5 0 1,0 21,16.5A4.5,4.5 0 0,0 16.5,12ZM15.7,18.7L13.5,16.5L14.5,15.5L15.7,16.7L18.5,13.9L19.5,14.9L15.7,18.7Z" />
+</vector>

@@ -1,32 +1,38 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'android_platform_service.dart';
+
 /// UI 层轻量本地偏好（与后端无关的显示状态）
 ///
 /// 存储：`~/Library/Application Support/GradeMonitor/ui_prefs.json`
 /// （Windows: `%APPDATA%\GradeMonitor\ui_prefs.json`）
 ///
 /// 两类用途：
-///   - 提示横条「不再显示」的永久记录（`dismissed_banners`）。「叉」是单次
-///     隐藏（仅内存，重开 App 恢复），「不再显示」写入本文件。
+///   - 提示横条“不再显示”的永久记录（`dismissed_banners`）。“叉”是单次
+///     隐藏（仅内存，重开 App 恢复），“不再显示”写入本文件。
 ///   - 通用布尔/字符串偏好（`prefs`）。用于跨重启保持的界面状态，例如
 ///     开发者选项是否常驻、轮询秒数输入框的上次值。
 class UiPrefsService {
   UiPrefsService._();
 
-  /// 开发者选项是否常驻：一旦解锁成功就置真，只有手动「关闭开发者选项」才置假。
+  /// 开发者选项是否常驻：一旦解锁成功就置真，只有手动“关闭开发者选项”才置假。
   ///
   /// 存在的理由：后端凭据读取失败（钥匙串拒绝、用户清空）时
   /// `/api/developer/status` 会回 `unlocked:false`，若只信后端就会把面板
   /// 悄悄收起来，与"除非手动关闭否则不隐藏"的预期相反。
   static const String prefDevPanelPinned = 'dev_panel_pinned';
 
-  /// 开发者选项里「轮询秒数」输入框的上次值（跨重启、跨选项卡保持）。
+  /// 开发者选项里“轮询秒数”输入框的上次值（跨重启、跨选项卡保持）。
   static const String prefDevIntervalSeconds = 'dev_interval_seconds';
 
   /// 用户选中的视觉主题与明暗模式（system / light / dark）。
   static const String prefThemePreset = 'theme_preset';
   static const String prefThemeMode = 'theme_mode';
+
+  /// Android 后台保活前台服务开关（默认开启，挂低优先级静默常驻通知）。
+  static const String prefAndroidForegroundKeepAlive =
+      'android_foreground_keep_alive';
 
   static const String _fileName = 'ui_prefs.json';
 
@@ -50,6 +56,12 @@ class UiPrefsService {
   static String? _resolvePath() {
     final override = debugFilePath;
     if (override != null && override.isNotEmpty) return override;
+    if (Platform.isAndroid) {
+      final androidDir = AndroidPlatformService.instance.appDataDir;
+      if (androidDir != null && androidDir.isNotEmpty) {
+        return '$androidDir/GradeMonitor/$_fileName';
+      }
+    }
     if (Platform.isMacOS) {
       final home = Platform.environment['HOME'] ?? '';
       if (home.isEmpty) return null;

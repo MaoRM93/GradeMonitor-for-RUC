@@ -25,13 +25,13 @@ class PlanItem {
   String get requirement {
     var text = note.trim();
     if (text.isEmpty) return '';
-    // 方案原文用「▲」做条目符号、用「〔N〕」标注第 N 类/第 N 学期，都不是要求本身。
+    // 方案原文用“▲”做条目符号、用“〔N〕”标注第 N 类/第 N 学期，都不是要求本身。
     text = text.replaceAll('▲', '').trim();
     final stripped = text.replaceAll(RegExp(r'〔[^〕]*〕'), '').trim();
     if (stripped.isEmpty) return '';
     if (stripped == name) return '';
     if (stripped == '必修' || stripped == '选修') return '';
-    // 「选修2学分课程」这类短标注也只说明修读性质，真正的修读要求都更长。
+    // “选修2学分课程”这类短标注也只说明修读性质，真正的修读要求都更长。
     if (stripped.length <= 10 &&
         (stripped.startsWith('必修') || stripped.startsWith('选修'))) {
       return '';
@@ -155,11 +155,11 @@ double _toDouble(Object? raw) {
 ///
 /// 允许的差异只有三种（用户明确认可"少一个课字不要紧"）：
 ///   1. 全角/半角括号、多余空白；
-///   2. 末尾的括注，如「公共外语（拓展类课程）」→「公共外语」；
-///   3. 末尾的「课」字，如「公共外语课」→「公共外语」。
+///   2. 末尾的括注，如“公共外语（拓展类课程）”→“公共外语”；
+///   3. 末尾的“课”字，如“公共外语课”→“公共外语”。
 ///
-/// 语义不同的名字（「数据与信息技术平台课」vs「人工智能与数据技术平台课」、
-/// 「科研与实践环节」vs「军事课」）一律**不**等价：宁可漏判进「未归类」，
+/// 语义不同的名字（“数据与信息技术平台课”vs“人工智能与数据技术平台课”、
+/// “科研与实践环节”vs“军事课”）一律**不**等价：宁可漏判进“未归类”，
 /// 也不要把课程塞进错误的子项，错配比漏配更难被发现。
 String normalizeCategory(String raw) {
   var s = raw.replaceAll('\u3000', ' ').replaceAll(RegExp(r'\s+'), '');
@@ -174,8 +174,8 @@ String normalizeCategory(String raw) {
 
 /// 只能靠用户申报完成、成绩单里没有对应课程的子项。
 ///
-/// 名单按三个年级的方案取并集：2024 用「毕业论文 / 专业实践活动 / 职业生涯规划」，
-/// 2025、2026 用「毕业论文（设计）/ 国际性学习课程 / 专业特色创新训练 / 创新引导课」，
+/// 名单按三个年级的方案取并集：2024 用“毕业论文 / 专业实践活动 / 职业生涯规划”，
+/// 2025、2026 用“毕业论文（设计）/ 国际性学习课程 / 专业特色创新训练 / 创新引导课”，
 /// 另有少数专业独有的一次性子项（学年论文、科研实践训练…）也一并列出，
 /// 否则它们在页面上既匹配不到课程、也没有勾选入口。
 const Set<String> kManualItems = <String>{
@@ -271,10 +271,10 @@ List<ItemOption> itemOptions(PlanMajor major) {
 
 /// 子项里一门课在展开区的分组标签。
 ///
-/// - 没有分数（P/F、只记通过）的课单独成「自选（不计成绩）」组，对应
+/// - 没有分数（P/F、只记通过）的课单独成“自选（不计成绩）”组，对应
 ///   培养方案里"会出现在成绩单但不计入绩点"的自选学分；
 /// - 体育类固定按必修/选修拆，因为体育的要求就是这两种叠加；
-/// - 打开「高级分类[Beta]」时，其余子项按成绩单原始类别名再细拆一层
+/// - 打开“高级分类[Beta]”时，其余子项按成绩单原始类别名再细拆一层
 ///   （通识课程群 → 新生研讨课 / 心理健康教育 / 美育课程 …）。
 String courseGroupLabel(GradeCourse course, String itemName, bool beta) {
   final score = double.tryParse(course.zcj);
@@ -316,7 +316,7 @@ bool _failedFilterEnabled() => FeatureGateService.instance.isEnabled(
 
 /// 同名课程重修通过后，旧的不及格记录不再占位。
 ///
-/// 只丢弃「同名且有通过记录」的不及格课：像「美育实践」这种同名但分学期
+/// 只丢弃“同名且有通过记录”的不及格课：像“美育实践”这种同名但分学期
 /// 各修一次的课，两次都通过时仍然各算各的学分，不会被误合并。
 List<GradeCourse> dropCoveredFailures(List<GradeCourse> grades) {
   if (!_failedFilterEnabled()) return grades;
@@ -435,7 +435,7 @@ class ProgressResult {
   final PlanMajor major;
   final List<ModuleProgress> modules;
 
-  /// 待归类课程：自动规则没命中，或用户主动「取消归类」踢回来的课程。
+  /// 待归类课程：自动规则没命中，或用户主动“取消归类”踢回来的课程。
   final List<GradeCourse> unmatched;
 
   /// kth -> 命中的子项 key（含自动匹配与用户指定）
@@ -466,18 +466,18 @@ class ProgressResult {
 /// 按培养方案把成绩单课程分摊到子项。
 ///
 /// 匹配优先级（自上而下，先命中先得）：
-///   0. [excluded]：用户排除这门课 → 不参与任何累加，单独进「已排除课程」；
-///   0b. [unclassified]：用户「取消归类」这门课 → 直接进「待归类课程」；
+///   0. [excluded]：用户排除这门课 → 不参与任何累加，单独进“已排除课程”；
+///   0b. [unclassified]：用户“取消归类”这门课 → 直接进“待归类课程”；
 ///   1. [overrides]：用户对**这一门课**（kth）手工指定的类别；
 ///   2. [rules] 里左边等于课程名的自定义组合；
 ///   3. [rules] 里左边等于课程类别名的自定义组合；
 ///   4. 课程类别名与子项名归一后**全字相等**；
-///   5. 都不中 → 进「待归类」，由用户自己挑。
+///   5. 都不中 → 进“待归类”，由用户自己挑。
 ///
 /// 前两条是用户的人工决定，永远压过后面所有自动规则；它们按 kth 存进
 /// [ProgressState]，所以刷新成绩、重进页面都不会被自动规则重新抢走。
 ///
-/// 第 4 步是唯一自动匹配，刻意保守：只认字面（允许少个「课」字），
+/// 第 4 步是唯一自动匹配，刻意保守：只认字面（允许少个“课”字），
 /// 不做同义扩展，宁可漏判也不错配。
 ProgressResult computeProgress({
   required PlanMajor major,

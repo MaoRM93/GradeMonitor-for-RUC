@@ -58,7 +58,7 @@ class SignedManifest {
 /// 远程通知签名块（Ed25519）
 ///
 /// 蓝屏 / 红屏 / 普通广播 / 114 号段关停这四条通道原先只靠
-/// 「tag 是否存在」判断，任何人只要拿到仓库写权限（或误操作）
+/// “tag 是否存在”判断，任何人只要拿到仓库写权限（或误操作）
 /// 就能让全量客户端弹屏。加上签名后，只有持有本机私钥的人
 /// 才能签发一条被客户端接受的通知：
 ///
@@ -71,7 +71,7 @@ class SignedManifest {
 /// ```
 ///
 /// 被签名的原文 = 该块内除 `sig=` 行以外的全部行，按原顺序以 `\n`
-/// 连接后再补一个 `\n`。`sha256` 绑定的是「去掉签名块之后剩下的正文」，
+/// 连接后再补一个 `\n`。`sha256` 绑定的是“去掉签名块之后剩下的正文”，
 /// 所以正文里写什么链接、什么措辞，也被一并锁进签名里。
 class SignedNotice {
   const SignedNotice({
@@ -128,7 +128,10 @@ class UpdateVerifier {
   static const String noticeHeader = 'gm-notice-v1';
 
   /// 该平台对应的标记值
-  static String platformTag() => Platform.isMacOS ? 'macos' : 'windows';
+  static String platformTag() {
+    if (Platform.isAndroid) return 'android';
+    return Platform.isMacOS ? 'macos' : 'windows';
+  }
 
   /// 从 Release 正文中解析出本平台的**全部**清单块。
   ///
@@ -168,7 +171,7 @@ class UpdateVerifier {
 
   /// 从多份清单中挑出与实际要下载的文件同名的那份；没有则返回 null。
   ///
-  /// 只有在资产名与清单文件名严格相等时才算匹配——不按「前缀」放宽，
+  /// 只有在资产名与清单文件名严格相等时才算匹配——不按“前缀”放宽，
   /// 否则同名不同版本的包可能被混用。
   static SignedManifest? selectForAsset(
     List<SignedManifest> manifests,
@@ -231,7 +234,7 @@ class UpdateVerifier {
   /// 校验一条远程通知：签名 → 正文摘要。
   ///
   /// [releaseBody] 必须是完整的原始正文（含签名块），因为摘要算的是
-  /// 「去掉签名块之后的正文」。任何一步不通过都返回失败。
+  /// “去掉签名块之后的正文”。任何一步不通过都返回失败。
   static Future<ManifestVerifyResult> verifyNotice(
     SignedNotice notice,
     String releaseBody,
@@ -430,7 +433,7 @@ class UpdateVerifier {
         ? file.uri.pathSegments.last
         : '';
     if (name.isNotEmpty && name != manifest.file) {
-      // 允许「文件名 (2).zip」这类同名顺延后缀
+      // 允许“文件名 (2).zip”这类同名顺延后缀
       if (!name.startsWith(manifest.file)) {
         _log.warning('安装包文件名与清单不符: 实际 $name，清单 ${manifest.file}');
       }

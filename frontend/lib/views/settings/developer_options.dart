@@ -11,7 +11,7 @@ import '../../core/service/update_service.dart';
 import '../../widgets/glass_card.dart';
 import '../../widgets/toast_host.dart';
 
-/// 本机调谐开关。它们与远程功能组一同显示在「功能遥测」中，
+/// 本机调谐开关。它们与远程功能组一同显示在“功能遥测”中，
 /// 但仍只写入本机的 `feature_flags.json`。
 const List<String> kTuningFlags = <String>[
   'Enable_PYFA_EvyGrde', // 1.1
@@ -36,7 +36,7 @@ const Set<String> kLockedGateIds = <String>{
   'Flag-1001',
 };
 
-// 「功能遥测」不再是 2.1–2.15 那排空开关：该卡已与「远程下发」合并，
+// “功能遥测”不再是 2.1–2.15 那排空开关：该卡已与“远程下发”合并，
 // 直接渲染功能组注册表里的真实开关（Flag-1xxx），因此旧的
 // kTelemetryFlags 常量与它的假按钮一并移除。后端 DEFAULT_FLAGS 里
 // 那 15 个预留键仍被接受（未知键才报错），只是 UI 不再暴露。
@@ -566,7 +566,7 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
     onTap: kLockedGateIds.contains(id) ? null : () => _toggleGate(id),
   );
 
-  /// 「功能遥测」卡：全部功能组开关 + Sign / Reload / Apply。
+  /// “功能遥测”卡：全部功能组开关 + Sign / Reload / Apply。
   ///
   /// 点按只编辑远程草稿；Sign 只预览签名，Apply 成功后才推送并刷新生效值。
   Widget _gateCardBody() {

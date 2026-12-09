@@ -6,6 +6,8 @@ import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:grademonitor/core/logger/app_logger.dart';
+import 'package:grademonitor/core/service/android_platform_service.dart';
+import 'package:grademonitor/core/service/platform_info.dart';
 import 'package:path/path.dart' as p;
 
 import '../storage/flags_storage.dart';
@@ -76,6 +78,13 @@ class CurriculumService {
   ///
   /// 以磁盘上的 `assets/curricula/*.pdf.enc` 为唯一事实来源。
   static List<String> availableGrades({String? curriculaDir}) {
+    if (Platform.isAndroid &&
+        (curriculaDir == null || curriculaDir.trim().isEmpty)) {
+      final bundled = AndroidPlatformService.instance.bundledCurriculumGrades;
+      if (bundled.isNotEmpty) {
+        return List<String>.from(bundled);
+      }
+    }
     final dir = _resolveCurriculaDir(curriculaDir: curriculaDir);
     try {
       if (!dir.existsSync()) return const <String>[];
@@ -96,15 +105,22 @@ class CurriculumService {
 
   /// 在内存中解密指定年级的 `.pdf.enc` 文件（绝不落盘明文 PDF）。
   static Future<Uint8List> decrypt(String grade, {String? curriculaDir}) async {
+    Uint8List? raw;
     final dir = _resolveCurriculaDir(curriculaDir: curriculaDir);
     final file = File(p.join(dir.path, '$grade.pdf.enc'));
 
-    if (!file.existsSync()) {
+    if (file.existsSync()) {
+      raw = await file.readAsBytes();
+    } else if (Platform.isAndroid &&
+        (curriculaDir == null || curriculaDir.trim().isEmpty)) {
+      raw = await AndroidPlatformService.instance.readBundledCurriculum(grade);
+    }
+
+    if (raw == null || raw.isEmpty) {
       throw const CurriculumException(404, '该年级培养方案尚未部署');
     }
 
     try {
-      final raw = await file.readAsBytes();
       if (raw.length < 5 + 12 + 16 || !_hasMagicHeader(raw)) {
         throw const FormatException('格式不受支持');
       }
@@ -150,6 +166,18 @@ class CurriculumService {
       target = grade.trim();
       if (!availableGrades(curriculaDir: curriculaDir).contains(target)) {
         throw const CurriculumException(403, '该年级培养方案尚未部署');
+      }
+    }
+
+    if (Platform.isAndroid &&
+        (curriculaDir == null || curriculaDir.trim().isEmpty)) {
+      final pdfBytes = await decrypt(target);
+      final opened = await AndroidPlatformService.instance.openPdfBytes(
+        fileName: 'curriculum_$target.pdf',
+        bytes: pdfBytes,
+      );
+      if (opened) {
+        return target;
       }
     }
 
@@ -306,16 +334,9 @@ class CurriculumService {
   }
 
   static Future<void> _launchBrowser(String url) async {
-    try {
-      if (Platform.isMacOS) {
-        await Process.start('open', <String>[url]);
-      } else if (Platform.isWindows) {
-        await Process.start('cmd', <String>['/c', 'start', '', url]);
-      } else {
-        await Process.start('xdg-open', <String>[url]);
-      }
-    } catch (e) {
-      _logger.warning('拉起系统浏览器失败: $e');
+    final ok = await openExternalUrl(url);
+    if (!ok) {
+      _logger.warning('拉起系统浏览器失败: $url');
     }
   }
 

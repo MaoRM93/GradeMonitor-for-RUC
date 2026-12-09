@@ -12,7 +12,9 @@ import '../../backend/storage/telemetry_channel.dart';
 import '../../core/constants/api_path.dart';
 import '../../core/constants/api_token.dart';
 import '../logger/app_logger.dart';
+import 'android_platform_service.dart';
 import 'feature_gate_service.dart';
+import 'platform_info.dart';
 import 'ui_prefs_service.dart';
 import 'update_verifier.dart';
 
@@ -34,11 +36,15 @@ class ReleaseAsset {
   /// 资产被替换时 digest 也会跟着被替换。
   final String digest;
 
+  /// 备用下载地址（国内源失败时自动回退至国际源，按顺序尝试）
+  final List<String> fallbackUrls;
+
   const ReleaseAsset({
     required this.name,
     required this.url,
     required this.size,
     this.digest = '',
+    this.fallbackUrls = const [],
   });
 
   /// 摘要的裸 hex 部分（无 `sha256:` 前缀），无法解析时为空
@@ -76,6 +82,15 @@ class UpdateCheckResult {
   /// 两者 sha256 不同，必须各持一块清单，由 [manifestFor] 按实际资产名挑。
   final List<SignedManifest> manifests;
 
+  /// 本次检查命中的更新源标识（如“国内源”或“国际源（GitHub）”）
+  final String source;
+
+  /// 当前已安装版本对应的更新日志（若匹配到当前版本则优先展示，否则在最新版场景下回退至 [releaseNotes]）
+  final String currentReleaseNotes;
+
+  /// [currentReleaseNotes] 对应的版本号（用于弹窗标题标注）
+  final String currentNotesVersion;
+
   const UpdateCheckResult({
     required this.ok,
     this.hasUpdate = false,
@@ -84,6 +99,9 @@ class UpdateCheckResult {
     this.assets = const [],
     this.error,
     this.manifests = const [],
+    this.source = '',
+    this.currentReleaseNotes = '',
+    this.currentNotesVersion = '',
   });
 
   /// 挑出与 [asset] 同名的那一份清单；没有则返回 null。
@@ -94,7 +112,7 @@ class UpdateCheckResult {
     return UpdateVerifier.selectForAsset(manifests, asset.name);
   }
 
-  /// 本平台的第一份清单（仅用于「是否发布了清单」这类粗略判断）
+  /// 本平台的第一份清单（仅用于“是否发布了清单”这类粗略判断）
   SignedManifest? get manifest => manifests.isEmpty ? null : manifests.first;
 }
 
@@ -107,7 +125,7 @@ enum NoticeKind {
   developerNotice,
 
   /// 通知广播：114 号段里 513/514/515 之外的 tag（如 114.100），
-  /// 只在程序右上角弹一张提示卡，正文纯文本展示，点「好」关闭。
+  /// 只在程序右上角弹一张提示卡，正文纯文本展示，点“好”关闭。
   broadcast,
 }
 
@@ -178,7 +196,7 @@ class UpdateService {
   /// 通知广播号段：tag 的**首段**是 114（如 `114.100`）。
   ///
   /// 只认首段，末位是 114 的版本号（如 `108.1.0.114`）不属于号段，
-  /// 仍按正常「检查更新」处理。
+  /// 仍按正常“检查更新”处理。
   static const String noticeSeriesPrefix = '114';
 
   /// 仅控制旧 114 普通广播；蓝屏/红屏保留独立探测与显示能力。
@@ -277,7 +295,7 @@ class UpdateService {
   bool _abuseTriggered = false;
 
   /// 本进程内是否由 Release 停用开关拉起了禁用态
-  /// （区分「Release 停用」与「滥用停用」，避免清除时误解除滥用禁用）
+  /// （区分“Release 停用”与“滥用停用”，避免清除时误解除滥用禁用）
   bool _killSwitchActive = false;
 
   /// 已在本进程内被用户关闭过的开发者提醒 tag（不落盘：下次启动重新判定）
@@ -288,7 +306,7 @@ class UpdateService {
 
   /// 上一次**明确**判定出的停用 tag（null = 明确无停用）。
   ///
-  /// 用于网络抖动时保守沿用：探测结果为「未知」时不改动界面。
+  /// 用于网络抖动时保守沿用：探测结果为“未知”时不改动界面。
   String? _lastKillTag;
 
   /// checkReleaseNotices 并发保护（启动与每小时定时器可能撞车）
@@ -302,7 +320,7 @@ class UpdateService {
   /// - [NoticeKind.killSwitch]：停用页（红色，确认后退出程序）
   /// - [NoticeKind.developerNotice]：开发者提醒页（蓝色，确认后仅关闭）
   ///
-  /// 与 [disabled] 分工：[disabled] 表示「App 被停用」，可由停用页、
+  /// 与 [disabled] 分工：[disabled] 表示“App 被停用”，可由停用页、
   /// 客户端防滥用或后端滥用标记置真；本 notifier 只承载页面要渲染的
   /// Release 正文，停用页从它取 body。
   static final ValueNotifier<ReleaseNotice?> releaseNotice =
@@ -326,14 +344,21 @@ class UpdateService {
   String _currentVersion = '';
   String get currentVersion => _currentVersion;
 
+  /// 从 PackageInfo 解析完整版本号（避免 Android 四段版本重复拼 buildNumber）。
+  Future<String> _resolveCurrentVersion() async {
+    final info = await PackageInfo.fromPlatform();
+    final version = info.version.trim();
+    final build = info.buildNumber.trim();
+    final hasFourSegments = version.split('.').length >= 4;
+    return (build.isEmpty || hasFourSegments) ? version : '$version.$build';
+  }
+
   /// 初始化：读取完整版本号 + 静默检查远程停用开关（不弹任何 UI）
   /// + 启动后端滥用标记轮询
   Future<void> init() async {
     await UiPrefsService.ensureLoaded();
     try {
-      final info = await PackageInfo.fromPlatform();
-      final build = info.buildNumber.trim();
-      _currentVersion = build.isEmpty ? info.version : '${info.version}.$build';
+      _currentVersion = await _resolveCurrentVersion();
       _log.info('当前应用版本: $_currentVersion');
     } catch (e) {
       _log.warning('读取应用版本失败: $e');
@@ -434,11 +459,7 @@ class UpdateService {
     try {
       if (_currentVersion.isEmpty) {
         try {
-          final info = await PackageInfo.fromPlatform();
-          final build = info.buildNumber.trim();
-          _currentVersion = build.isEmpty
-              ? info.version
-              : '${info.version}.$build';
+          _currentVersion = await _resolveCurrentVersion();
         } catch (_) {}
       }
 
@@ -446,16 +467,22 @@ class UpdateService {
       // 首次尝试 + 最多 3 次重试
       for (int attempt = 0; attempt <= _maxRetries; attempt++) {
         try {
-          // 1) 主通道：优先读取扩展更新元数据
+          // 1) 国内主源（优先）：读取扩展更新元数据通道
+          var source = '';
+          List<Map<String, dynamic>>? fetchedReleases;
           Map<String, dynamic>? data = await _fetchPrimaryLatestUpdate();
+          if (data != null) {
+            source = '国内源';
+          }
 
-          // 2) 兜底通道：主通道未配置、不可达或验签未通过时回退到 GitHub Releases
+          // 2) 国际兜底源：国内主源未配置、不可达或验签未通过时回退到 GitHub Releases
           if (data == null) {
-            final releases = await _fetchReleaseList();
+            final releases = await _fetchReleaseList(force: !silent);
             if (releases == null) throw Exception('GitHub Release 列表读取失败');
             if (releases.isEmpty) {
               return const UpdateCheckResult(ok: false, error: '仓库暂未发布任何版本');
             }
+            fetchedReleases = releases;
             // 模拟 /releases/latest：仅取最新正式应用发布，永不把控制配置、
             // 红蓝屏或广播 Release 当作安装包更新。
             for (final item in releases) {
@@ -466,6 +493,7 @@ class UpdateService {
                   !isNoticeSeriesTag(tag) &&
                   !isGateConfigTag(tag)) {
                 data = item;
+                source = '国际源（GitHub）';
                 break;
               }
             }
@@ -484,12 +512,35 @@ class UpdateService {
             for (final raw in (data['assets'] as List<Object?>? ?? const []))
               if (raw is Map<String, dynamic>)
                 if ((raw['browser_download_url'] ?? '').toString().isNotEmpty)
-                  ReleaseAsset(
-                    name: (raw['name'] ?? '').toString(),
-                    url: (raw['browser_download_url'] ?? '').toString(),
-                    size: (raw['size'] is int) ? raw['size'] as int : 0,
-                    digest: (raw['digest'] ?? '').toString(),
-                  ),
+                  () {
+                    final assetName = (raw['name'] ?? '').toString();
+                    final primaryUrl = (raw['browser_download_url'] ?? '')
+                        .toString();
+                    final fallbacks = <String>[];
+                    final explicitFallback =
+                        (raw['fallback_download_url'] ?? '').toString().trim();
+                    if (explicitFallback.isNotEmpty &&
+                        explicitFallback != primaryUrl) {
+                      fallbacks.add(explicitFallback);
+                    }
+                    // 国内源资产自动补充 GitHub Release 同名资产作为国际兜底下载地址
+                    if (source == '国内源' &&
+                        assetName.isNotEmpty &&
+                        !primaryUrl.contains('github.com')) {
+                      final ghUrl =
+                          '$repoUrl/releases/download/$tag/$assetName';
+                      if (!fallbacks.contains(ghUrl)) {
+                        fallbacks.add(ghUrl);
+                      }
+                    }
+                    return ReleaseAsset(
+                      name: assetName,
+                      url: primaryUrl,
+                      size: (raw['size'] is int) ? raw['size'] as int : 0,
+                      digest: (raw['digest'] ?? '').toString(),
+                      fallbackUrls: fallbacks,
+                    );
+                  }(),
           ];
 
           // 解析发布包签名清单（若发布者附带）。解析失败不阻断检查更新，
@@ -511,7 +562,7 @@ class UpdateService {
             return UpdateCheckResult(ok: true, latestVersion: latestVersion);
           }
 
-          // 114 号段是「通知广播」专用通道（513/514/515 走全屏页，其余走上
+          // 114 号段是“通知广播”专用通道（513/514/515 走全屏页，其余走上
           // 右上角提示卡）。这类 tag 绝不参与版本比较：既不弹更新弹窗，
           // 也不弹预发行告警，避免一条通知把所有人的更新提示顶掉。
           // 判定只认首段，`108.1.0.114` 这类末位 114 仍照常检查更新。
@@ -527,7 +578,7 @@ class UpdateService {
             );
           }
 
-          // control-v* 是独立的「远程功能开关」频道，由后端拉取并验签；
+          // control-v* 是独立的“远程功能开关”频道，由后端拉取并验签；
           // 前端只负责把它排除在版本比较之外。
           if (isGateConfigTag(tag)) {
             _log.info('Release $tag 属于功能开关号段，跳过版本比较');
@@ -540,9 +591,39 @@ class UpdateService {
             );
           }
 
-          final hasUpdate = _isNewer(latestVersion, _currentVersion);
+          final platformAssetAvailable =
+              !Platform.isAndroid || pickPlatformAsset(assets) != null;
+          final hasUpdate =
+              platformAssetAvailable &&
+              _isNewer(latestVersion, _currentVersion);
           // 反向比较：当前版本比最新正式版还新 → 预发行（预览）副本
-          final isPreRelease = _isNewer(_currentVersion, latestVersion);
+          final isPreRelease =
+              platformAssetAvailable &&
+              _isNewer(_currentVersion, latestVersion);
+
+          // 提取当前版本更新日志：若当前版本与最新发布版本一致，直接复用最新日志；
+          // 否则尝试从已拉取的 Release 列表中按当前版本号精确查找。
+          var currentReleaseNotes = '';
+          var currentNotesVersion = '';
+          final normCurrent = _normalizeVersion(_currentVersion);
+          if (normCurrent.isNotEmpty && normCurrent == latestVersion) {
+            currentReleaseNotes = releaseNotes;
+            currentNotesVersion = latestVersion;
+          } else if (normCurrent.isNotEmpty && fetchedReleases != null) {
+            for (final item in fetchedReleases) {
+              final itemTag = (item['tag_name'] ?? '').toString();
+              if (_normalizeVersion(itemTag) == normCurrent) {
+                currentReleaseNotes = (item['body'] as String? ?? '').trim();
+                currentNotesVersion = normCurrent;
+                break;
+              }
+            }
+          }
+          if (currentReleaseNotes.isEmpty && !hasUpdate && releaseNotes.isNotEmpty) {
+            currentReleaseNotes = releaseNotes;
+            currentNotesVersion = latestVersion;
+          }
+
           final result = UpdateCheckResult(
             ok: true,
             hasUpdate: hasUpdate,
@@ -550,16 +631,21 @@ class UpdateService {
             releaseNotes: releaseNotes,
             assets: assets,
             manifests: manifests,
+            source: source,
+            currentReleaseNotes: currentReleaseNotes,
+            currentNotesVersion: currentNotesVersion,
           );
           if (hasUpdate) {
-            _log.info('发现新版本: $latestVersion（当前 $_currentVersion）');
+            _log.info('发现新版本: $latestVersion（当前 $_currentVersion，来源=$source）');
             if (silent) updateFound.value = result;
           } else if (isPreRelease) {
             _log.info(
               '当前版本 $_currentVersion 高于最新 Release $latestVersion，'
-              '判定为预发行版本',
+              '判定为预发行版本（来源=$source）',
             );
             if (silent) preReleaseFound.value = result;
+          } else if (!silent) {
+            _log.info('当前已是最新版本 $_currentVersion（来源=$source）');
           }
           return result;
         } catch (e) {
@@ -666,7 +752,7 @@ class UpdateService {
   /// - 其他错误（限流 403 / 超时 / 被劫持）→ 未知，**保守处理**：
   ///   不认定删除，也不改变上次已确定的界面状态，避免网络抖动闪红屏
   ///
-  /// 本方法不落盘任何「已禁用」状态，每次启动都实时判定，删除即恢复正常。
+  /// 本方法不落盘任何“已禁用”状态，每次启动都实时判定，删除即恢复正常。
   Future<void> checkReleaseNotices() {
     // 串行化：启动与每小时定时器可能同时触发，复用同一个在途请求
     final inFlight = _noticeInFlight;
@@ -691,22 +777,63 @@ class UpdateService {
       return null;
     }
     final body = (latest['body'] ?? '').toString();
-    final manifests = UpdateVerifier.parseManifests(body);
+    // 优先校验本平台清单；若本平台暂未发布独立清单（如移动/桌面版本分开发布），
+    // 仍须对其余平台清单逐一做 Ed25519 验签（fail-closed），确保国内源元数据未被篡改。
+    var manifests = UpdateVerifier.parseManifests(body);
+    if (manifests.isEmpty) {
+      manifests = <SignedManifest>[
+        for (final plat in const ['android', 'macos', 'windows'])
+          ...UpdateVerifier.parseManifests(body, platformTagOverride: plat),
+      ];
+    }
     if (manifests.isNotEmpty) {
-      var anyOk = false;
       for (final m in manifests) {
         final res = await UpdateVerifier.verify(m);
-        if (res.ok) {
-          anyOk = true;
-          break;
+        if (!res.ok) {
+          _log.warning('主通道更新清单（${m.platform}/${m.file}）签名校验未通过，回退国际源');
+          return null;
         }
-      }
-      if (!anyOk) {
-        _log.warning('主通道更新清单签名校验未通过，回退默认源');
-        return null;
       }
     }
     return latest;
+  }
+
+  @visibleForTesting
+  static Future<String?> Function()? androidMirrorUrlLoaderOverride;
+
+  /// 获取最新版本 Android APK 的国内源下载链接（来自主通道 latest.json，并经 Ed25519 验签）。
+  Future<String?> fetchLatestAndroidMirrorUrl() async {
+    final override = androidMirrorUrlLoaderOverride;
+    if (override != null) return override();
+    try {
+      final latest = await _fetchPrimaryLatestUpdate();
+      if (latest == null) return null;
+      final body = (latest['body'] ?? '').toString();
+      final androidManifests = UpdateVerifier.parseManifests(
+        body,
+        platformTagOverride: 'android',
+      );
+      for (final m in androidManifests) {
+        final res = await UpdateVerifier.verify(m);
+        if (!res.ok) {
+          _log.warning('Android 国内源更新清单（${m.file}）签名校验未通过');
+          return null;
+        }
+      }
+      final rawAssets = latest['assets'];
+      if (rawAssets is! List) return null;
+      for (final raw in rawAssets) {
+        if (raw is! Map) continue;
+        final name = (raw['name'] ?? '').toString().trim().toLowerCase();
+        final url = (raw['browser_download_url'] ?? '').toString().trim();
+        if (name.endsWith('.apk') && url.startsWith('https://')) {
+          return url;
+        }
+      }
+    } catch (e) {
+      _log.warning('获取 Android 国内源下载链接失败: $e');
+    }
+    return null;
   }
 
   bool _gateEnabled(String flagId) {
@@ -771,7 +898,7 @@ class UpdateService {
       final legacyDisable = probes[3];
 
       // 1) 停用判定：514 优先；514 明确删除时回落到 513；
-      //    任一探测为「未知」则沿用上一次已确定的 tag，不动界面。
+      //    任一探测为“未知”则沿用上一次已确定的 tag，不动界面。
       final String? desired;
       if (primary.exists == true) {
         desired = killSwitchVersion;
@@ -870,7 +997,7 @@ class UpdateService {
         final isBroadcast =
             isBroadcastTag(tag) || raw.kindHint == 'broadcast';
         if (!isBroadcast) continue;
-        // 广播同样必须验签：只有签名能把「拥有私钥」与「能让用户看到这条广播」绑定起来。
+        // 广播同样必须验签：只有签名能把“拥有私钥”与“能让用户看到这条广播”绑定起来。
         final rawBody = raw.body.trim();
         final verified = await _verifyNotice(tag, rawBody, 'broadcast');
         if (verified == null) {
@@ -1032,16 +1159,9 @@ class UpdateService {
   /// 用系统默认浏览器打开链接
   Future<void> openInBrowser([String? url]) async {
     final target = url ?? repoUrl;
-    try {
-      if (Platform.isWindows) {
-        await Process.run('cmd', ['/c', 'start', '', target]);
-      } else if (Platform.isMacOS) {
-        await Process.run('open', [target]);
-      } else {
-        await Process.run('xdg-open', [target]);
-      }
-    } catch (e) {
-      _log.warning('打开链接失败: $e');
+    final ok = await openExternalUrl(target);
+    if (!ok) {
+      _log.warning('打开链接失败: $target');
     }
   }
 
@@ -1059,10 +1179,13 @@ class UpdateService {
     if (assets.isEmpty) return null;
     final bool isMac = Platform.isMacOS;
     final bool isWin = Platform.isWindows;
+    final bool isAndroid = Platform.isAndroid;
     ReleaseAsset? fallback;
     for (final a in assets) {
       final n = a.name.toLowerCase();
-      if (isMac) {
+      if (isAndroid) {
+        if (n.endsWith('.apk')) return a;
+      } else if (isMac) {
         if (n.contains('mac')) {
           // 自动更新只接受 zip；dmg/pkg 留作手动安装
           if (n.endsWith('.zip')) return a;
@@ -1078,8 +1201,15 @@ class UpdateService {
     return fallback;
   }
 
-  /// 用户「下载」文件夹路径
+  /// 用户“下载”文件夹路径
   String _downloadsDir() {
+    if (Platform.isAndroid) {
+      final base = AndroidPlatformService.instance.appDataDir;
+      if (base != null && base.isNotEmpty) {
+        return '$base/downloads';
+      }
+      return Directory.systemTemp.path;
+    }
     final home =
         Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
     if (home == null || home.isEmpty) {
@@ -1089,7 +1219,7 @@ class UpdateService {
     return '$home${sep}Downloads';
   }
 
-  /// 直接下载安装包到「下载」文件夹（不跳浏览器）。
+  /// 直接下载安装包到“下载”文件夹（不跳浏览器）。
   ///
   /// - 独立下载用 Dio 实例：不继承检查更新的 20 秒超时（大文件会超时中断）
   /// - 下载过程中写入 `*.part` 临时文件，成功后原子重命名，避免半截文件
@@ -1170,10 +1300,16 @@ class UpdateService {
       return client;
     };
 
-    Future<void> runDownload(int offset) async {
+    final candidateUrls = <String>[
+      asset.url,
+      for (final u in asset.fallbackUrls)
+        if (u.trim().isNotEmpty && u != asset.url) u,
+    ];
+
+    Future<void> runDownload(String downloadUrl, int offset) async {
       final resuming = offset > 0;
       await dio.download(
-        asset.url,
+        downloadUrl,
         tmpPath,
         onReceiveProgress: (received, total) {
           final overallReceived = offset + received;
@@ -1198,19 +1334,37 @@ class UpdateService {
     }
 
     try {
-      try {
-        await runDownload(resumeOffset);
-      } on DioException catch (e) {
-        // 一些 CDN 不支持 Range，或签名 URL 变化后不接受旧断点。
-        // 仅在“续传请求已到达服务器但未获得 206”时从头下载；
-        // DNS、连接中断等错误仍保留断点。
-        if (resumeOffset > 0 && e.response?.statusCode != null) {
-          if (tmpFile.existsSync()) tmpFile.deleteSync();
-          resumeOffset = 0;
-          await runDownload(0);
-        } else {
-          rethrow;
+      Object? lastErr;
+      var downloaded = false;
+      for (var i = 0; i < candidateUrls.length; i++) {
+        final url = candidateUrls[i];
+        try {
+          try {
+            await runDownload(url, resumeOffset);
+          } on DioException catch (e) {
+            // 一些 CDN 不支持 Range，或签名 URL 变化后不接受旧断点。
+            // 仅在“续传请求已到达服务器但未获得 206”时从头下载；
+            // DNS、连接中断等错误仍保留断点。
+            if (resumeOffset > 0 && e.response?.statusCode != null) {
+              if (tmpFile.existsSync()) tmpFile.deleteSync();
+              resumeOffset = 0;
+              await runDownload(url, 0);
+            } else {
+              rethrow;
+            }
+          }
+          downloaded = true;
+          break;
+        } catch (e) {
+          lastErr = e;
+          if (i + 1 < candidateUrls.length) {
+            _log.warning('下载源 ${i + 1} 失败，切换备用下载源: $e');
+            resumeOffset = tmpFile.existsSync() ? tmpFile.lengthSync() : 0;
+          }
         }
+      }
+      if (!downloaded && lastErr != null) {
+        throw lastErr;
       }
       final tmp = File(tmpPath);
       if (!tmp.existsSync()) {
@@ -1219,6 +1373,18 @@ class UpdateService {
       final downloadedSize = tmp.lengthSync();
       if (asset.size > 0 && downloadedSize != asset.size) {
         throw Exception('下载文件大小不符（$downloadedSize / ${asset.size} 字节）');
+      }
+      // 若远端资产元数据附带 SHA-256 摘要，下载落盘前先做完整性校验，损坏即清理临时文件。
+      final expectedDigest = asset.digestHex;
+      if (expectedDigest.length == 64) {
+        final actualDigest = (await UpdateVerifier.sha256OfFile(tmpPath))
+            .toLowerCase();
+        if (actualDigest != expectedDigest) {
+          try {
+            tmp.deleteSync();
+          } catch (_) {}
+          throw Exception('下载文件 SHA-256 校验失败，已清理损坏文件，请重新下载');
+        }
       }
       tmp.renameSync(targetPath);
       _log.info('更新包已下载: $targetPath');

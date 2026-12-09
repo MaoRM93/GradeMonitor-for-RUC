@@ -14,7 +14,7 @@ import '../../core/theme/app_theme.dart';
 /// 语义见 `backend/service/developer_auth.py`。
 ///
 /// 失败处理分两种，刻意不同：
-///   - **身份不对**（401）：整张卡片切到拒绝态——红字提示 + 一个红色「好」
+///   - **身份不对**（401）：整张卡片切到拒绝态——红字提示 + 一个红色“好”
 ///     按钮关闭弹窗，不再给重试机会。这是"别人的账号"该看到的东西。
 ///   - **网络/服务异常**（其它）：保留表单，错误用小字提示在下方，可重试。
 ///
@@ -40,7 +40,7 @@ class _DeveloperLoginDialogState extends State<DeveloperLoginDialog> {
   /// 已通过校验的登录名；非空表示本机已有有效开发者身份。
   String _existingLogin = '';
 
-  /// 是否处于"账号非法"的拒绝态（切到红字 + 红色「好」按钮）。
+  /// 是否处于"账号非法"的拒绝态（切到红字 + 红色“好”按钮）。
   bool _rejected = false;
 
   /// 拒绝文案（与后端 `developer_auth.REJECT_MESSAGE` 保持一致）。
@@ -163,7 +163,7 @@ class _DeveloperLoginDialogState extends State<DeveloperLoginDialog> {
     );
   }
 
-  /// 拒绝态：红字提示。只有一个红色「好」按钮（在 actions 里）。
+  /// 拒绝态：红字提示。只有一个红色“好”按钮（在 actions 里）。
   Widget _buildRejected(BuildContext context) => Text(
     _rejectMessage,
     style: TextStyle(
@@ -237,7 +237,7 @@ class _DeveloperLoginDialogState extends State<DeveloperLoginDialog> {
 
   List<Widget> _buildActions(BuildContext context) {
     if (_rejected) {
-      // 唯一的红色「好」：关闭弹窗，不重试
+      // 唯一的红色“好”：关闭弹窗，不重试
       return [
         FilledButton(
           onPressed: () => Navigator.pop(context),

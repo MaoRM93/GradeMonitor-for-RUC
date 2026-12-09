@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/api_client.dart';
 import '../../core/service/feature_gate_service.dart';
+import '../../core/service/platform_info.dart';
 import '../../core/theme/app_theme.dart';
 import '../../providers/grades_provider.dart';
 import '../../providers/settings_provider.dart';
@@ -15,11 +15,12 @@ import '../../widgets/glass_card.dart';
 import '../../widgets/note_banner.dart';
 import '../../widgets/toast_host.dart';
 import '../scheme/scheme_page.dart' show kCurriculumGrades;
+import 'career_hours.dart';
 import 'major_picker.dart';
 import 'progress_core.dart';
 import 'progress_store.dart';
 
-/// 「修读进度」页：把成绩单摊到培养方案的模块与子项上，算出学分进度。
+/// “修读进度”页：把成绩单摊到培养方案的模块与子项上，算出学分进度。
 ///
 /// 三层数据：成绩单（kcname/xf/kclbname/zcj）、本地解释（类别覆盖 + 实践项勾选
 /// + 自定义组合）、培养方案（assets/curricula/curriculum_plan.json，离线构建产物）。
@@ -33,6 +34,64 @@ class ProgressPage extends ConsumerStatefulWidget {
 class _ProgressPageState extends ConsumerState<ProgressPage> {
   static const String _feedbackUrl = 'https://v.wjx.cn/vm/ObkWPDK.aspx#';
 
+  num? _careerHours;
+  bool _queryingCareerHours = false;
+
+  int? get _requiredCareerHours => switch (_year) {
+    '2023' || '2024' => 8,
+    '2025' || '2026' => 30,
+    _ => null,
+  };
+
+  bool _isCareerItem(ItemProgress item) =>
+      item.item.name == '职业生涯规划' || item.item.name == '职业生涯教育';
+
+  Future<void> _queryCareerHours() async {
+    setState(() => _queryingCareerHours = true);
+    try {
+      final hours = await CareerHours.query(context);
+      if (mounted && hours != null) setState(() => _careerHours = hours);
+    } on Exception {
+      // Keep the last successful value when refresh fails.
+    } on StateError {
+      // The service returned a response other than an hours result.
+    } finally {
+      if (mounted) setState(() => _queryingCareerHours = false);
+    }
+  }
+
+  Widget _careerPracticeRow(ColorScheme cs) {
+    final style = _courseDetailStyle(cs);
+    final required = _requiredCareerHours?.toString() ?? '—';
+    final completed = _careerHours?.toString() ?? '—';
+    final note = _year == '2026' ? '（待考证，仅供参考）' : '';
+    return Padding(
+      padding: const EdgeInsets.only(left: 24, top: 6),
+      child: Row(
+        children: [
+          Expanded(child: Text('职业生涯规划（实践）', style: style)),
+          Expanded(
+            flex: 2,
+            child: Text(
+              '要求修读$required学时，已经修读$completed学时$note',
+              style: style,
+              textAlign: TextAlign.center,
+            ),
+          ),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: _queryingCareerHours ? null : _queryCareerHours,
+                child: const Text('查询', style: TextStyle(fontSize: 12)),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   CurriculumPlan? _plan;
   String? _year;
 
@@ -44,7 +103,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   Timer? _saveTimer;
   final _noteCtrl = TextEditingController();
 
-  /// 培养方案 PDF 入口的打开中状态，与「方案计算」页同一套按钮逻辑。
+  /// 培养方案 PDF 入口的打开中状态，与“方案计算”页同一套按钮逻辑。
   bool _openingCurriculum = false;
 
   /// 开发者开关 `Enable_PYFA_EvyGrde`（1.1）：开启后每个年级各给一个入口。
@@ -57,7 +116,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   /// 已展开的子项 key（`模块/子项`），默认全部收起。
   final Set<String> _expanded = <String>{};
 
-  /// 「待归类课程」区域的页内跳转锚点。
+  /// “待归类课程”区域的页内跳转锚点。
   final GlobalKey _unmatchedAnchorKey = GlobalKey();
 
   /// 体测计算器：大一到大四四个学年分的输入框，第五个是毕业成绩。
@@ -193,7 +252,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     _persist();
   }
 
-  /// × 取消归类：把这门课从自动归好的子项里踢回「待归类课程」，等用户重新指派。
+  /// × 取消归类：把这门课从自动归好的子项里踢回“待归类课程”，等用户重新指派。
   ///
   /// 记的是 kth 级的人工否决，所以刷新成绩、重进页面后自动规则也不会再抢回去。
   void _unclassify(String kth) {
@@ -215,7 +274,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     _persist();
   }
 
-  /// ↑ 恢复为待归类：从「已排除课程」退出来，回到待指派状态。
+  /// ↑ 恢复为待归类：从“已排除课程”退出来，回到待指派状态。
   void _backToUnmatched(String kth) {
     setState(() {
       _state.excluded.remove(kth);
@@ -251,20 +310,13 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   }
 
   Future<void> _openFeedback() async {
-    try {
-      if (Platform.isMacOS) {
-        await Process.start('open', <String>[_feedbackUrl]);
-      } else if (Platform.isWindows) {
-        await Process.start('cmd', <String>['/c', 'start', '', _feedbackUrl]);
-      } else {
-        await Process.start('xdg-open', <String>[_feedbackUrl]);
-      }
-    } catch (_) {
+    final ok = await openExternalUrl(_feedbackUrl);
+    if (!ok) {
       ToastHost().show('无法打开链接');
     }
   }
 
-  // ---------- 培养方案 PDF 入口（与「方案计算」页同一套规则） ----------
+  // ---------- 培养方案 PDF 入口（与“方案计算”页同一套规则） ----------
 
   /// 账号年级：取学号前四位，只认已部署的年级。
   String? get _curriculumGrade {
@@ -283,7 +335,11 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     try {
       await ApiClient().openCurriculum();
       if (mounted) {
-        ToastHost().show('已在浏览器中打开培养方案；如无法打开，请检查网络条件后重试。');
+        ToastHost().show(
+          isMobilePlatform
+              ? '已打开培养方案，如未弹出请确认已安装 PDF 查看器。'
+              : '已在浏览器中打开培养方案；如无法打开，请检查网络条件后重试。',
+        );
       }
     } catch (_) {
       if (mounted) ToastHost().show('打开失败：请检查网络条件后重试。');
@@ -298,7 +354,11 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     try {
       await ApiClient().openCurriculum(grade: grade);
       if (mounted) {
-        ToastHost().show('已在浏览器中打开 $grade 级培养方案；如无法打开，请检查网络条件后重试。');
+        ToastHost().show(
+          isMobilePlatform
+              ? '已打开 $grade 级培养方案，如未弹出请确认已安装 PDF 查看器。'
+              : '已在浏览器中打开 $grade 级培养方案；如无法打开，请检查网络条件后重试。',
+        );
       }
     } catch (_) {
       if (mounted) ToastHost().show('打开失败：请检查网络条件后重试。');
@@ -320,7 +380,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     }
   }
 
-  /// 培养方案 PDF 入口。显示规则逐条照搬「方案计算」页：
+  /// 培养方案 PDF 入口。显示规则逐条照搬“方案计算”页：
   /// Flag-1024 关闭则整块隐藏；开发者开关 1.1 开启则每个年级一个入口；
   /// 否则只给当前账号年级一个入口，年级不匹配则禁用。
   Widget _buildCurriculumEntry() {
@@ -382,11 +442,13 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     final cs = Theme.of(context).colorScheme;
     final gradesAsync = ref.watch(gradesProvider);
     final major = _major;
+    final compact = isCompactLayout(context);
+    final hPad = compact ? 16.0 : 28.0;
 
     return Scaffold(
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(28, 44, 28, 40),
+          padding: EdgeInsets.fromLTRB(hPad, compact ? 30 : 44, hPad, 32),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -397,7 +459,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                     '修读进度',
                     style: TextStyle(
                       fontFamily: AppTheme.serifFontFamily,
-                      fontSize: 28,
+                      fontSize: compact ? 26 : 28,
                       fontWeight: FontWeight.w700,
                       color: cs.onSurface,
                     ),
@@ -410,10 +472,10 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                 ],
               ),
               const SizedBox(height: 14),
-              // 培养方案 PDF 入口：与「方案计算」页共用同一套按钮与显示规则。
+              // 培养方案 PDF 入口：与“方案计算”页共用同一套按钮与显示规则。
               _buildCurriculumEntry(),
               const SizedBox(height: 14),
-              // 合规提示常驻：不给「不再显示」也不给「叉」。
+              // 合规提示常驻：不给“不再显示”也不给“叉”。
               NoteBanner.warning(
                 persistKey: 'progress_disclaimer',
                 dismissible: false,
@@ -423,10 +485,10 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                 linkText: '联系开发者↗',
                 onLinkTap: _openFeedback,
               ),
-              const SizedBox(height: 16),
-              ..._buildProgressNotices(),
+              SizedBox(height: compact ? 10 : 16),
+              ..._buildProgressNotices(compact: compact),
               if (_graduationWarningVisible || _aestheticReminderVisible)
-                const SizedBox(height: 16),
+                SizedBox(height: compact ? 10 : 16),
               _buildSelectors(cs),
               const SizedBox(height: 16),
               if (_loading)
@@ -558,7 +620,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
           const SizedBox(width: 6),
           // 年级只有三个选项，定宽即可；专业名长度差异大，必须吃掉剩余宽度。
           if (label == '年级')
-            SizedBox(width: 128, child: box)
+            SizedBox(width: isCompactLayout(context) ? 88 : 128, child: box)
           else
             Expanded(child: box),
         ],
@@ -684,7 +746,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   }
 
   /// 放在页首合规提示之后，确保用户先看到使用边界与分类规则。
-  List<Widget> _buildProgressNotices() {
+  List<Widget> _buildProgressNotices({bool compact = false}) {
     return <Widget>[
       NoteBanner.warning(
         persistKey: 'progress_graduation_warning',
@@ -696,7 +758,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
             _setNoticeVisibility(graduationWarning: visible),
       ),
       if (_graduationWarningVisible && _aestheticReminderVisible)
-        const SizedBox(height: 16),
+        SizedBox(height: compact ? 10 : 16),
       NoteBanner.info(
         persistKey: 'progress_aesthetic_practice_reminder',
         title: '温馨提示',
@@ -732,36 +794,51 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   }
 
   Widget _buildOverall(ColorScheme cs, ProgressResult result) {
+    final compact = isCompactLayout(context);
+    final pct = Text(
+      '${(result.ratio * 100).toStringAsFixed(1)}%',
+      style: TextStyle(
+        fontSize: compact ? 32 : 40,
+        fontWeight: FontWeight.w700,
+        color: cs.primary,
+        height: 1.1,
+      ),
+    );
     return GlassCard(
-      padding: const EdgeInsets.all(20),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
+      padding: EdgeInsets.all(compact ? 16 : 20),
+      child: compact
+          ? Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
                   children: [
-                    Text(
-                      result.major.name,
-                      style: TextStyle(
-                        fontFamily: AppTheme.serifFontFamily,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: cs.onSurface.withValues(alpha: .85),
+                    Expanded(
+                      child: Text(
+                        result.major.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: AppTheme.serifFontFamily,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurface.withValues(alpha: .88),
+                        ),
                       ),
                     ),
-                    const Spacer(),
-                    Text(
-                      '已修 ${_fmt(result.earned)} 分，要求修读 ${_fmt(result.required)} 分',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
-                        color: cs.onSurface.withValues(alpha: .58),
-                      ),
-                    ),
+                    const SizedBox(width: 12),
+                    pct,
                   ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '已修 ${_fmt(result.earned)} 分，要求修读 ${_fmt(result.required)} 分',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: cs.onSurface.withValues(alpha: .58),
+                  ),
                 ),
                 const SizedBox(height: 10),
                 _bar(cs, result.ratio),
@@ -798,20 +875,79 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                   ),
                 ],
               ],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            result.major.name,
+                            style: TextStyle(
+                              fontFamily: AppTheme.serifFontFamily,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: cs.onSurface.withValues(alpha: .85),
+                            ),
+                          ),
+                          const Spacer(),
+                          Text(
+                            '已修 ${_fmt(result.earned)} 分，要求修读 ${_fmt(result.required)} 分',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: cs.onSurface.withValues(alpha: .58),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      _bar(cs, result.ratio),
+                      if (result.unmatched.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '待归类 ${result.unmatched.length} 门课程',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.warning,
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: _scrollToUnmatched,
+                              style: TextButton.styleFrom(
+                                foregroundColor: cs.primary,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 3,
+                                ),
+                                minimumSize: const Size(0, 20),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              child: const Text(
+                                '，去归类 ↗',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 20),
+                pct,
+              ],
             ),
-          ),
-          const SizedBox(width: 20),
-          Text(
-            '${(result.ratio * 100).toStringAsFixed(1)}%',
-            style: TextStyle(
-              fontSize: 40,
-              fontWeight: FontWeight.w700,
-              color: cs.primary,
-              height: 1.1,
-            ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -862,30 +998,45 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   }
 
   Widget _moduleHeader(ColorScheme cs, ModuleProgress module) {
+    final compact = isCompactLayout(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
+      padding: EdgeInsets.fromLTRB(
+        compact ? 16 : 20,
+        16,
+        compact ? 16 : 20,
+        14,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
             children: [
-              Text(
-                module.module.name,
-                style: TextStyle(
-                  fontFamily: AppTheme.serifFontFamily,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: cs.onSurface.withValues(alpha: .85),
-                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    module.module.name,
+                    style: TextStyle(
+                      fontFamily: AppTheme.serifFontFamily,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: cs.onSurface.withValues(alpha: .85),
+                    ),
+                  ),
+                  if (module.satisfied) ...[
+                    const SizedBox(width: 6),
+                    Icon(Icons.check_circle, size: 16, color: AppTheme.success),
+                  ],
+                ],
               ),
-              const SizedBox(width: 8),
-              if (module.satisfied)
-                Icon(Icons.check_circle, size: 16, color: AppTheme.success),
-              const Spacer(),
               Text(
                 '已修 ${_fmt(module.earned)} 分，要求修读 ${_fmt(module.required)} 分',
                 style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: 12,
                   fontWeight: FontWeight.w500,
                   color: cs.onSurface.withValues(alpha: .58),
                 ),
@@ -900,85 +1051,150 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   }
 
   Widget _buildItem(ColorScheme cs, ItemProgress item, {BorderRadius? shape}) {
-    final satisfied = item.satisfied;
+    final career = _isCareerItem(item);
+    final satisfied =
+        item.satisfied &&
+        (!career ||
+            (_careerHours != null &&
+                _requiredCareerHours != null &&
+                _careerHours! >= _requiredCareerHours!));
     final expanded = _expanded.contains(item.key);
-    final canExpand = item.courses.isNotEmpty;
+    final canExpand = career || item.courses.isNotEmpty;
+    final compact = isCompactLayout(context);
     // 只有需要自己勾选的实践环节才铺培养方案原文，普通课程铺上去太吵。
     final requirement = item.manualCapable ? item.item.requirement : '';
     return InkWell(
       onTap: canExpand ? () => _toggleExpanded(item.key) : null,
       borderRadius: shape,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 7, 20, 7),
+        padding: EdgeInsets.fromLTRB(
+          compact ? 14 : 20,
+          compact ? 10 : 7,
+          compact ? 14 : 20,
+          compact ? 10 : 7,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                _stateIcon(cs, item),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    item.item.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: satisfied ? FontWeight.w600 : FontWeight.w500,
-                      color: cs.onSurface.withValues(
-                        alpha: satisfied ? .9 : .72,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                // 「已修 x 分，要求修读 y 分」与进度条一起靠右对齐，
-                // 所有子项在同一列上收尾；文字与条都用低饱和色，
-                // 避免进度信息比课程名更抢眼。
-                SizedBox(
-                  width: 220,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text(
-                        _itemLabel(item),
-                        textAlign: TextAlign.right,
-                        softWrap: true,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: cs.onSurface.withValues(
-                            alpha: satisfied ? .58 : .46,
-                          ),
+            if (compact) ...[
+              Row(
+                children: [
+                  _stateIcon(cs, item, satisfied: satisfied),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      item.item.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: satisfied
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: cs.onSurface.withValues(
+                          alpha: satisfied ? .9 : .72,
                         ),
                       ),
-                      const SizedBox(height: 4),
-                      _itemBar(cs, item),
-                    ],
+                    ),
                   ),
+                  const SizedBox(width: 8),
+                  if (canExpand)
+                    Icon(
+                      expanded ? Icons.expand_less : Icons.expand_more,
+                      size: 18,
+                      color: cs.onSurface.withValues(alpha: .4),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Padding(
+                padding: const EdgeInsets.only(left: 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _itemLabel(item),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: cs.onSurface.withValues(
+                          alpha: satisfied ? .58 : .46,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    _itemBar(cs, item),
+                  ],
                 ),
-                const SizedBox(width: 6),
-                // 可展开的放箭头；不可展开的用一条短横线占住同样宽度，
-                // 这样所有子项右侧的文本与进度条都落在同一列上。
-                if (canExpand)
-                  Icon(
-                    expanded ? Icons.expand_less : Icons.expand_more,
-                    size: 16,
-                    color: cs.onSurface.withValues(alpha: .4),
-                  )
-                else
-                  SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: Center(
-                      child: Container(
-                        width: 9,
-                        height: 1.5,
-                        color: cs.onSurface.withValues(alpha: .16),
+              ),
+            ] else
+              Row(
+                children: [
+                  _stateIcon(cs, item, satisfied: satisfied),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      item.item.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: satisfied
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: cs.onSurface.withValues(
+                          alpha: satisfied ? .9 : .72,
+                        ),
                       ),
                     ),
                   ),
-              ],
-            ),
+                  const SizedBox(width: 10),
+                  // “已修 x 分，要求修读 y 分”与进度条一起靠右对齐，
+                  // 所有子项在同一列上收尾；文字与条都用低饱和色，
+                  // 避免进度信息比课程名更抢眼。
+                  SizedBox(
+                    width: 220,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          _itemLabel(item),
+                          textAlign: TextAlign.right,
+                          softWrap: true,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: cs.onSurface.withValues(
+                              alpha: satisfied ? .58 : .46,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        _itemBar(cs, item),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  // 可展开的放箭头；不可展开的用一条短横线占住同样宽度，
+                  // 这样所有子项右侧的文本与进度条都落在同一列上。
+                  if (canExpand)
+                    Icon(
+                      expanded ? Icons.expand_less : Icons.expand_more,
+                      size: 16,
+                      color: cs.onSurface.withValues(alpha: .4),
+                    )
+                  else
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: Center(
+                        child: Container(
+                          width: 9,
+                          height: 1.5,
+                          color: cs.onSurface.withValues(alpha: .16),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             if (requirement.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(left: 28, top: 3),
@@ -1010,7 +1226,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                   ],
                 ),
               ),
-            if (canExpand && expanded)
+            if (expanded && item.courses.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(left: 24, top: 6),
                 child: FeatureGate(
@@ -1018,6 +1234,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                   child: _buildCourseGroups(cs, item),
                 ),
               ),
+            if (career && expanded) _careerPracticeRow(cs),
           ],
         ),
       ),
@@ -1042,8 +1259,15 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   }
 
   /// 状态图标：修满打勾；修了没修满画圆圈；一门都没修才是横线。
-  Widget _stateIcon(ColorScheme cs, ItemProgress item) {
-    if (item.manualCapable) {
+  Widget _stateIcon(
+    ColorScheme cs,
+    ItemProgress item, {
+    required bool satisfied,
+  }) {
+    if (_isCareerItem(item) && _careerHours == null) {
+      return Icon(Icons.question_mark, size: 16, color: cs.error);
+    }
+    if (!_isCareerItem(item) && item.manualCapable) {
       return SizedBox(
         width: 20,
         height: 20,
@@ -1054,10 +1278,10 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
         ),
       );
     }
-    if (item.satisfied) {
+    if (satisfied) {
       return Icon(Icons.check, size: 16, color: AppTheme.success);
     }
-    if (item.partial) {
+    if (_isCareerItem(item) || item.partial) {
       return Icon(
         Icons.radio_button_unchecked,
         size: 15,
@@ -1119,6 +1343,12 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     );
   }
 
+  TextStyle _courseDetailStyle(ColorScheme cs) => TextStyle(
+    fontSize: 12,
+    height: 1.5,
+    color: cs.onSurface.withValues(alpha: .62),
+  );
+
   Widget _buildCourseRow(ColorScheme cs, GradeCourse course) {
     final failed = isCourseFailed(course);
     return _HoverReveal(
@@ -1132,20 +1362,15 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                 course.kcname,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  height: 1.5,
-                  color: cs.onSurface.withValues(alpha: .62),
-                ),
+                style: _courseDetailStyle(cs),
               ),
             ),
-            // × 取消归类 / - 排除：位置固定占宽，只做淡入淡出，
-            // 鼠标扫过整行时行高与右侧成绩都不会跳。
+            // × 取消归类 / - 排除：桌面悬停显现，移动端触屏直接常驻显示以便操作。
             AnimatedOpacity(
               duration: const Duration(milliseconds: 120),
-              opacity: hovered ? 1 : 0,
+              opacity: (hovered || isMobilePlatform) ? 1 : 0,
               child: IgnorePointer(
-                ignoring: !hovered,
+                ignoring: !(hovered || isMobilePlatform),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -1192,7 +1417,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
           borderRadius: AppShape.inner,
         ),
         child: Text(
-          '不及格·不计学分',
+          '不及格（不计学分）',
           style: TextStyle(
             fontSize: 10,
             fontWeight: FontWeight.w600,
@@ -1205,10 +1430,10 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
 
   // ---------- 待归类课程 ----------
 
-  /// 待归类课程：自动规则没认出来的，加上用户自己「取消归类」踢回来的。
+  /// 待归类课程：自动规则没认出来的，加上用户自己“取消归类”踢回来的。
   ///
   /// 每门课只有两个动作，都用符号：↑ 归入某个子项、- 排除。子项列表放在
-  /// 弹层里给出「模块 · 子项」，选完就落到 overrides，优先级压过自动规则。
+  /// 弹层里给出“模块 · 子项”，选完就落到 overrides，优先级压过自动规则。
   Widget _buildUnmatched(
     ColorScheme cs,
     PlanMajor major,
@@ -1396,7 +1621,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
             value: o.key,
             height: 36,
             child: Text(
-              '${o.module} · ${o.item}',
+              '${o.module} / ${o.item}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 12.5, color: cs.onSurface),
@@ -1434,42 +1659,90 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
             ],
           ),
           const SizedBox(height: 12),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              for (var i = 0; i < 4; i++) ...[
-                if (i > 0) const SizedBox(width: 8),
-                Expanded(
-                  child: _fitField(
-                    cs,
-                    label: labels[i],
-                    controller: _fitCtrl[i],
-                    hint: _fitHints[i].isEmpty ? '分数' : _fitHints[i],
-                    onChanged: (_) => _recalcFitness(),
-                  ),
+          if (isCompactLayout(context))
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    for (var i = 0; i < 2; i++) ...[
+                      if (i > 0) const SizedBox(width: 8),
+                      Expanded(
+                        child: _fitField(
+                          cs,
+                          label: labels[i],
+                          controller: _fitCtrl[i],
+                          hint: _fitHints[i].isEmpty ? '分数' : _fitHints[i],
+                          onChanged: (_) => _recalcFitness(),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-              ],
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 0, 10, 14),
-                child: Text(
-                  '=',
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: cs.onSurface.withValues(alpha: .5),
-                  ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    for (var i = 2; i < 4; i++) ...[
+                      if (i > 2) const SizedBox(width: 8),
+                      Expanded(
+                        child: _fitField(
+                          cs,
+                          label: labels[i],
+                          controller: _fitCtrl[i],
+                          hint: _fitHints[i].isEmpty ? '分数' : _fitHints[i],
+                          onChanged: (_) => _recalcFitness(),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-              ),
-              Expanded(
-                child: _fitField(
+                const SizedBox(height: 10),
+                _fitField(
                   cs,
-                  label: '毕业成绩',
+                  label: '毕业成绩（自动计算 / 可反推）',
                   controller: _fitResultCtrl,
                   hint: allFilled ? '自动' : '可反推',
                   onChanged: (_) => _recalcFitness(fromResult: true),
                 ),
-              ),
-            ],
-          ),
+              ],
+            )
+          else
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                for (var i = 0; i < 4; i++) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  Expanded(
+                    child: _fitField(
+                      cs,
+                      label: labels[i],
+                      controller: _fitCtrl[i],
+                      hint: _fitHints[i].isEmpty ? '分数' : _fitHints[i],
+                      onChanged: (_) => _recalcFitness(),
+                    ),
+                  ),
+                ],
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 14),
+                  child: Text(
+                    '=',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: cs.onSurface.withValues(alpha: .5),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: _fitField(
+                    cs,
+                    label: '毕业成绩',
+                    controller: _fitResultCtrl,
+                    hint: allFilled ? '自动' : '可反推',
+                    onChanged: (_) => _recalcFitness(fromResult: true),
+                  ),
+                ),
+              ],
+            ),
           if (passed != null) ...[
             const SizedBox(height: 8),
             Row(
@@ -1540,7 +1813,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   /// 任一输入变化后重算：正向填 e，反向给空框算下限。
   ///
   /// 公式 `e = (a+b+c)/3 × 0.5 + d × 0.5`，等价于 `a+b+c + 1.5d = 6e`。
-  /// 空框落在大一~大三时按平均分反推，落在「毕业成绩」时直接解 d。
+  /// 空框落在大一~大三时按平均分反推，落在“毕业成绩”时直接解 d。
   void _recalcFitness({bool fromResult = false}) {
     if (_fitSyncing) return;
     _fitSyncing = true;
@@ -1778,7 +2051,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     _persist();
   }
 
-  /// 右框允许自由输入：先按 key 精确匹配，再按「模块 · 子项」或裸子项名兜底。
+  /// 右框允许自由输入：先按 key 精确匹配，再按“模块 · 子项”或裸子项名兜底。
   String? _resolveRight(String raw, List<ItemOption> options) {
     final text = raw.trim();
     if (text.isEmpty) return null;
@@ -1786,7 +2059,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       if (o.key == text) return o.key;
     }
     for (final o in options) {
-      if ('${o.module} · ${o.item}' == text) return o.key;
+      if ('${o.module} / ${o.item}' == text) return o.key;
     }
     final hits = options.where((o) => o.item == text).toList();
     if (hits.length == 1) return hits.first.key;
@@ -1823,7 +2096,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
 
   String _optionLabel(List<ItemOption> options, String key) {
     for (final o in options) {
-      if (o.key == key) return '${o.module} · ${o.item}';
+      if (o.key == key) return '${o.module} / ${o.item}';
     }
     return key;
   }
@@ -1970,7 +2243,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     );
   }
 
-  /// 子项级小进度条：220 宽、4 高，紧跟在「已修 x 分，要求修读 y 分」下方，
+  /// 子项级小进度条：220 宽、4 高，紧跟在“已修 x 分，要求修读 y 分”下方，
   /// 右端与所有子项在同一列收尾；比总进度条细一档，不抢注意力。
   Widget _itemBar(ColorScheme cs, ItemProgress item) {
     final value = item.ratio.isNaN ? 0.0 : item.ratio.clamp(0.0, 1.0);
@@ -2006,7 +2279,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   /// 成绩展示：`97分，4.0`（加权分数 + 单课绩点）。
   ///
   /// 绩点只能由 `jd / xf` 得出——`zcjname1` 在数字成绩时与 `zcj` 相同，
-  /// 直接拼会得到「88 88」这种重复读数。两级制课程按等级原样显示。
+  /// 直接拼会得到“88 88”这种重复读数。两级制课程按等级原样显示。
   String _scoreLabel(GradeCourse course) {
     final grade = course.zcjname1.trim();
     if (grade == 'P' || grade == 'F' || grade == '通过' || grade == '不通过') {
@@ -2027,7 +2300,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   }
 
   /// 子项学分展示：超额课程要明确保留，避免把兴趣多修或待改类课程误说成
-  /// 「没有修过」。但模块进度仍只按本项上限计算。
+  /// “没有修过”。但模块进度仍只按本项上限计算。
   String _itemLabel(ItemProgress item) {
     if (item.required <= 0) return '已修 ${_fmt(item.earned)} 分';
     if (item.excessCredits > 0) {
@@ -2107,7 +2380,7 @@ class _PillBarPainter extends CustomPainter {
       old.ratio != ratio || old.fill != fill || old.showRest != showRest;
 }
 
-/// 鼠标进入时才把 hover 状态传给子树的包装：用于「课程行 hover 出动作」。
+/// 鼠标进入时才把 hover 状态传给子树的包装：用于“课程行 hover 出动作”。
 ///
 /// 只负责转发 hover，不加背景、不占额外空间，行高保持原样。
 class _HoverReveal extends StatefulWidget {

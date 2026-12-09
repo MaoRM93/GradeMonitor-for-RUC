@@ -8,8 +8,8 @@ import '../core/theme/app_theme.dart';
 /// 图标、标题、正文**各自换行**，标题加粗。
 /// - 红条：三角感叹号（warning_amber_rounded）
 /// - 蓝条：info_outline_rounded
-/// - 右上角动作：**「不再显示」**（永久，写 ui_prefs.json）与
-///   **「叉」**（单次不显示，仅本次运行会话，重开 App 恢复）
+/// - 右上角动作：**“不再显示”**（永久，写 ui_prefs.json）与
+///   **“叉”**（单次不显示，仅本次运行会话，重开 App 恢复）
 class NoteBanner extends StatefulWidget {
   const NoteBanner.warning({
     super.key,
@@ -40,7 +40,7 @@ class NoteBanner extends StatefulWidget {
   /// 永久/单次隐藏的记录 key（各横条必须唯一）
   final String persistKey;
 
-  /// 标题（红条默认「注意」，蓝条默认「提示」）
+  /// 标题（红条默认“注意”，蓝条默认“提示”）
   final String title;
 
   /// 正文
@@ -49,8 +49,8 @@ class NoteBanner extends StatefulWidget {
   /// true = 红色警示条；false = 蓝色提示条
   final bool warning;
 
-  /// 是否允许关闭。合规类提示（例如「进度仅供参考」）必须常驻，
-  /// 传 false 时既不显示「不再显示」，也不显示「叉」，且忽略历史隐藏记录。
+  /// 是否允许关闭。合规类提示（例如“进度仅供参考”）必须常驻，
+  /// 传 false 时既不显示“不再显示”，也不显示“叉”，且忽略历史隐藏记录。
   final bool dismissible;
 
   /// 正文里要做成链接的那一段文字（必须原样出现在 [text] 里）。
@@ -143,90 +143,90 @@ class _NoteBannerState extends State<NoteBanner> {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(14, 10, 6, 12),
+      padding: const EdgeInsets.fromLTRB(14, 10, 10, 11),
       decoration: BoxDecoration(
         color: mainColor.withValues(alpha: .08),
         borderRadius: AppShape.inner,
       ),
-      child: Stack(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    widget.warning
-                        ? Icons.warning_amber_rounded
-                        : Icons.info_outline_rounded,
-                    size: 20,
-                    color: mainColor,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    widget.title,
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: widget.warning
-                          ? AppTheme.error.withValues(alpha: .95)
-                          : cs.primary,
-                    ),
-                  ),
-                ],
+              Icon(
+                widget.warning
+                    ? Icons.warning_amber_rounded
+                    : Icons.info_outline_rounded,
+                size: 19,
+                color: mainColor,
               ),
-              const SizedBox(height: 6),
-              _body(cs, mainColor),
-              if (widget.emphasisText case final emphasisText?) ...[
-                const SizedBox(height: 8),
-                Text(
-                  emphasisText,
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  widget.title,
                   style: TextStyle(
                     fontSize: 14,
-                    height: 1.55,
+                    height: 1.15,
                     fontWeight: FontWeight.w700,
-                    color: widget.emphasisColor ?? mainColor,
+                    color: widget.warning
+                        ? AppTheme.error.withValues(alpha: .95)
+                        : cs.primary,
+                  ),
+                ),
+              ),
+              if (widget.dismissible) ...[
+                InkWell(
+                  onTap: _dismissPermanently,
+                  borderRadius: AppShape.inner,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    child: Text(
+                      '不再显示',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        height: 1.15,
+                        color: mainColor.withValues(alpha: .75),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Tooltip(
+                  message: '本次不再显示',
+                  child: InkWell(
+                    onTap: _dismissForSession,
+                    borderRadius: AppShape.inner,
+                    child: Padding(
+                      padding: const EdgeInsets.all(3),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 16,
+                        color: mainColor.withValues(alpha: .65),
+                      ),
+                    ),
                   ),
                 ),
               ],
             ],
           ),
-          if (widget.dismissible)
-            Positioned(
-              right: 8,
-              top: 0,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextButton(
-                    onPressed: _dismissPermanently,
-                    style: TextButton.styleFrom(
-                      foregroundColor: mainColor.withValues(alpha: .75),
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      minimumSize: const Size(0, 30),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: const Text('不再显示', style: TextStyle(fontSize: 11.5)),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 26,
-                      minHeight: 26,
-                    ),
-                    icon: Icon(
-                      Icons.close_rounded,
-                      size: 15,
-                      color: mainColor.withValues(alpha: .65),
-                    ),
-                    tooltip: '本次不再显示',
-                    onPressed: _dismissForSession,
-                  ),
-                ],
+          const SizedBox(height: 5),
+          _body(cs, mainColor),
+          if (widget.emphasisText case final emphasisText?) ...[
+            const SizedBox(height: 8),
+            Text(
+              emphasisText,
+              style: TextStyle(
+                fontSize: 14,
+                height: 1.55,
+                fontWeight: FontWeight.w700,
+                color: widget.emphasisColor ?? mainColor,
               ),
             ),
+          ],
         ],
       ),
     );

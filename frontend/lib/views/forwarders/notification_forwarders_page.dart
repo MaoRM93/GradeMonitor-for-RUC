@@ -1,10 +1,12 @@
-import 'dart:io';
+import 'dart:async';
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../core/network/api_client.dart';
+import '../../core/service/platform_info.dart';
+import '../../core/service/update_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../widgets/feature_gate.dart';
@@ -26,42 +28,80 @@ class _NotificationForwardersPageState
   final _api = ApiClient();
   final _barkUrl = TextEditingController();
   final _meowNickname = TextEditingController();
-  final _ntfyServer = TextEditingController(text: 'https://ntfy.sh');
-  final _ntfyTopic = TextEditingController();
   final Set<String> _dirty = {};
   final Map<String, String> _saveLabels = {};
   String? _savingChannel;
   String? _togglingChannel;
-  bool _bark = false, _meow = false, _ntfy = false, _loading = true;
-  bool _barkConfigured = false,
-      _meowConfigured = false,
-      _ntfyConfigured = false;
+  bool _bark = false, _meow = false, _loading = true;
+  bool _barkConfigured = false, _meowConfigured = false;
   bool _showBarkKey = false;
   bool _showMeowKey = false;
-  bool _showNtfyServer = false;
-  bool _showNtfyTopic = false;
+  String? _androidMirrorUrl;
+  bool _loadingAndroidUrl = true;
+  bool _copyingAndroidUrl = false;
+  bool _androidCopied = false;
 
   @override
   void initState() {
     super.initState();
     _load();
+    unawaited(_loadAndroidMirrorUrl());
   }
 
   @override
   void dispose() {
     _barkUrl.dispose();
     _meowNickname.dispose();
-    _ntfyServer.dispose();
-    _ntfyTopic.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadAndroidMirrorUrl() async {
+    final url = await UpdateService().fetchLatestAndroidMirrorUrl();
+    if (!mounted) return;
+    setState(() {
+      _androidMirrorUrl = url;
+      _loadingAndroidUrl = false;
+    });
+  }
+
+  Future<void> _copyAndroidMirrorUrl() async {
+    if (_copyingAndroidUrl) return;
+    setState(() => _copyingAndroidUrl = true);
+    try {
+      var url = _androidMirrorUrl;
+      if (url == null || url.isEmpty) {
+        url = await UpdateService().fetchLatestAndroidMirrorUrl();
+        if (mounted) {
+          setState(() {
+            _androidMirrorUrl = url;
+            _loadingAndroidUrl = false;
+          });
+        }
+      }
+      if (url == null || url.isEmpty) {
+        ToastHost().show('复制失败，请前往发布页手动获取');
+        return;
+      }
+      await Clipboard.setData(ClipboardData(text: url));
+      if (mounted) {
+        setState(() => _androidCopied = true);
+      }
+      ToastHost().show('复制成功');
+      Future<void>.delayed(const Duration(seconds: 2), () {
+        if (mounted) setState(() => _androidCopied = false);
+      });
+    } catch (_) {
+      ToastHost().show('复制失败，请前往发布页手动获取');
+    } finally {
+      if (mounted) setState(() => _copyingAndroidUrl = false);
+    }
   }
 
   Future<void> _load() async {
     try {
       final d = (await _api.getNotificationForwarders()).data as Map;
       final bark = d['bark'] as Map? ?? {},
-          meow = d['meow'] as Map? ?? {},
-          ntfy = d['ntfy'] as Map? ?? {};
+          meow = d['meow'] as Map? ?? {};
       if (!mounted) return;
       setState(() {
         // 会话内草稿优先，其次是后端已落盘的凭据。开关是唯一能改 enabled 的
@@ -72,18 +112,10 @@ class _NotificationForwardersPageState
             _savedDrafts['meow']?['nickname'] ??
             meow['nickname']?.toString() ??
             '';
-        _ntfyServer.text =
-            _savedDrafts['ntfy']?['server'] ??
-            ntfy['server']?.toString() ??
-            'https://ntfy.sh';
-        _ntfyTopic.text =
-            _savedDrafts['ntfy']?['topic'] ?? ntfy['topic']?.toString() ?? '';
         _bark = bark['enabled'] == true;
         _meow = meow['enabled'] == true;
-        _ntfy = ntfy['enabled'] == true;
         _barkConfigured = _barkUrl.text.trim().isNotEmpty;
         _meowConfigured = _meowNickname.text.trim().isNotEmpty;
-        _ntfyConfigured = _ntfyTopic.text.trim().isNotEmpty;
         _loading = false;
       });
     } catch (_) {
@@ -98,13 +130,12 @@ class _NotificationForwardersPageState
 
   /// 各通道可编辑的凭据字段。保存与开关都复用这一份，避免两套取值逻辑。
   ///
-  /// 空值一律不提交：后端把空的 url/nickname/topic 视为「保留已保存配置」，
+  /// 空值一律不提交：后端把空的 url/nickname/topic 视为“保留已保存配置”，
   /// 少传与传空串等价；而 server 传空串会把默认服务器写成空，这里直接省略。
   Map<String, String> _credentials(String channel) {
     final raw = switch (channel) {
       'bark' => {'url': _barkUrl.text.trim()},
-      'meow' => {'nickname': _meowNickname.text.trim()},
-      _ => {'server': _ntfyServer.text.trim(), 'topic': _ntfyTopic.text.trim()},
+      _ => {'nickname': _meowNickname.text.trim()},
     };
     return {
       for (final e in raw.entries)
@@ -114,11 +145,10 @@ class _NotificationForwardersPageState
 
   /// 输入框里有值，或后端已存过该通道的凭据，都算可开启。
   ///
-  /// 只看输入框会把「已保存过但本次会话回填失败」的通道误判为未配置。
+  /// 只看输入框会把“已保存过但本次会话回填失败”的通道误判为未配置。
   bool _canEnable(String channel) => switch (channel) {
     'bark' => _barkConfigured || _barkUrl.text.trim().isNotEmpty,
-    'meow' => _meowConfigured || _meowNickname.text.trim().isNotEmpty,
-    _ => _ntfyConfigured || _ntfyTopic.text.trim().isNotEmpty,
+    _ => _meowConfigured || _meowNickname.text.trim().isNotEmpty,
   };
 
   /// 用后端返回的完整快照刷新本通道状态。
@@ -138,16 +168,12 @@ class _NotificationForwardersPageState
       _meowConfigured = configured;
       _meow = enabled;
     }
-    if (channel == 'ntfy') {
-      _ntfyConfigured = configured;
-      _ntfy = enabled;
-    }
   }
 
   /// 仅保存凭据，不改变转发开关状态。
   ///
   /// 请求体里刻意不带 `enabled`：后端只在字段出现时才覆盖，缺失即保留已落盘
-  /// 的开关值。这样「保存」永远不会把用户已经打开的转发静默关掉，也不会在
+  /// 的开关值。这样“保存”永远不会把用户已经打开的转发静默关掉，也不会在
   /// 用户没点开关时提前开启转发。
   Future<void> _saveChannel(String channel) async {
     setState(() {
@@ -175,7 +201,7 @@ class _NotificationForwardersPageState
 
   /// 右上角开关：点击即落盘生效，不需要再点保存。
   ///
-  /// 顺带把当前输入框里的凭据一起提交，避免「填了地址直接打开开关」时后端拿
+  /// 顺带把当前输入框里的凭据一起提交，避免“填了地址直接打开开关”时后端拿
   /// 到的是上一次保存的旧值。失败时回滚开关显示，不伪造生效状态。
   Future<void> _toggleChannel(String channel, bool next) async {
     if (_togglingChannel != null || _savingChannel != null) return;
@@ -183,16 +209,11 @@ class _NotificationForwardersPageState
       ToastHost().show('请先填写该通道的配置，再开启转发');
       return;
     }
-    final previous = switch (channel) {
-      'bark' => _bark,
-      'meow' => _meow,
-      _ => _ntfy,
-    };
+    final previous = channel == 'bark' ? _bark : _meow;
     setState(() {
       _togglingChannel = channel;
       if (channel == 'bark') _bark = next;
       if (channel == 'meow') _meow = next;
-      if (channel == 'ntfy') _ntfy = next;
     });
     final credentials = _credentials(channel);
     try {
@@ -212,7 +233,6 @@ class _NotificationForwardersPageState
       setState(() {
         if (channel == 'bark') _bark = previous;
         if (channel == 'meow') _meow = previous;
-        if (channel == 'ntfy') _ntfy = previous;
       });
       ToastHost().show('开关切换失败，请检查本机后端是否在运行');
     } finally {
@@ -232,17 +252,8 @@ class _NotificationForwardersPageState
   }
 
   Future<void> _openLink(String url) async {
-    try {
-      if (Platform.isMacOS) {
-        await Process.start('open', [url]);
-      } else if (Platform.isWindows) {
-        await Process.start('cmd', ['/c', 'start', '', url]);
-      } else {
-        await Process.start('xdg-open', [url]);
-      }
-    } catch (_) {
-      if (mounted) ToastHost().show('无法打开链接');
-    }
+    final ok = await openExternalUrl(url);
+    if (!ok && mounted) ToastHost().show('无法打开链接');
   }
 
   InputDecoration _field(
@@ -322,7 +333,7 @@ class _NotificationForwardersPageState
                   ),
                 ),
               ),
-              // 开关即生效：点击后立刻落盘，不需要再点「保存此通道」。
+              // 开关即生效：点击后立刻落盘，不需要再点“保存此通道”。
               // 请求进行中禁用点击，避免并发写入互相覆盖。
               ExpressiveSwitch(
                 value: enabled,
@@ -404,6 +415,7 @@ class _NotificationForwardersPageState
                 ),
               ),
               const SizedBox(height: 20),
+              _buildAndroidPromoCard(cs),
               FeatureGate(
                 flag: FeatureGateService.flag1030Bark,
                 child: _channel(
@@ -472,50 +484,6 @@ class _NotificationForwardersPageState
                   ),
                 ),
               ),
-              FeatureGate(
-                flag: FeatureGateService.flag1032Ntfy,
-                child: _channel(
-                  title: 'ntfy',
-                  icon: Icon(
-                    Icons.android_rounded,
-                    color: cs.primary,
-                    size: 26,
-                  ),
-                  enabled: _ntfy,
-                  configured: _ntfyConfigured,
-                  id: 'ntfy',
-                  fields: [
-                    TextField(
-                      controller: _ntfyServer,
-                      obscureText: !_showNtfyServer,
-                      style: _secretStyle(_showNtfyServer),
-                      onChanged: (_) => _markDirty('ntfy'),
-                      decoration: _field(
-                        '服务器',
-                        null,
-                        revealed: _showNtfyServer,
-                        onToggleReveal: () =>
-                            setState(() => _showNtfyServer = !_showNtfyServer),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: _ntfyTopic,
-                      obscureText: !_showNtfyTopic,
-                      style: _secretStyle(_showNtfyTopic),
-                      onChanged: (_) => _markDirty('ntfy'),
-                      decoration: _field(
-                        'Topic',
-                        '例如 grade_随机长字符串',
-                        revealed: _showNtfyTopic,
-                        onToggleReveal: () =>
-                            setState(() => _showNtfyTopic = !_showNtfyTopic),
-                      ),
-                    ),
-                  ],
-                  description: const _NtfyDescription(),
-                ),
-              ),
               const SizedBox(height: 4),
               Align(
                 alignment: Alignment.center,
@@ -541,75 +509,100 @@ class _NotificationForwardersPageState
       ),
     );
   }
-}
 
-/// ntfy 的说明文字必须作为同一段富文本排版：
-///
-/// [Wrap] 会把链接拆成独立 child，导致换行可能发生在链接前后；这里让前后
-/// 文字与链接处于同一个 TextSpan 流，并在域名内部插入零宽断行机会。这样窄窗
-/// 可以在链接中间换行，但不会留下孤立的「请参阅」或「配置」在相邻行。
-class _NtfyDescription extends StatefulWidget {
-  const _NtfyDescription();
-
-  @override
-  State<_NtfyDescription> createState() => _NtfyDescriptionState();
-}
-
-class _NtfyDescriptionState extends State<_NtfyDescription> {
-  late final TapGestureRecognizer _linkRecognizer;
-
-  @override
-  void initState() {
-    super.initState();
-    _linkRecognizer = TapGestureRecognizer()
-      ..onTap = () => _open('https://dontkillmyapp.com/');
-  }
-
-  @override
-  void dispose() {
-    _linkRecognizer.dispose();
-    super.dispose();
-  }
-
-  Future<void> _open(String url) async {
-    try {
-      if (Platform.isMacOS) {
-        await Process.start('open', [url]);
-      } else if (Platform.isWindows) {
-        await Process.start('cmd', ['/c', 'start', '', url]);
-      } else {
-        await Process.start('xdg-open', [url]);
-      }
-    } catch (_) {
-      if (mounted) ToastHost().show('无法打开链接');
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final base = DefaultTextStyle.of(context).style;
-    final link = base.copyWith(
-      color: Theme.of(context).colorScheme.primary,
-      decoration: TextDecoration.underline,
-      decorationColor: Theme.of(context).colorScheme.primary,
-    );
-    return Text.rich(
-      TextSpan(
-        style: base,
+  Widget _buildAndroidPromoCard(ColorScheme cs) {
+    final url = _androidMirrorUrl;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: AppShape.groupFill(cs),
+        borderRadius: AppShape.outer,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const TextSpan(
-            text:
-                '适用于 Android 客户端，请您在应用商店下载 ntfy 软件，授予其适当的权限，点按右下角+添加订阅主题，名称自拟且必须具有较强的个性，否则您的成绩可能被配置同名的其他用户接收。自拟之后，勾选低功耗模式下实时推送复选框，然后点击右上角的“订阅”保存，随后将自拟的名称填写到本程序上面的 Topic 文本框。默认配置下无需配置服务器。请注意，国产 Android 手机厂商可能会杀掉 ntfy 的后台，为保证其适用性，请参阅\u2060',
+          Row(
+            children: [
+              SizedBox(
+                width: 26,
+                height: 26,
+                child: Center(
+                  child: Icon(
+                    Icons.android_rounded,
+                    color: cs.primary,
+                    size: 26,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Text(
+                  'Android 端 GradeMonitor 现已推出',
+                  style: TextStyle(
+                    fontFamily: AppTheme.serifFontFamily,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 17,
+                  ),
+                ),
+              ),
+            ],
           ),
-          TextSpan(
-            // 零宽空格只允许域名内部断行；前后的 WORD JOINER 禁止边界断行。
-            text: 'dontkillmyapp\u200B.com ↗\u2060',
-            style: link,
-            recognizer: _linkRecognizer,
+          const SizedBox(height: 14),
+          Text(
+            '请您复制下面的下载链接，在您的 Android 手机上粘贴、下载、安装。',
+            style: TextStyle(
+              fontFamily: AppTheme.sansFontFamily,
+              fontSize: 13.5,
+              height: 1.55,
+              color: cs.onSurface.withValues(alpha: .82),
+            ),
           ),
-          const TextSpan(
-            text:
-                '配置您的手机管家等软件。由于 ntfy 客户端限制标题字段必须为您自定义的 Topic 值，因此，您所收到的信息将与其它通道略有差异。具体以实际情况为准。',
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: AppShape.insetFill(cs),
+              borderRadius: AppShape.inner,
+            ),
+            child: _loadingAndroidUrl
+                ? Text(
+                    '正在获取最新国内源下载链接…',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: cs.onSurface.withValues(alpha: .6),
+                    ),
+                  )
+                : url != null && url.isNotEmpty
+                ? SelectableText(
+                    url,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.4,
+                      color: cs.onSurface,
+                    ),
+                  )
+                : Text(
+                    '暂未获取到国内源下载链接，请前往发布页手动获取',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: cs.onSurface.withValues(alpha: .6),
+                    ),
+                  ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              FilledButton.icon(
+                onPressed: _copyingAndroidUrl ? null : _copyAndroidMirrorUrl,
+                icon: Icon(
+                  _androidCopied ? Icons.check_rounded : Icons.copy_rounded,
+                  size: 17,
+                ),
+                label: Text(_copyingAndroidUrl ? '获取中…' : '复制链接'),
+              ),
+            ],
           ),
         ],
       ),

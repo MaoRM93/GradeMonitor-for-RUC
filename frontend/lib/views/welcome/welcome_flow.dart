@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/service/feature_gate_service.dart';
+import '../../core/service/platform_info.dart';
 import '../../core/service/ui_prefs_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/network/api_client.dart';
+import '../../widgets/android_keep_alive_guide.dart';
 import '../../widgets/feature_gate.dart';
 import '../../widgets/expressive_switch.dart';
 import '../../providers/settings_provider.dart';
@@ -68,7 +70,8 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         with
         TickerProviderStateMixin {
   // 页面序列：0 欢迎 → 1 法律性声明 → 2 选择登录入口 → 3 账号登录
-  // → 4 选择功能（工作模式）→ 5 监控设置 → 6 通知设置 → 7 主题选择 → 8 完成
+  // → 4 选择功能（工作模式）→ 5 监控设置 → 6 通知设置
+  // → 7 保留后台运行（Android 完整模式专用）→ 8 主题选择 → 9 完成
   static const int _pIntro = 0;
   static const int _pAgreement = 1;
   static const int _pLoginMode = 2;
@@ -76,11 +79,12 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
   static const int _pWorkMode = 4;
   static const int _pMonitor = 5;
   static const int _pNotify = 6;
-  static const int _pTheme = 7;
-  static const int _pConfirm = 8;
+  static const int _pKeepAlive = 7;
+  static const int _pTheme = 8;
+  static const int _pConfirm = 9;
 
-  /// 引导页「卡片级」容器统一圆角：与主按钮、全局输入框的 12 对齐。
-  /// 4px 只用于「推荐 / 需验证码」小标签，不参与此常量。
+  /// 引导页“卡片级”容器统一圆角：与主按钮、全局输入框的 12 对齐。
+  /// 4px 只用于“推荐 / 需验证码”小标签，不参与此常量。
 
   /// 主题输入框（contentPadding 16/14 + 浮动标签）实测渲染高度 55；
   /// 验证码图片块取同值，保证同一行内视觉高度一致。
@@ -202,6 +206,11 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         return featureEnabled(FeatureGateService.flag1043MonitorStep);
       case _pNotify:
         return featureEnabled(FeatureGateService.flag1044NotifyStep);
+      case _pKeepAlive:
+        return Platform.isAndroid &&
+            _workMode != 'view' &&
+            (featureEnabled(FeatureGateService.flag1043MonitorStep) ||
+                featureEnabled(FeatureGateService.flag1044NotifyStep));
       case _pTheme:
         return true;
       case _pConfirm:
@@ -303,8 +312,15 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
   }
 
   void _back() {
+    if (_pageTransitioning) return;
     final prev = _prevEnabled(_page);
     if (prev != null) _goto(prev);
+  }
+
+  /// 主按钮点击入口：页面过渡期间静默防连点，不把按钮闪灰。
+  void _handlePrimaryTap() {
+    if (_pageTransitioning) return;
+    _onPrimary();
   }
 
   @override
@@ -355,6 +371,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         return '确认';
       case _pMonitor:
       case _pNotify:
+      case _pKeepAlive:
       case _pTheme:
         return '下一步';
       default:
@@ -363,7 +380,6 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
   }
 
   bool _primaryEnabled() {
-    if (_pageTransitioning) return false;
     switch (_page) {
       case _pIntro:
         return true;
@@ -386,6 +402,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         return true;
       case _pMonitor:
       case _pNotify:
+      case _pKeepAlive:
       case _pTheme:
         return true;
       default:
@@ -393,7 +410,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
     }
   }
 
-  /// 加载登录入口列表（进入「选择登录入口」页时调用一次）
+  /// 加载登录入口列表（进入“选择登录入口”页时调用一次）
   Future<void> _loadLoginModes() async {
     if (_modesLoaded || _modesLoading) return;
     setState(() => _modesLoading = true);
@@ -415,7 +432,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
     });
   }
 
-  /// 入口切换后同步「是否需要验证码」并预取验证码
+  /// 入口切换后同步“是否需要验证码”并预取验证码
   void _applyModeCaptchaFlag() {
     final mode = _loginModes.where((m) => m.id == _loginMode);
     _modeNeedsCaptcha = mode.isNotEmpty && mode.first.needsCaptcha;
@@ -503,7 +520,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         _advance();
         break;
       case _pWorkMode:
-        // 「仅查看与管理」直接跳到主题选择，跳过监控与通知两步；
+        // “仅查看与管理”直接跳到主题选择，跳过监控与通知两步；
         // 同时把两路自动监控归零，避免沿用上次的开启状态。
         if (_workMode == 'view') {
           setState(() {
@@ -517,6 +534,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         break;
       case _pMonitor:
       case _pNotify:
+      case _pKeepAlive:
       case _pTheme:
         _advance();
         break;
@@ -575,12 +593,15 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
       child: Builder(
         builder: (context) {
           final cs = Theme.of(context).colorScheme;
+          final compact = isCompactLayout(context);
           // macOS 红绿灯悬浮在内容左上角，留出紧凑顶部空间；
-          // Windows 无系统标题栏，顶部由 WindowDragStrip 接管拖拽，
-          // 这里让出同样高度，避免返回按钮落在拖拽带上。
+          // Windows 无系统标题栏，顶部由 WindowDragStrip 接管拖拽；
+          // Android/iOS 在 SafeArea 之上再留出适量顶部边距，避免整体紧贴屏幕边缘。
           final topInset = Platform.isMacOS
               ? 26.0
-              : (usesInWindowControls ? kWindowDragStripHeight : 0.0);
+              : (usesInWindowControls
+                    ? kWindowDragStripHeight
+                    : (compact ? 24.0 : 0.0));
           return Scaffold(
             backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
             body: Stack(
@@ -596,12 +617,16 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                     ),
                   ),
                 ),
-                Padding(
-                  padding: EdgeInsets.only(top: topInset),
-                  child: Column(
+                SafeArea(
+                  top: isMobilePlatform,
+                  bottom: isMobilePlatform,
+                  child: Padding(
+                    padding: EdgeInsets.only(top: topInset),
+                    child: Column(
                     children: [
                       // 顶部返回区（欢迎页不显示返回）
                       SizedBox(height: 40, child: _buildBackRow(cs)),
+                      if (compact) const SizedBox(height: 16),
                       // 页面内容按流程方向横向交接；背景动画隔离在独立重绘层中，
                       // 避免内容输入或倒计时触发整页反复绘制。
                       Expanded(
@@ -661,6 +686,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                     ],
                   ),
                 ),
+                ),
               ],
             ),
           );
@@ -670,100 +696,234 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
   }
 
   Widget _buildBackRow(ColorScheme cs) {
-    if (_page == _pIntro) return const SizedBox.shrink();
+    final compact = isCompactLayout(context);
+    final showBack = _page != _pIntro;
     return Align(
       alignment: Alignment.centerLeft,
       child: Padding(
-        padding: const EdgeInsets.only(left: 8),
-        child: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
-          color: cs.onSurface.withValues(alpha: .6),
-          style: IconButton.styleFrom(
-            backgroundColor: AppShape.groupFill(cs),
-            shape: const StadiumBorder(),
-          ),
-          tooltip: '返回',
-          onPressed: _back,
+        padding: EdgeInsets.only(left: compact ? 20 : 8),
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 260),
+          reverseDuration: const Duration(milliseconds: 200),
+          switchInCurve: const Cubic(.16, .88, .24, 1),
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: (child, animation) {
+            final slide = Tween<Offset>(
+              begin: const Offset(-.22, 0),
+              end: Offset.zero,
+            ).animate(animation);
+            return FadeTransition(
+              opacity: animation,
+              child: SlideTransition(position: slide, child: child),
+            );
+          },
+          child: showBack
+              ? _ExpressivePressScale(
+                  key: const ValueKey('welcome_back_btn'),
+                  child: IconButton(
+                    icon: const Icon(
+                      Icons.arrow_back_ios_new_rounded,
+                      size: 20,
+                    ),
+                    color: cs.onSurface.withValues(alpha: .6),
+                    style: IconButton.styleFrom(
+                      backgroundColor: AppShape.groupFill(cs),
+                      shape: const StadiumBorder(),
+                    ),
+                    tooltip: '返回',
+                    onPressed: _back,
+                  ),
+                )
+              : const SizedBox.shrink(key: ValueKey('welcome_back_empty')),
         ),
       ),
     );
   }
 
+  /// 主按钮内部文字/加载态的平滑切换：
+  /// - 倒计时跳秒仅淡入淡出，避免数字横向抖动；
+  /// - 跨页切换文案按当前翻页方向做轻柔微位移交接，与上方内容动画节奏统一。
+  Widget _buildAnimatedButtonContent(
+    ColorScheme cs, {
+    required bool loading,
+    required String label,
+    required double fontSize,
+    bool countdownTick = false,
+  }) {
+    final child = loading
+        ? SizedBox(
+            key: const ValueKey('btn_loading'),
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(
+              strokeWidth: 2.2,
+              color: cs.onPrimary,
+            ),
+          )
+        : Text(
+            label,
+            key: ValueKey('btn_text_${countdownTick ? 'cd' : label}'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: fontSize,
+              fontWeight: FontWeight.w600,
+              color: cs.onPrimary,
+            ),
+          );
+
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 240),
+      reverseDuration: const Duration(milliseconds: 160),
+      switchInCurve: const Cubic(.16, .88, .24, 1),
+      switchOutCurve: Curves.easeInCubic,
+      layoutBuilder: (currentChild, previousChildren) => Stack(
+        alignment: Alignment.center,
+        children: [...previousChildren, ?currentChild],
+      ),
+      transitionBuilder: (child, animation) {
+        if (countdownTick) {
+          return FadeTransition(opacity: animation, child: child);
+        }
+        final slide = Tween<Offset>(
+          begin: Offset(.14 * _transitionDirection, 0),
+          end: Offset.zero,
+        ).animate(animation);
+        return FadeTransition(
+          opacity: animation,
+          child: SlideTransition(position: slide, child: child),
+        );
+      },
+      child: child,
+    );
+  }
+
   Widget _buildBottomBar(ColorScheme cs) {
-    // 法律声明页：同意 / 不同意并排
-    if (_page == _pAgreement) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(0, 10, 0, 52),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: 176,
-              height: 48,
-              child: FilledButton(
-                onPressed: _primaryEnabled() ? _onPrimary : null,
-                style: FilledButton.styleFrom(shape: const StadiumBorder()),
-                child: Text(
-                  _primaryLabel(),
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: cs.onPrimary,
-                  ),
-                ),
+    final compact = isCompactLayout(context);
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final bottomPad = compact ? (keyboardOpen ? 16.0 : 44.0) : 52.0;
+    final topPad = compact ? 16.0 : 10.0;
+    final hPad = compact ? _hPad : 0.0;
+    final enabled = _primaryEnabled();
+    final isAgreement = _page == _pAgreement;
+
+    Widget buildAgreementButtons() {
+      final agreeBtn = _ExpressivePressScale(
+        enabled: enabled,
+        child: SizedBox(
+          width: compact ? double.infinity : 176,
+          height: 48,
+          child: FilledButton(
+            onPressed: enabled ? _handlePrimaryTap : null,
+            style: FilledButton.styleFrom(
+              shape: const StadiumBorder(),
+              animationDuration: const Duration(milliseconds: 240),
+            ),
+            child: _buildAnimatedButtonContent(
+              cs,
+              loading: false,
+              label: _primaryLabel(),
+              fontSize: 15,
+              countdownTick: _countdown > 0,
+            ),
+          ),
+        ),
+      );
+      final disagreeBtn = _ExpressivePressScale(
+        child: SizedBox(
+          width: compact ? double.infinity : 176,
+          height: 48,
+          child: FilledButton(
+            onPressed: () {
+              if (isMobilePlatform) {
+                SystemNavigator.pop();
+              } else {
+                exit(0);
+              }
+            },
+            style: FilledButton.styleFrom(
+              shape: const StadiumBorder(),
+              backgroundColor: _disagreeRed,
+              animationDuration: const Duration(milliseconds: 240),
+            ),
+            child: const Text(
+              '不同意',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
               ),
             ),
-            const SizedBox(width: 12),
-            SizedBox(
-              width: 176,
-              height: 48,
-              child: FilledButton(
-                onPressed: () => exit(0),
-                style: FilledButton.styleFrom(
-                  shape: const StadiumBorder(),
-                  backgroundColor: _disagreeRed,
-                ),
-                child: const Text(
-                  '不同意',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.white,
-                  ),
-                ),
+          ),
+        ),
+      );
+
+      return Row(
+        key: const ValueKey('welcome_bar_dual'),
+        mainAxisSize: compact ? MainAxisSize.max : MainAxisSize.min,
+        children: [
+          if (compact) Expanded(child: agreeBtn) else agreeBtn,
+          const SizedBox(width: 12),
+          if (compact) Expanded(child: disagreeBtn) else disagreeBtn,
+        ],
+      );
+    }
+
+    Widget buildSingleButton() {
+      return ConstrainedBox(
+        key: const ValueKey('welcome_bar_single'),
+        constraints: const BoxConstraints(maxWidth: 340),
+        child: _ExpressivePressScale(
+          enabled: enabled,
+          child: SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: FilledButton(
+              onPressed: enabled ? _handlePrimaryTap : null,
+              style: FilledButton.styleFrom(
+                shape: const StadiumBorder(),
+                animationDuration: const Duration(milliseconds: 240),
+              ),
+              child: _buildAnimatedButtonContent(
+                cs,
+                loading: _verifying || _saving,
+                label: _primaryLabel(),
+                fontSize: 16,
               ),
             ),
-          ],
+          ),
         ),
       );
     }
 
-    // 其余页：单个居中主按钮
     return Padding(
-      padding: const EdgeInsets.fromLTRB(0, 10, 0, 52),
-      child: SizedBox(
-        width: 340,
-        height: 48,
-        child: FilledButton(
-          onPressed: _primaryEnabled() ? _onPrimary : null,
-          style: FilledButton.styleFrom(shape: const StadiumBorder()),
-          child: (_verifying || _saving)
-              ? SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2.2,
-                    color: cs.onPrimary,
-                  ),
-                )
-              : Text(
-                  _primaryLabel(),
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                    color: cs.onPrimary,
-                  ),
-                ),
+      padding: EdgeInsets.fromLTRB(hPad, topPad, hPad, bottomPad),
+      child: AnimatedSize(
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.center,
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 320),
+          reverseDuration: const Duration(milliseconds: 220),
+          switchInCurve: const Cubic(.16, .88, .24, 1),
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: (child, animation) {
+            final scale = Tween<double>(begin: .96, end: 1.0).animate(
+              animation,
+            );
+            final slide = Tween<Offset>(
+              begin: const Offset(0, .08),
+              end: Offset.zero,
+            ).animate(animation);
+            return FadeTransition(
+              opacity: animation,
+              child: SlideTransition(
+                position: slide,
+                child: ScaleTransition(scale: scale, child: child),
+              ),
+            );
+          },
+          child: isAgreement ? buildAgreementButtons() : buildSingleButton(),
         ),
       ),
     );
@@ -787,12 +947,44 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         return _buildMonitorPage(cs);
       case _pNotify:
         return _buildNotifyPage(cs);
+      case _pKeepAlive:
+        return _buildKeepAlivePage(cs);
       case _pTheme:
         return _buildThemePage(cs);
       default:
         return _buildConfirmPage(cs);
     }
   }
+
+  /// Android 专用页：引导开启通知权限、忽略电池优化与自启动保活。
+  Widget _buildKeepAlivePage(ColorScheme cs) {
+    return _contentGroup(
+      560,
+      SingleChildScrollView(
+        padding: EdgeInsets.symmetric(horizontal: _hPad, vertical: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _pageHeader(
+              cs,
+              Icons.battery_saver_outlined,
+              '保留后台运行',
+              '开启通知权限并忽略电池优化，让成绩与排名更新在息屏后也能及时推送提醒。您也可以稍后在“设置”中随时调整。',
+              inkShift: 6.0,
+            ),
+            const SizedBox(height: 18),
+            const AndroidKeepAliveChecklist(
+              showForegroundToggle: true,
+              showTestNotificationButton: false,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  double get _hPad => isCompactLayout(context) ? 28.0 : 40.0;
 
   /// 内容组容器：整体水平居中，组内左对齐
   Widget _contentGroup(double maxWidth, Widget child) {
@@ -856,10 +1048,11 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
 
   // ---- Page 0: 欢迎页 ----
   Widget _buildIntroPage(ColorScheme cs) {
+    final compact = isCompactLayout(context);
     return _contentGroup(
       560,
       SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 8),
+        padding: EdgeInsets.fromLTRB(_hPad, compact ? 24 : 8, _hPad, 16),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -969,7 +1162,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
     return _contentGroup(
       680,
       Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 40),
+        padding: EdgeInsets.symmetric(horizontal: _hPad),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1014,11 +1207,13 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                     ),
                   ),
                   const SizedBox(width: 4),
-                  GestureDetector(
-                    onTap: () => setState(() => _agreed = !_agreed),
-                    child: Text(
-                      '我已阅读、理解并同意上述内容',
-                      style: TextStyle(fontSize: 14, color: cs.onSurface),
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: () => setState(() => _agreed = !_agreed),
+                      child: Text(
+                        '我已阅读、理解并同意上述内容',
+                        style: TextStyle(fontSize: 14, color: cs.onSurface),
+                      ),
                     ),
                   ),
                 ],
@@ -1034,7 +1229,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
     return _contentGroup(
       460,
       SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 8),
+        padding: EdgeInsets.symmetric(horizontal: _hPad, vertical: 8),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1184,7 +1379,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
     return _contentGroup(
       400,
       SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 8),
+        padding: EdgeInsets.symmetric(horizontal: _hPad, vertical: 8),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1324,7 +1519,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
     return _contentGroup(
       460,
       SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 8),
+        padding: EdgeInsets.symmetric(horizontal: _hPad, vertical: 8),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1440,7 +1635,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
     return _contentGroup(
       480,
       SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 8),
+        padding: EdgeInsets.symmetric(horizontal: _hPad, vertical: 8),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1640,7 +1835,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
     return _contentGroup(
       600,
       SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 8),
+        padding: EdgeInsets.symmetric(horizontal: _hPad, vertical: 8),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1665,7 +1860,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
               cs,
               value: '简洁',
               title: '简洁模式',
-              desc: '仅提示「您有成绩或排名更新」，保护隐私。',
+              desc: '仅提示“您有成绩或排名更新”，保护隐私。',
               icon: Icons.notifications_none_outlined,
             ),
           ],
@@ -1748,11 +1943,11 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
 
   // ---- Page 6: 主题选择 ----
   Widget _buildThemePage(ColorScheme cs) {
-    final presets = ThemePreset.values;
+    final presets = AppTheme.availablePresets;
     return _contentGroup(
       680,
       SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 8),
+        padding: EdgeInsets.symmetric(horizontal: _hPad, vertical: 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1839,6 +2034,15 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                       color: meta.color,
                       borderRadius: AppShape.inner,
                     ),
+                    child: preset == ThemePreset.dynamic
+                        ? Icon(
+                            Icons.auto_awesome_rounded,
+                            size: 16,
+                            color: meta.color.computeLuminance() > .45
+                                ? Colors.black
+                                : Colors.white,
+                          )
+                        : null,
                   ),
                 ],
               ),
@@ -1876,6 +2080,10 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
 
   _ThemeMeta _themeMeta(ThemePreset preset) {
     return switch (preset) {
+      ThemePreset.dynamic => _ThemeMeta(
+        preset.label,
+        AppTheme.previewColor(ThemePreset.dynamic),
+      ),
       ThemePreset.classicBlue => const _ThemeMeta('经典蓝', Color(0xFF1565C0)),
       ThemePreset.rucRed => const _ThemeMeta('人大红', Color(0xFFAE0B2A)),
       ThemePreset.glacierBlue => const _ThemeMeta('冰川蓝', Color(0xFF34618A)),
@@ -1886,13 +2094,14 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
   }
 
   // ---- Page 7: 完成设置 ----
-  // 完成页只保留「图标 + 标题 + 主按钮」三件套：中间的学号、监控项目、
+  // 完成页只保留“图标 + 标题 + 主按钮”三件套：中间的学号、监控项目、
   // 时间等摘要一律不展示，图标也用纯线性勾（不带圆形底）。
   Widget _buildConfirmPage(ColorScheme cs) {
+    final compact = isCompactLayout(context);
     return _contentGroup(
       480,
       SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 8),
+        padding: EdgeInsets.fromLTRB(_hPad, compact ? 24 : 8, _hPad, 16),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1958,4 +2167,43 @@ class _WelcomeAtmosphere extends StatelessWidget {
     height: size,
     decoration: BoxDecoration(color: color, shape: BoxShape.circle),
   );
+}
+
+/// 轻柔的按压缩放反馈包装（遵循 M3 Expressive 弹性触感：按下微收、抬起柔弹回正）。
+class _ExpressivePressScale extends StatefulWidget {
+  const _ExpressivePressScale({
+    super.key,
+    required this.child,
+    this.enabled = true,
+  });
+
+  final Widget child;
+  final bool enabled;
+
+  @override
+  State<_ExpressivePressScale> createState() => _ExpressivePressScaleState();
+}
+
+class _ExpressivePressScaleState extends State<_ExpressivePressScale> {
+  bool _pressed = false;
+
+  void _setPressed(bool v) {
+    if (!widget.enabled && v) return;
+    if (_pressed != v) setState(() => _pressed = v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      onPointerDown: (_) => _setPressed(true),
+      onPointerUp: (_) => _setPressed(false),
+      onPointerCancel: (_) => _setPressed(false),
+      child: AnimatedScale(
+        scale: _pressed ? .965 : 1.0,
+        duration: Duration(milliseconds: _pressed ? 85 : 220),
+        curve: _pressed ? Curves.easeOutCubic : Curves.easeOutBack,
+        child: widget.child,
+      ),
+    );
+  }
 }

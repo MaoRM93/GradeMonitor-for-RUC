@@ -3,9 +3,11 @@ import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../../core/service/platform_info.dart';
 import '../../core/service/update_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../widgets/window_controls.dart';
@@ -105,7 +107,7 @@ class ReleaseNoticeScaffold extends StatefulWidget {
   /// 正文下方的主按钮
   final Widget action;
 
-  /// 可选：接管底栏「版本号」三个字的点击识别器（禁用页的隐秘后门用）。
+  /// 可选：接管底栏“版本号”三个字的点击识别器（禁用页的隐秘后门用）。
   /// 传入后这三个字与普通文字外观完全一致，无任何额外反馈。
   final TapGestureRecognizer? versionLabelRecognizer;
 
@@ -195,7 +197,7 @@ class _ReleaseNoticeScaffoldState extends State<ReleaseNoticeScaffold> {
                             ],
                             const SizedBox(height: 16),
                             // 正文：固定在一个独立滚动框内，整页不滚动，
-                            // 保证底部「好」按钮始终立刻可见。
+                            // 保证底部“好”按钮始终立刻可见。
                             Flexible(
                               child: Container(
                                 width: double.infinity,
@@ -283,7 +285,7 @@ class _ReleaseNoticeScaffoldState extends State<ReleaseNoticeScaffold> {
 /// 程序禁用页：Release tag 114.514 / 114.513 存在时由 main.dart 切换显示
 ///
 /// 正文取自命中 Release 的 Markdown body（`UpdateService.releaseNotice`）；
-/// 已删除的 tag 不再触发；「好」按钮退出软件。
+/// 已删除的 tag 不再触发；“好”按钮退出软件。
 class DisabledScreen extends StatefulWidget {
   /// 当前停用记录（含 Release body）；为空时回读 [UpdateService.releaseNotice]
   ///
@@ -343,10 +345,14 @@ class _DisabledScreenState extends State<DisabledScreen> {
   }
 
   Future<void> _confirmExit() async {
-    try {
-      await windowManager.destroy();
-    } catch (_) {}
-    exit(0);
+    if (isDesktopPlatform) {
+      try {
+        await windowManager.destroy();
+      } catch (_) {}
+      exit(0);
+    } else {
+      await SystemNavigator.pop();
+    }
   }
 
   @override

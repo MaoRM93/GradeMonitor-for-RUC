@@ -3,6 +3,7 @@ import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 import '../logger/app_logger.dart';
 import 'backend_service.dart';
+import 'platform_info.dart';
 
 /// 系统托盘（菜单栏图标）服务
 ///
@@ -17,6 +18,7 @@ class TrayService {
 
   /// 初始化系统托盘
   Future<void> init() async {
+    if (!isDesktopPlatform) return;
     if (_initialized) return;
     _initialized = true;
 
@@ -52,6 +54,7 @@ class TrayService {
 
   /// 销毁系统托盘
   Future<void> destroy() async {
+    if (!isDesktopPlatform) return;
     if (!_initialized) return;
     try {
       await trayManager.destroy();

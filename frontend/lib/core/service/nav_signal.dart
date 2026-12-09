@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
 
-/// 跨页面导航请求（例：仪表板「查看完整成绩 →」跳转到成绩单页）。
+/// 跨页面导航请求（例：仪表板“查看完整成绩 →”跳转到成绩单页）。
 /// AppNavigation 监听 [navRequest]，收到后切换当前目的地。
 enum AppNavTarget { dashboard, grades, scheme, settings }
 

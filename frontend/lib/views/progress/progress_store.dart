@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import '../../core/service/ui_prefs_service.dart';
 
-/// 一条「自定义组合」规则：`（左边）=（右边）`。
+/// 一条“自定义组合”规则：`（左边）=（右边）`。
 ///
 /// 左边可以是成绩单里的课程名，也可以是课程类别名；右边是培养方案子项的 key。
 /// 用户用它把系统不敢自动判断的课程手工挂到某个子项上，而且**一次管一类**，
@@ -59,7 +59,7 @@ class ProgressState {
   /// 排除只影响进度累加，成绩单原文照旧；课程仍在页面上，只是不参与计算。
   final Map<String, bool> excluded;
 
-  /// kth -> true：用户把这一门课**取消归类**，踢回「待归类课程」。
+  /// kth -> true：用户把这一门课**取消归类**，踢回“待归类课程”。
   ///
   /// 自动规则本来会给它一个子项，用户不同意，于是记下"这门课别自动塞"，
   /// 之后即使刷新成绩、重进页面也保持，直到用户重新指派或恢复自动归类。
@@ -129,7 +129,7 @@ class ProgressState {
 class ProgressStore {
   ProgressStore._();
 
-  /// 「高级分类[Beta]」的本地开关；缺省关闭，与功能组开关 Flag-1026 一起决定。
+  /// “高级分类[Beta]”的本地开关；缺省关闭，与功能组开关 Flag-1026 一起决定。
   static const String prefAdvancedClassify = 'progress_advanced_classify';
 
   static String _stateKey(String year, String major) =>

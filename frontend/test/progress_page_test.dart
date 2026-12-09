@@ -79,7 +79,7 @@ void main() {
       overrides: const <String, String>{},
       manual: const <String, bool>{},
     );
-    // 默认策略是「全字匹配，宁可漏判不可错判」：成绩单里的类别名与培养方案
+    // 默认策略是“全字匹配，宁可漏判不可错判”：成绩单里的类别名与培养方案
     // 子项名不同名时不得猜，必须留在未归类里等用户确认或开高级分类。
     expect(result.earned, greaterThan(50));
     final core = result.modules
@@ -465,7 +465,7 @@ void main() {
     // 先走真实异步把 JSON 读进来，页面首帧就能直接命中缓存。
     await tester.runAsync(() async {
       await CurriculumPlan.load();
-      // 页面刻意不替用户挑专业，这里模拟「上次已选过马理论」。
+      // 页面刻意不替用户挑专业，这里模拟“上次已选过马理论”。
       await ProgressStore.saveMajor('2024', '马克思主义理论');
     });
     await tester.pumpWidget(

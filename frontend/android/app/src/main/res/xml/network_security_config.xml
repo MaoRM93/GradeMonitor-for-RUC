@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 默认强制 HTTPS，禁止外部明文传输 -->
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- 仅允许本地回环地址走 HTTP（内置 Dart 本地后端 127.0.0.1:18923） -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

@@ -330,7 +330,7 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
       );
     } on DioException catch (e) {
       _log.error('DioException: ${e.message}', e);
-      // 连不上后端 / 超时，本质上都属于「网络不通」，统一用同一句文案，
+      // 连不上后端 / 超时，本质上都属于“网络不通”，统一用同一句文案，
       // 技术细节留在日志里（不再把 127.0.0.1:18923 这种内部地址抛给用户）。
       if (e.type == DioExceptionType.connectionTimeout ||
           e.type == DioExceptionType.receiveTimeout ||
@@ -345,7 +345,7 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
         );
       } else if (e.response?.statusCode == 401) {
         // 后端把失败分成多类（凭据错误 / 维护中 / 网络不通 / 需要验证码），
-        // 这里按 kind 原样使用后端给的中文文案，不再一律报「密码错误」。
+        // 这里按 kind 原样使用后端给的中文文案，不再一律报“密码错误”。
         final (kind, message) = LoginErrorText.fromResponse(e.response?.data);
         final needCaptcha = LoginErrorText.captchaRequiredFrom(
           e.response?.data,

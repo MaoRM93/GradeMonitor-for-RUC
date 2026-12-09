@@ -166,7 +166,7 @@ class ApiClient {
     return resp;
   }
 
-  /// 获取登录入口列表（欢迎向导「选择登录入口」页用）
+  /// 获取登录入口列表（欢迎向导“选择登录入口”页用）
   Future<Response> getLoginModes() async {
     return dio.get(ApiPath.loginModes);
   }
@@ -198,7 +198,7 @@ class ApiClient {
     return dio.get(ApiPath.rank);
   }
 
-  /// 最近一次成绩/排名变动的通知内容（仪表板「最新动态」）
+  /// 最近一次成绩/排名变动的通知内容（仪表板“最新动态”）
   Future<Response> getLatestChange() async {
     return dio.get(ApiPath.gradesLatestChange);
   }

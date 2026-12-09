@@ -11,7 +11,7 @@ import 'disabled_page.dart';
 /// 与禁用页共用 [ReleaseNoticeScaffold] 的位置与字号层级，只换配色、图标与标题；
 /// 正文为 114.515 的 Release body（Markdown，支持滚动）。
 ///
-/// 语义与禁用页的关键差别：「好」按钮**只关闭本页**回到 AppNavigation，
+/// 语义与禁用页的关键差别：“好”按钮**只关闭本页**回到 AppNavigation，
 /// 不退出软件，也从不把 [UpdateService.disabled] 置真。
 class DeveloperNoticeScreen extends StatefulWidget {
   /// 当前提示记录；为空时页面仍可渲染兜底文案（例如加载期间被重建）

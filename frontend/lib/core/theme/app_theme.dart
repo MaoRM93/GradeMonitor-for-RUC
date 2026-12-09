@@ -1,8 +1,13 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../service/android_platform_service.dart';
 import '../service/ui_prefs_service.dart';
 
 enum ThemePreset {
+  dynamic,
   rucRed,
   glacierBlue,
   sageGreen,
@@ -13,6 +18,7 @@ enum ThemePreset {
 
 extension ThemePresetInfo on ThemePreset {
   String get id => switch (this) {
+    ThemePreset.dynamic => 'dynamic',
     ThemePreset.classicBlue => 'classic_blue',
     ThemePreset.rucRed => 'ruc_red',
     ThemePreset.glacierBlue => 'glacier_blue',
@@ -22,6 +28,7 @@ extension ThemePresetInfo on ThemePreset {
   };
 
   String get label => switch (this) {
+    ThemePreset.dynamic => '动态取色',
     ThemePreset.rucRed => '人大红',
     ThemePreset.glacierBlue => '冰川蓝',
     ThemePreset.sageGreen => '鼠尾草绿',
@@ -31,6 +38,7 @@ extension ThemePresetInfo on ThemePreset {
   };
 
   String get description => switch (this) {
+    ThemePreset.dynamic => '跟随系统壁纸与主题色自动适配',
     ThemePreset.rucRed => '庄重温暖的人大红',
     ThemePreset.glacierBlue => '清透冷静的冰川蓝',
     ThemePreset.sageGreen => '安静舒展的鼠尾草绿',
@@ -38,6 +46,61 @@ extension ThemePresetInfo on ThemePreset {
     ThemePreset.obsidianGold => '温润沉静的古檀褐',
     ThemePreset.classicBlue => '沿用熟悉的清爽蓝色界面',
   };
+}
+
+/// 从 Android 原生层读取的动态取色色板（支持 Android 12+ Monet 与 8.1–11 壁纸主色）。
+class DynamicColorPalette {
+  DynamicColorPalette({
+    required this.source,
+    required this.seed,
+    Map<String, int> colors = const <String, int>{},
+  }) : _colors = Map<String, int>.unmodifiable(colors);
+
+  final String source;
+  final Color seed;
+  final Map<String, int> _colors;
+
+  Color? color(String key) {
+    final argb = _colors[key];
+    return argb == null ? null : Color(argb);
+  }
+
+  Color get previewColor => color('lightPrimary') ?? seed;
+
+  static DynamicColorPalette? fromMap(Map<String, dynamic>? map) {
+    if (map == null || map.isEmpty) return null;
+    final seedVal = map['seed'];
+    if (seedVal is! num) return null;
+    final source = (map['source'] ?? 'wallpaper').toString();
+    final parsed = <String, int>{};
+    for (final entry in map.entries) {
+      if (entry.value is num) {
+        parsed[entry.key] = (entry.value as num).toInt();
+      }
+    }
+    return DynamicColorPalette(
+      source: source,
+      seed: Color(seedVal.toInt()),
+      colors: parsed,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DynamicColorPalette &&
+          source == other.source &&
+          seed == other.seed &&
+          mapEquals(_colors, other._colors);
+
+  @override
+  int get hashCode => Object.hash(
+    source,
+    seed,
+    Object.hashAllUnordered(
+      _colors.entries.map((e) => Object.hash(e.key, e.value)),
+    ),
+  );
 }
 
 class _Palette {
@@ -67,7 +130,30 @@ class _Palette {
 class AppTheme {
   AppTheme._();
 
-  static const ThemePreset defaultPreset = ThemePreset.rucRed;
+  @visibleForTesting
+  static bool? testIsAndroid;
+
+  static bool get isAndroidThemeSupported => testIsAndroid ?? Platform.isAndroid;
+
+  static const ThemePreset fallbackPreset = ThemePreset.rucRed;
+  static ThemePreset get defaultPreset =>
+      isAndroidThemeSupported ? ThemePreset.dynamic : fallbackPreset;
+
+  static List<ThemePreset> get availablePresets => isAndroidThemeSupported
+      ? ThemePreset.values
+      : ThemePreset.values
+            .where((preset) => preset != ThemePreset.dynamic)
+            .toList(growable: false);
+
+  static DynamicColorPalette? _dynamicPalette;
+  static bool get hasDynamicPalette => _dynamicPalette != null;
+
+  /// 更新缓存的 Android 动态取色色板；若色板内容未变化返回 false。
+  static bool setDynamicPalette(DynamicColorPalette? palette) {
+    if (_dynamicPalette == palette) return false;
+    _dynamicPalette = palette;
+    return true;
+  }
   static const Color seedColor = Color(0xFF1E88E5);
   static const Color primaryDeep = Color(0xFF1565C0);
   static const Color primarySky = Color(0xFF0288D1);
@@ -158,9 +244,25 @@ class AppTheme {
     ),
   };
 
-  static ThemePreset presetForId(String? value) => ThemePreset.values
-      .firstWhere((preset) => preset.id == value, orElse: () => defaultPreset);
-  static Color previewColor(ThemePreset preset) => _palettes[preset]!.primary;
+  static ThemePreset presetForId(String? value) {
+    if (value == null || value.isEmpty) return defaultPreset;
+    final matched = ThemePreset.values.firstWhere(
+      (preset) => preset.id == value,
+      orElse: () => defaultPreset,
+    );
+    if (matched == ThemePreset.dynamic && !isAndroidThemeSupported) {
+      return defaultPreset;
+    }
+    return matched;
+  }
+
+  static Color previewColor(ThemePreset preset) {
+    if (preset == ThemePreset.dynamic) {
+      return _dynamicPalette?.previewColor ?? _palettes[fallbackPreset]!.primary;
+    }
+    return _palettes[preset]!.primary;
+  }
+
   static ThemeData get lightTheme => lightThemeFor(defaultPreset);
   static ThemeData get darkTheme => darkThemeFor(defaultPreset);
   static ThemeData lightThemeFor(ThemePreset preset) =>
@@ -169,7 +271,163 @@ class AppTheme {
       themeFor(preset, Brightness.dark);
 
   static ThemeData themeFor(ThemePreset preset, Brightness brightness) {
-    final p = _palettes[preset]!;
+    if (preset == ThemePreset.dynamic) {
+      final dyn = _dynamicPalette;
+      if (dyn != null) {
+        return _themeForDynamic(dyn, brightness);
+      }
+      return _themeForPalette(_palettes[fallbackPreset]!, brightness);
+    }
+    return _themeForPalette(_palettes[preset]!, brightness);
+  }
+
+  static ThemeData _themeForDynamic(
+    DynamicColorPalette dyn,
+    Brightness brightness,
+  ) {
+    final dark = brightness == Brightness.dark;
+    final baseScheme = ColorScheme.fromSeed(
+      seedColor: dyn.seed,
+      secondary: dyn.color('secondarySeed'),
+      tertiary: dyn.color('tertiarySeed'),
+      brightness: brightness,
+    );
+
+    if (dyn.source == 'monet') {
+      final primary = dark
+          ? (dyn.color('darkPrimary') ?? baseScheme.primary)
+          : (dyn.color('lightPrimary') ?? baseScheme.primary);
+      final surface = dark
+          ? Color.lerp(
+              dyn.color('darkNeutral900') ?? baseScheme.surfaceContainerLow,
+              dyn.color('darkNeutral800') ?? baseScheme.surfaceContainer,
+              .22,
+            )!
+          : (dyn.color('lightNeutral0') ?? Colors.white);
+      final bg = dark
+          ? Color.lerp(
+              dyn.color('darkNeutral900') ?? baseScheme.surface,
+              dyn.color('darkNeutral1000') ?? Colors.black,
+              .45,
+            )!
+          : (dyn.color('lightNeutral10') ?? baseScheme.surface);
+      final outline = dark
+          ? (dyn.color('darkNeutralVariant700') ?? baseScheme.outlineVariant)
+          : (dyn.color('lightNeutralVariant200') ?? baseScheme.outlineVariant);
+      final surfaceContainerHighest = Color.alphaBlend(
+        (dark ? Colors.white : primary).withValues(alpha: dark ? .12 : .085),
+        surface,
+      );
+      final scheme = baseScheme.copyWith(
+        primary: primary,
+        onPrimary: dark
+            ? (dyn.color('darkOnPrimary') ?? baseScheme.onPrimary)
+            : (dyn.color('lightOnPrimary') ?? baseScheme.onPrimary),
+        primaryContainer: dark
+            ? (dyn.color('darkPrimaryContainer') ?? baseScheme.primaryContainer)
+            : (dyn.color('lightPrimaryContainer') ??
+                  baseScheme.primaryContainer),
+        onPrimaryContainer: dark
+            ? (dyn.color('darkOnPrimaryContainer') ??
+                  baseScheme.onPrimaryContainer)
+            : (dyn.color('lightOnPrimaryContainer') ??
+                  baseScheme.onPrimaryContainer),
+        secondary: dark
+            ? (dyn.color('darkSecondary') ?? baseScheme.secondary)
+            : (dyn.color('lightSecondary') ?? baseScheme.secondary),
+        onSecondary: dark
+            ? (dyn.color('darkOnSecondary') ?? baseScheme.onSecondary)
+            : (dyn.color('lightOnSecondary') ?? baseScheme.onSecondary),
+        secondaryContainer: dark
+            ? (dyn.color('darkSecondaryContainer') ??
+                  baseScheme.secondaryContainer)
+            : (dyn.color('lightSecondaryContainer') ??
+                  baseScheme.secondaryContainer),
+        onSecondaryContainer: dark
+            ? (dyn.color('darkOnSecondaryContainer') ??
+                  baseScheme.onSecondaryContainer)
+            : (dyn.color('lightOnSecondaryContainer') ??
+                  baseScheme.onSecondaryContainer),
+        tertiary: dark
+            ? (dyn.color('darkTertiary') ?? baseScheme.tertiary)
+            : (dyn.color('lightTertiary') ?? baseScheme.tertiary),
+        onTertiary: dark
+            ? (dyn.color('darkOnTertiary') ?? baseScheme.onTertiary)
+            : (dyn.color('lightOnTertiary') ?? baseScheme.onTertiary),
+        tertiaryContainer: dark
+            ? (dyn.color('darkTertiaryContainer') ??
+                  baseScheme.tertiaryContainer)
+            : (dyn.color('lightTertiaryContainer') ??
+                  baseScheme.tertiaryContainer),
+        onTertiaryContainer: dark
+            ? (dyn.color('darkOnTertiaryContainer') ??
+                  baseScheme.onTertiaryContainer)
+            : (dyn.color('lightOnTertiaryContainer') ??
+                  baseScheme.onTertiaryContainer),
+        surface: surface,
+        surfaceContainerHighest: surfaceContainerHighest,
+        outline: outline,
+        outlineVariant: outline,
+        onSurface: dark
+            ? (dyn.color('lightNeutral100') ?? baseScheme.onSurface)
+            : (dyn.color('lightNeutral900') ?? baseScheme.onSurface),
+        onSurfaceVariant: dark
+            ? (dyn.color('darkNeutralVariant200') ??
+                  baseScheme.onSurfaceVariant)
+            : (dyn.color('lightNeutralVariant700') ??
+                  baseScheme.onSurfaceVariant),
+        inverseSurface: dark
+            ? (dyn.color('lightNeutral100') ?? baseScheme.inverseSurface)
+            : (dyn.color('lightNeutral800') ?? baseScheme.inverseSurface),
+        onInverseSurface: dark
+            ? (dyn.color('darkNeutral800') ?? baseScheme.onInverseSurface)
+            : (dyn.color('lightNeutral50') ?? baseScheme.onInverseSurface),
+        inversePrimary: dark
+            ? (dyn.color('lightPrimary') ?? baseScheme.inversePrimary)
+            : (dyn.color('darkPrimary') ?? baseScheme.inversePrimary),
+        error: error,
+      );
+      return _buildThemeData(
+        scheme: scheme,
+        bg: bg,
+        surface: surface,
+        outline: outline,
+        brightness: brightness,
+      );
+    }
+
+    final primary = baseScheme.primary;
+    final surface = dark ? baseScheme.surfaceContainerLow : Colors.white;
+    final bg = dark
+        ? Color.lerp(baseScheme.surfaceContainerLowest, Colors.black, .42)!
+        : Color.alphaBlend(primary.withValues(alpha: .028), baseScheme.surface);
+    final outline = dark
+        ? baseScheme.outlineVariant
+        : Color.alphaBlend(
+            primary.withValues(alpha: .16),
+            baseScheme.outlineVariant,
+          );
+    final surfaceContainerHighest = Color.alphaBlend(
+      (dark ? Colors.white : primary).withValues(alpha: dark ? .12 : .085),
+      surface,
+    );
+    final scheme = baseScheme.copyWith(
+      surface: surface,
+      surfaceContainerHighest: surfaceContainerHighest,
+      outline: outline,
+      outlineVariant: outline,
+      error: error,
+    );
+    return _buildThemeData(
+      scheme: scheme,
+      bg: bg,
+      surface: surface,
+      outline: outline,
+      brightness: brightness,
+    );
+  }
+
+  static ThemeData _themeForPalette(_Palette p, Brightness brightness) {
     final dark = brightness == Brightness.dark;
     final bg = dark ? p.darkBg : p.lightBg;
     final surface = dark ? p.darkSurface : p.lightSurface;
@@ -192,6 +450,24 @@ class AppTheme {
       outline: outline,
       error: error,
     );
+    return _buildThemeData(
+      scheme: scheme,
+      bg: bg,
+      surface: surface,
+      outline: outline,
+      brightness: brightness,
+    );
+  }
+
+  static ThemeData _buildThemeData({
+    required ColorScheme scheme,
+    required Color bg,
+    required Color surface,
+    required Color outline,
+    required Brightness brightness,
+  }) {
+    final dark = brightness == Brightness.dark;
+    final surfaceContainerHighest = scheme.surfaceContainerHighest;
     final type = Typography.material2021();
     final basicText = (dark ? type.white : type.black)
         .merge(type.englishLike)
@@ -556,6 +832,12 @@ class ThemeController extends ChangeNotifier {
   Future<void> load() async {
     if (_loaded) return;
     await UiPrefsService.ensureLoaded();
+    if (AppTheme.isAndroidThemeSupported) {
+      final raw =
+          AndroidPlatformService.instance.cachedDynamicColorData ??
+          await AndroidPlatformService.instance.fetchDynamicColorPalette();
+      AppTheme.setDynamicPalette(DynamicColorPalette.fromMap(raw));
+    }
     _preset = AppTheme.presetForId(
       UiPrefsService.readPref(UiPrefsService.prefThemePreset),
     );
@@ -566,6 +848,26 @@ class ThemeController extends ChangeNotifier {
     };
     _loaded = true;
     notifyListeners();
+  }
+
+  /// 重新拉取 Android 系统动态取色色板（用于壁纸或系统主题变化后实时同步）。
+  Future<void> refreshDynamicPalette() async {
+    if (!AppTheme.isAndroidThemeSupported) return;
+    final raw = await AndroidPlatformService.instance
+        .fetchDynamicColorPalette();
+    final changed = AppTheme.setDynamicPalette(
+      DynamicColorPalette.fromMap(raw),
+    );
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
+  @visibleForTesting
+  void resetForTest() {
+    _loaded = false;
+    _preset = AppTheme.defaultPreset;
+    _mode = ThemeMode.system;
   }
 
   Future<void> setPreset(ThemePreset value) async {

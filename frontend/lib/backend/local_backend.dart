@@ -891,6 +891,16 @@ class LocalBackend {
       }
     }
 
+    if (Platform.isAndroid &&
+        (changed.containsKey('interval_seconds') ||
+            changed.containsKey('start_time') ||
+            changed.containsKey('end_time') ||
+            changed.containsKey('auto_monitor_enabled') ||
+            changed.containsKey('rank_monitor_enabled') ||
+            changed.containsKey('work_mode'))) {
+      await MonitorService.instance.refreshAndroidBackgroundState();
+    }
+
     return <String, dynamic>{
       'success': true,
       'settings': SettingsStorage.publicSettings(),
@@ -1583,6 +1593,7 @@ class LocalBackend {
     final results = <String, dynamic>{};
 
     // ---- 成绩查询+对比 ----
+    DateTime? gradesNotifiedAt;
     try {
       final oldGrades = CacheStorage.loadLocalGradesOrNull();
       final gs = GradeService(username, password);
@@ -1627,6 +1638,7 @@ class LocalBackend {
             courseDetails: allChanged,
             isSimple: isSimple,
           );
+          gradesNotifiedAt = DateTime.now();
           _emitEvent(<String, dynamic>{
             'type': 'grades_changed',
             'new_count': newCourses.length,
@@ -1671,11 +1683,28 @@ class LocalBackend {
         }
         _updateRankCache(newRank);
         if (rankChanges.isNotEmpty) {
-          BackendNotificationService.sendRankNotification(
-            newRank,
-            changeMsgs: rankChanges,
-            isSimple: isSimple,
-          );
+          void sendRank() {
+            if (!_started) return;
+            BackendNotificationService.sendRankNotification(
+              newRank,
+              changeMsgs: rankChanges,
+              isSimple: isSimple,
+            );
+          }
+
+          if (gradesNotifiedAt != null) {
+            final delay =
+                MonitorService.testRankDelayOverride ??
+                MonitorService.rankNotificationDelayAfterGrades;
+            final remaining = delay - DateTime.now().difference(gradesNotifiedAt);
+            if (remaining > Duration.zero) {
+              unawaited(Future<void>.delayed(remaining, sendRank));
+            } else {
+              sendRank();
+            }
+          } else {
+            sendRank();
+          }
           _emitEvent(<String, dynamic>{
             'type': 'rank_changed',
             'changes': rankChanges,
@@ -1760,6 +1789,13 @@ class LocalBackend {
 
   Future<Map<String, dynamic>> _handleOpenLogDir() async {
     final dataDir = CacheStorage.getDataDir();
+    if (Platform.isAndroid) {
+      return <String, dynamic>{
+        'success': true,
+        'path': dataDir,
+        'message': 'Android 应用私有目录：$dataDir',
+      };
+    }
     if (Platform.isMacOS) {
       await Process.run('open', <String>[dataDir]);
     } else if (Platform.isWindows) {

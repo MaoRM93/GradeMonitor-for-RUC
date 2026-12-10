@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:grademonitor/core/service/feature_gate_service.dart';
 import 'package:grademonitor/core/network/api_client.dart';
 import 'package:grademonitor/core/service/ui_prefs_service.dart';
 import 'package:grademonitor/core/theme/app_theme.dart';
@@ -491,5 +492,24 @@ void main() {
     expect(find.text('专业模块'), findsWidgets);
     // 待归类分组必须出现在页面上，供用户手工归类。
     expect(find.text('待归类课程'), findsOneWidget);
+
+    final gates = FeatureGateService.instance;
+    final original = Map<String, bool>.of(gates.states.value);
+    addTearDown(() => gates.states.value = original);
+    gates.applyLocalProgressFlags({
+      FeatureGateService.flag1100CareerHours: false,
+      FeatureGateService.flag1101PolicyPoints: false,
+    });
+    await tester.pump();
+    expect(find.text('形势与政策讲座'), findsOneWidget);
+    expect(find.text('形势与政策研讨'), findsOneWidget);
+    expect(find.text('积分待查询，要求获得80积分'), findsNothing);
+
+    gates.applyLocalProgressFlags({
+      FeatureGateService.flag1100CareerHours: true,
+      FeatureGateService.flag1101PolicyPoints: true,
+    });
+    await tester.pump();
+    expect(find.text('积分待查询，要求获得80积分'), findsNWidgets(2));
   });
 }

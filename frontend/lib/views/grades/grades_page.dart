@@ -170,7 +170,6 @@ class _GradesPageState extends ConsumerState<GradesPage> {
           Text(
             '成绩单',
             style: TextStyle(
-              fontFamily: AppTheme.serifFontFamily,
               fontSize: compact ? 26 : 28,
               fontWeight: FontWeight.w700,
               color: colorScheme.onSurface,
@@ -1376,7 +1375,6 @@ class _GradesPageState extends ConsumerState<GradesPage> {
             title: Text(
               '选择学期',
               style: TextStyle(
-                fontFamily: AppTheme.serifFontFamily,
                 fontWeight: FontWeight.w800,
                 color: scheme.onSurface,
               ),

@@ -1014,7 +1014,6 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         Text(
           title,
           style: TextStyle(
-            fontFamily: AppTheme.serifFontFamily,
             fontSize: 28,
             fontWeight: FontWeight.w700,
             height: 1.3,
@@ -1071,7 +1070,6 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
             Text(
               '欢迎使用 Grade Monitor',
               style: TextStyle(
-                fontFamily: AppTheme.serifFontFamily,
                 fontSize: 34,
                 fontWeight: FontWeight.w800,
                 height: 1.25,

@@ -5,11 +5,16 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:grademonitor/core/logger/app_logger.dart';
 import 'package:grademonitor/core/service/android_platform_service.dart';
 import 'package:grademonitor/core/service/platform_info.dart';
+import 'package:grademonitor/core/service/update_service.dart';
 import 'package:path/path.dart' as p;
 
+import '../storage/cache_storage.dart';
 import '../storage/flags_storage.dart';
 import '../storage/settings_storage.dart';
 
@@ -54,8 +59,20 @@ class CurriculumService {
     '2025',
     '2026',
   };
+  static const String remoteCurriculaTag = 'curricula-v1';
+  static const Duration _remoteConnectTimeout = Duration(seconds: 15);
+  static const Duration _remoteReceiveTimeout = Duration(seconds: 120);
   static const Duration _tokenTtl = Duration(seconds: 300);
   static const Duration _postServeCloseDelay = Duration(seconds: 5);
+
+  @visibleForTesting
+  static List<String> Function(String grade)? remoteUrlsOverride;
+
+  @visibleForTesting
+  static Future<Uint8List?> Function(String url)? remoteFetcherOverride;
+
+  @visibleForTesting
+  static bool? forceRemoteFallbackForTesting;
 
   static final Map<String, _OpenTokenEntry> _openTokens =
       <String, _OpenTokenEntry>{};
@@ -74,16 +91,21 @@ class CurriculumService {
     return grade;
   }
 
-  /// 实际已部署的年级列表（升序）。
+  /// 实际可用的年级列表（升序）。
   ///
-  /// 以磁盘上的 `assets/curricula/*.pdf.enc` 为唯一事实来源。
+  /// - 桌面端或显式传入 [curriculaDir] 时，以磁盘上的 `assets/curricula/*.pdf.enc` 为事实来源；
+  /// - Android 端采用按需云端下载 + 本地缓存，不再把全年级大体积 PDF 打进 APK，
+  ///   返回已支持年级与本地已缓存/内置年级的并集。
   static List<String> availableGrades({String? curriculaDir}) {
-    if (Platform.isAndroid &&
+    if ((Platform.isAndroid || forceRemoteFallbackForTesting == true) &&
         (curriculaDir == null || curriculaDir.trim().isEmpty)) {
-      final bundled = AndroidPlatformService.instance.bundledCurriculumGrades;
-      if (bundled.isNotEmpty) {
-        return List<String>.from(bundled);
-      }
+      final grades = <String>{
+        ..._supportedAccountGrades,
+        ...AndroidPlatformService.instance.bundledCurriculumGrades,
+        ..._cachedGrades(),
+      };
+      final sorted = grades.toList()..sort();
+      return sorted;
     }
     final dir = _resolveCurriculaDir(curriculaDir: curriculaDir);
     try {
@@ -103,23 +125,127 @@ class CurriculumService {
     }
   }
 
-  /// 在内存中解密指定年级的 `.pdf.enc` 文件（绝不落盘明文 PDF）。
-  static Future<Uint8List> decrypt(String grade, {String? curriculaDir}) async {
-    Uint8List? raw;
-    final dir = _resolveCurriculaDir(curriculaDir: curriculaDir);
-    final file = File(p.join(dir.path, '$grade.pdf.enc'));
+  /// 按需云端下载的候选地址列表（CNB 国内源优先，GitHub Releases 兜底）。
+  @visibleForTesting
+  static List<String> remoteDownloadUrls(String grade) {
+    final override = remoteUrlsOverride;
+    if (override != null) return override(grade);
+    final fileName = '$grade.pdf.enc';
+    return <String>[
+      UpdateService.buildCnbMirrorDownloadUrl(remoteCurriculaTag, fileName),
+      '${UpdateService.repoUrl}/releases/download/$remoteCurriculaTag/$fileName',
+    ];
+  }
 
-    if (file.existsSync()) {
-      raw = await file.readAsBytes();
-    } else if (Platform.isAndroid &&
-        (curriculaDir == null || curriculaDir.trim().isEmpty)) {
-      raw = await AndroidPlatformService.instance.readBundledCurriculum(grade);
+  /// 本地按需缓存目录（位于应用私有数据目录下，仅存密文 `.pdf.enc`）。
+  static Directory _cacheDir() =>
+      Directory(p.join(CacheStorage.getDataDir(), 'curricula_cache'));
+
+  static File _cacheFileFor(String grade) =>
+      File(p.join(_cacheDir().path, '$grade.pdf.enc'));
+
+  /// 指定年级的加密培养方案是否已在本地就绪（内置或已缓存，无需再联网下载）。
+  static bool isGradeCachedLocally(String grade) {
+    final clean = grade.trim();
+    if (clean.isEmpty) return false;
+    try {
+      final cacheFile = _cacheFileFor(clean);
+      if (cacheFile.existsSync() && cacheFile.lengthSync() > 0) return true;
+    } catch (_) {}
+    if (Platform.isAndroid &&
+        AndroidPlatformService.instance.bundledCurriculumGrades.contains(
+          clean,
+        )) {
+      return true;
+    }
+    if (!Platform.isAndroid) {
+      final dir = _resolveCurriculaDir();
+      final file = File(p.join(dir.path, '$clean.pdf.enc'));
+      if (file.existsSync() && file.lengthSync() > 0) return true;
+    }
+    return false;
+  }
+
+  static Set<String> _cachedGrades() {
+    try {
+      final dir = _cacheDir();
+      if (!dir.existsSync()) return const <String>{};
+      final grades = <String>{};
+      for (final entity in dir.listSync()) {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path);
+        if (name.endsWith('.pdf.enc') && name.length > 8) {
+          grades.add(name.substring(0, name.length - 8));
+        }
+      }
+      return grades;
+    } catch (_) {
+      return const <String>{};
+    }
+  }
+
+  /// 在内存中解密指定年级的 `.pdf.enc` 文件（绝不落盘明文 PDF）。
+  ///
+  /// 读取优先级：
+  /// 1) 显式 [curriculaDir] 或桌面端打包目录 `assets/curricula/<grade>.pdf.enc`；
+  /// 2) 本地按需缓存目录 `curricula_cache/<grade>.pdf.enc`（若损坏则自动清理）；
+  /// 3) Android 兼容路径：APK 内置资产（旧包兜底）；
+  /// 4) Android 按需云端下载（CNB 国内源优先 → GitHub 兜底），经 AES-GCM 验真后原子写入缓存。
+  static Future<Uint8List> decrypt(String grade, {String? curriculaDir}) async {
+    final cleanGrade = grade.trim();
+    final hasExplicitDir = curriculaDir != null && curriculaDir.trim().isNotEmpty;
+    final allowRemote =
+        !hasExplicitDir &&
+        (Platform.isAndroid || forceRemoteFallbackForTesting == true);
+
+    if (!allowRemote || hasExplicitDir) {
+      final dir = _resolveCurriculaDir(curriculaDir: curriculaDir);
+      final file = File(p.join(dir.path, '$cleanGrade.pdf.enc'));
+      if (file.existsSync()) {
+        final raw = await file.readAsBytes();
+        return _decryptRaw(raw, cleanGrade);
+      }
     }
 
-    if (raw == null || raw.isEmpty) {
+    if (!hasExplicitDir) {
+      // 本地按需缓存（仅保存密文，明文永不落盘）
+      final cacheFile = _cacheFileFor(cleanGrade);
+      if (cacheFile.existsSync()) {
+        try {
+          final cachedRaw = await cacheFile.readAsBytes();
+          if (cachedRaw.isNotEmpty) {
+            return await _decryptRaw(cachedRaw, cleanGrade);
+          }
+        } catch (e) {
+          _logger.warning('本地培养方案缓存损坏，清理后重新获取 (grade=$cleanGrade): $e');
+          try {
+            cacheFile.deleteSync();
+          } catch (_) {}
+        }
+      }
+
+      // 兼容旧版或仍内置资产的 Android 包
+      if (Platform.isAndroid) {
+        final bundled = await AndroidPlatformService.instance
+            .readBundledCurriculum(cleanGrade);
+        if (bundled != null && bundled.isNotEmpty) {
+          return _decryptRaw(bundled, cleanGrade);
+        }
+      }
+
+      // 按需云端拉取密文并验真缓存
+      if (allowRemote) {
+        return _downloadVerifyAndCache(cleanGrade);
+      }
+    }
+
+    throw const CurriculumException(404, '该年级培养方案尚未部署');
+  }
+
+  static Future<Uint8List> _decryptRaw(Uint8List raw, String grade) async {
+    if (raw.isEmpty) {
       throw const CurriculumException(404, '该年级培养方案尚未部署');
     }
-
     try {
       if (raw.length < 5 + 12 + 16 || !_hasMagicHeader(raw)) {
         throw const FormatException('格式不受支持');
@@ -148,6 +274,88 @@ class CurriculumService {
     } catch (e) {
       _logger.warning('培养方案解密失败 (grade=$grade): $e');
       throw const CurriculumException(500, '培养方案解密失败');
+    }
+  }
+
+  static Future<Uint8List> _downloadVerifyAndCache(String grade) async {
+    final urls = remoteDownloadUrls(grade);
+    for (final url in urls) {
+      final raw = await _fetchRemoteBytes(url);
+      if (raw == null || raw.isEmpty) continue;
+      try {
+        // 先在内存中执行 AES-GCM + AAD 验真解密，拒绝任何篡改或错误页落盘
+        final plain = await _decryptRaw(raw, grade);
+        await _writeCacheAtomically(grade, raw);
+        _logger.info('已按需下载并缓存 $grade 级培养方案（${raw.length} 字节）');
+        return plain;
+      } catch (e) {
+        _logger.warning('远端培养方案校验失败 ($url): $e');
+      }
+    }
+    throw const CurriculumException(502, '培养方案下载失败，请检查网络连接后重试');
+  }
+
+  static Future<Uint8List?> _fetchRemoteBytes(String url) async {
+    final override = remoteFetcherOverride;
+    if (override != null) {
+      return override(url);
+    }
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: _remoteConnectTimeout,
+        receiveTimeout: _remoteReceiveTimeout,
+        sendTimeout: _remoteConnectTimeout,
+        headers: const <String, String>{
+          'User-Agent': 'GradeMonitor-Client',
+        },
+        validateStatus: (_) => true,
+      ),
+    );
+    (dio.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
+      final client = HttpClient();
+      client.findProxy = (uri) => HttpClient.findProxyFromEnvironment(
+        uri,
+        environment: Platform.environment,
+      );
+      return client;
+    };
+    try {
+      final resp = await dio.get<List<int>>(
+        url,
+        options: Options(responseType: ResponseType.bytes),
+      );
+      final status = resp.statusCode ?? 0;
+      if (status < 200 || status >= 300 || resp.data == null) {
+        _logger.warning('培养方案远端拉取返回 HTTP $status ($url)');
+        return null;
+      }
+      return Uint8List.fromList(resp.data!);
+    } catch (e) {
+      _logger.warning('培养方案远端拉取异常 ($url): $e');
+      return null;
+    } finally {
+      dio.close();
+    }
+  }
+
+  static Future<void> _writeCacheAtomically(
+    String grade,
+    Uint8List encryptedBytes,
+  ) async {
+    try {
+      final dir = _cacheDir();
+      if (!dir.existsSync()) {
+        dir.createSync(recursive: true);
+      }
+      final target = _cacheFileFor(grade);
+      final tmp = File('${target.path}.tmp');
+      await tmp.writeAsBytes(encryptedBytes, flush: true);
+      if (target.existsSync()) {
+        target.deleteSync();
+      }
+      tmp.renameSync(target.path);
+    } catch (e) {
+      _logger.warning('写入培养方案本地缓存失败（不影响本次查看）: $e');
     }
   }
 

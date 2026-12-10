@@ -19,6 +19,7 @@ const List<String> kTuningFlags = <String>[
   'Enable_Feature_1A2C', // 1.3
   'Enable_Feature_2B3D', // 1.4
   'Disable_Flag_Ntce114', // 114 广播通道
+  ...FeatureGateService.localProgressFlags,
 ];
 
 /// 这些闸门是产品的安全/生存基础，只展示其状态，不能从面板下线。
@@ -218,7 +219,11 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
     try {
       final r = await _api.getDeveloperFlags();
       final raw = (r.data is Map ? r.data['flags'] : null);
-      if (!mounted || raw is! Map) return;
+      if (raw is! Map) return;
+      FeatureGateService.instance.applyLocalProgressFlags(
+        Map<dynamic, dynamic>.from(raw),
+      );
+      if (!mounted) return;
       setState(() {
         for (final entry in raw.entries) {
           if (entry.value is bool) {
@@ -308,7 +313,11 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
     try {
       final r = await _api.setDeveloperFlag(name, next);
       final raw = (r.data is Map ? r.data['flags'] : null);
-      if (!mounted || raw is! Map) return;
+      if (raw is! Map) return;
+      FeatureGateService.instance.applyLocalProgressFlags(
+        Map<dynamic, dynamic>.from(raw),
+      );
+      if (!mounted) return;
       setState(() {
         for (final entry in raw.entries) {
           if (entry.value is bool) {
@@ -599,7 +608,12 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
           runSpacing: 8,
           children: [
             for (var i = 0; i < kTuningFlags.length; i++)
-              _flagButton(kTuningFlags[i], 'Flag-${i + 1}'),
+              _flagButton(
+                kTuningFlags[i],
+                FeatureGateService.localProgressFlags.contains(kTuningFlags[i])
+                    ? kTuningFlags[i]
+                    : 'Flag-${i + 1}',
+              ),
           ],
         ),
         const SizedBox(height: 14),
@@ -732,7 +746,6 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
           const Text(
             '开发者选项',
             style: TextStyle(
-              fontFamily: AppTheme.serifFontFamily,
               fontSize: 21,
               fontWeight: FontWeight.w700,
             ),
@@ -747,9 +760,7 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
                     : Icons.vpn_key_outlined,
                 size: 17,
               ),
-              label: Text(
-                _mirrorTokenConfigured ? '扩展令牌已配置' : '配置扩展令牌',
-              ),
+              label: Text(_mirrorTokenConfigured ? '扩展令牌已配置' : '配置扩展令牌'),
             ),
             const SizedBox(width: 4),
           ],
@@ -838,7 +849,9 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
                         label: const Text('Send'),
                         style: FilledButton.styleFrom(
                           backgroundColor: Theme.of(context).colorScheme.error,
-                          foregroundColor: Theme.of(context).colorScheme.onError,
+                          foregroundColor: Theme.of(
+                            context,
+                          ).colorScheme.onError,
                         ),
                       ),
                     ],
@@ -1014,7 +1027,6 @@ class _DeveloperSectionTitle extends StatelessWidget {
         Text(
           title,
           style: TextStyle(
-            fontFamily: AppTheme.serifFontFamily,
             fontSize: 17,
             fontWeight: FontWeight.w700,
             color: colorScheme.onSurface,

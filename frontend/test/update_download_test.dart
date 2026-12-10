@@ -83,4 +83,60 @@ void main() {
     expect(rangeRequests, ['bytes=$split-']);
     expect(part.existsSync(), isFalse);
   });
+
+  test('parses highest-version Android APK URL from CNB releases HTML', () {
+    const html = '''
+      <a href="/Roaming593/GradeMonitor/-/releases/download/110.1.0.201/GradeMonitor_110.1.0.201_macOS_arm64.dmg">dmg</a>
+      <a href="/Roaming593/GradeMonitor/-/releases/download/110.1.0.202/GradeMonitor_110.1.0.202_Android.apk">old apk</a>
+      <a href="/Roaming593/GradeMonitor/-/releases/download/114.100/notice.apk">notice</a>
+      <a href="/Roaming593/GradeMonitor/-/releases/download/110.1.0.204/GradeMonitor_110.1.0.204_Android.apk">latest apk</a>
+    ''';
+
+    expect(
+      UpdateService.parseLatestAndroidApkFromCnbHtml(html),
+      'https://cnb.cool/Roaming593/GradeMonitor/-/releases/download/110.1.0.204/GradeMonitor_110.1.0.204_Android.apk',
+    );
+    expect(
+      UpdateService.parseLatestAndroidApkFromCnbHtml('<html></html>'),
+      isNull,
+    );
+  });
+
+  test('resolves CNB Android mirror URL from releases fallback list', () async {
+    final releases = <Map<String, dynamic>>[
+      {
+        'tag_name': '110.1.0.205',
+        'prerelease': false,
+        'draft': false,
+        'body': '',
+        'assets': [
+          {'name': 'GradeMonitor_110.1.0.205_macOS_arm64.dmg'},
+        ],
+      },
+      {
+        'tag_name': '110.1.0.204',
+        'prerelease': false,
+        'draft': false,
+        'body': '',
+        'assets': [
+          {'name': 'GradeMonitor_110.1.0.204_macOS_arm64.dmg'},
+          {'name': 'GradeMonitor_110.1.0.204_Android.apk'},
+        ],
+      },
+      {
+        'tag_name': '110.1.0.203',
+        'prerelease': false,
+        'draft': false,
+        'body': '',
+        'assets': [
+          {'name': 'GradeMonitor_110.1.0.203_Android.apk'},
+        ],
+      },
+    ];
+
+    expect(
+      await UpdateService.resolveAndroidMirrorUrlFromReleases(releases),
+      'https://cnb.cool/Roaming593/GradeMonitor/-/releases/download/110.1.0.204/GradeMonitor_110.1.0.204_Android.apk',
+    );
+  });
 }

@@ -37,7 +37,6 @@ class _NotificationForwardersPageState
   bool _showBarkKey = false;
   bool _showMeowKey = false;
   String? _androidMirrorUrl;
-  bool _loadingAndroidUrl = true;
   bool _copyingAndroidUrl = false;
   bool _androidCopied = false;
 
@@ -58,10 +57,7 @@ class _NotificationForwardersPageState
   Future<void> _loadAndroidMirrorUrl() async {
     final url = await UpdateService().fetchLatestAndroidMirrorUrl();
     if (!mounted) return;
-    setState(() {
-      _androidMirrorUrl = url;
-      _loadingAndroidUrl = false;
-    });
+    _androidMirrorUrl = url;
   }
 
   Future<void> _copyAndroidMirrorUrl() async {
@@ -72,10 +68,7 @@ class _NotificationForwardersPageState
       if (url == null || url.isEmpty) {
         url = await UpdateService().fetchLatestAndroidMirrorUrl();
         if (mounted) {
-          setState(() {
-            _androidMirrorUrl = url;
-            _loadingAndroidUrl = false;
-          });
+          _androidMirrorUrl = url;
         }
       }
       if (url == null || url.isEmpty) {
@@ -327,7 +320,6 @@ class _NotificationForwardersPageState
                 child: Text(
                   title,
                   style: const TextStyle(
-                    fontFamily: AppTheme.serifFontFamily,
                     fontWeight: FontWeight.w700,
                     fontSize: 17,
                   ),
@@ -409,7 +401,6 @@ class _NotificationForwardersPageState
               const Text(
                 '通知转发',
                 style: TextStyle(
-                  fontFamily: AppTheme.serifFontFamily,
                   fontSize: 28,
                   fontWeight: FontWeight.w700,
                 ),
@@ -511,7 +502,6 @@ class _NotificationForwardersPageState
   }
 
   Widget _buildAndroidPromoCard(ColorScheme cs) {
-    final url = _androidMirrorUrl;
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(20),
@@ -540,7 +530,6 @@ class _NotificationForwardersPageState
                 child: Text(
                   'Android 端 GradeMonitor 现已推出',
                   style: TextStyle(
-                    fontFamily: AppTheme.serifFontFamily,
                     fontWeight: FontWeight.w700,
                     fontSize: 17,
                   ),
@@ -557,39 +546,6 @@ class _NotificationForwardersPageState
               height: 1.55,
               color: cs.onSurface.withValues(alpha: .82),
             ),
-          ),
-          const SizedBox(height: 12),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            decoration: BoxDecoration(
-              color: AppShape.insetFill(cs),
-              borderRadius: AppShape.inner,
-            ),
-            child: _loadingAndroidUrl
-                ? Text(
-                    '正在获取最新国内源下载链接…',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: cs.onSurface.withValues(alpha: .6),
-                    ),
-                  )
-                : url != null && url.isNotEmpty
-                ? SelectableText(
-                    url,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      height: 1.4,
-                      color: cs.onSurface,
-                    ),
-                  )
-                : Text(
-                    '暂未获取到国内源下载链接，请前往发布页手动获取',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: cs.onSurface.withValues(alpha: .6),
-                    ),
-                  ),
           ),
           const SizedBox(height: 16),
           Row(

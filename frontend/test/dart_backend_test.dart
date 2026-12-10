@@ -18,6 +18,7 @@ import 'package:grademonitor/backend/storage/telemetry_channel.dart';
 import 'package:grademonitor/backend/utils/http_session.dart';
 import 'package:grademonitor/core/network/api_client.dart';
 import 'package:grademonitor/core/network/websocket_service.dart';
+import 'package:grademonitor/core/service/update_service.dart';
 
 void main() {
   late Directory tempDir;
@@ -25,12 +26,14 @@ void main() {
   setUp(() {
     tempDir = Directory.systemTemp.createTempSync('gm_dart_backend_test_');
     CacheStorage.testDataDirOverride = tempDir.path;
+    CacheStorage.testAcademicCacheKey = SecretKeyData(List.filled(32, 7));
     CacheStorage.resetDataDirCache();
     LocalBackend.instance.resetForTest();
   });
 
   tearDown(() {
     CacheStorage.testDataDirOverride = null;
+    CacheStorage.testAcademicCacheKey = null;
     CacheStorage.resetDataDirCache();
     if (tempDir.existsSync()) {
       tempDir.deleteSync(recursive: true);
@@ -38,6 +41,43 @@ void main() {
   });
 
   group('CacheStorage & diffGrades', () {
+    test('migrates plaintext grades and ranks and authenticates each file', () {
+      final grades = {
+        'K1': {'kth': 'K1', 'kcname': '测试课程'},
+      };
+      final ranks = {'rank': '测试排名'};
+      final gradeFile = File(CacheStorage.localGradesFile);
+      final rankFile = File(CacheStorage.localRanksFile);
+      gradeFile.writeAsStringSync(jsonEncode(grades));
+      rankFile.writeAsStringSync(jsonEncode(ranks));
+
+      expect(CacheStorage.loadLocalGradesOrNull(), grades);
+      expect(CacheStorage.loadLocalRank(), ranks);
+      final encryptedGrades = gradeFile.readAsStringSync();
+      final encryptedRanks = rankFile.readAsStringSync();
+      expect(encryptedGrades, startsWith('GM-CACHE-1:'));
+      expect(encryptedGrades, isNot(contains('测试课程')));
+      expect(encryptedRanks, startsWith('GM-CACHE-1:'));
+      expect(encryptedRanks, isNot(contains('测试排名')));
+      expect(CacheStorage.loadLocalGradesOrNull(), grades);
+      expect(CacheStorage.loadLocalRank(), ranks);
+
+      CacheStorage.saveLocalGrades(grades);
+      expect(gradeFile.readAsStringSync(), isNot(encryptedGrades));
+
+      gradeFile.writeAsStringSync(encryptedRanks);
+      expect(CacheStorage.loadLocalGradesOrNull(), isNull);
+      expect(gradeFile.readAsStringSync(), encryptedRanks);
+
+      const prefix = 'GM-CACHE-1:';
+      final bytes = base64Decode(encryptedRanks.substring(prefix.length));
+      bytes[bytes.length - 1] ^= 1;
+      final tampered = '$prefix${base64Encode(bytes)}';
+      rankFile.writeAsStringSync(tampered);
+      expect(CacheStorage.loadLocalRank(), isNull);
+      expect(rankFile.readAsStringSync(), tampered);
+    });
+
     test('saves/loads grades & rank atomically and diffs changes accurately', () {
       final oldGrades = <String, dynamic>{
         'K1': {
@@ -87,12 +127,14 @@ void main() {
   });
 
   group('FeatureGates & RemoteGates Ed25519', () {
-    test('loads all 69 feature gates and respects default-off Flag-1026', () {
+    test('loads all 71 feature gates and respects default-off Flag-1026', () {
       final gates = FeatureGatesStorage.loadGates();
-      expect(gates.length, 69);
+      expect(gates.length, 71);
       expect(gates['Flag-1001'], isTrue);
+      expect(gates['Flag-1005'], isTrue);
       expect(gates['Flag-1026'], isFalse);
       expect(gates['Flag-1068'], isTrue);
+      expect(gates['Flag-1102'], isTrue);
     });
 
     test('signs and verifies control block with Ed25519', () async {
@@ -147,6 +189,70 @@ void main() {
       );
       expect(pdfBytes.length, greaterThan(100));
       expect(utf8.decode(pdfBytes.sublist(0, 5)), '%PDF-');
+    });
+
+    test('downloads encrypted curriculum on demand, falls back from tampered/failed primary, and reuses local cache', () async {
+      final realFile = File(
+        '${Directory.current.parent.path}/assets/curricula/2024.pdf.enc',
+      );
+      if (!realFile.existsSync()) {
+        return;
+      }
+      final validCipher = await realFile.readAsBytes();
+      final requestedUrls = <String>[];
+
+      final defaultUrls = CurriculumService.remoteDownloadUrls('2024');
+      expect(defaultUrls.length, 2);
+      expect(
+        defaultUrls.first,
+        'https://cnb.cool/Roaming593/GradeMonitor/-/releases/download/curricula-v1/2024.pdf.enc',
+      );
+      expect(
+        defaultUrls.last,
+        'https://github.com/MaoRM93/GradeMonitor-for-RUC/releases/download/curricula-v1/2024.pdf.enc',
+      );
+      expect(UpdateService.isCurriculaAssetTag('curricula-v1'), isTrue);
+
+      CurriculumService.forceRemoteFallbackForTesting = true;
+      CurriculumService.remoteFetcherOverride = (url) async {
+        requestedUrls.add(url);
+        if (url.contains('cnb.cool')) {
+          // 模拟国内源被返回篡改/错误页，必须验真拒绝并回退 GitHub
+          return Uint8List.fromList(utf8.encode('<html>404</html>'));
+        }
+        return validCipher;
+      };
+      addTearDown(() {
+        CurriculumService.forceRemoteFallbackForTesting = null;
+        CurriculumService.remoteFetcherOverride = null;
+        CurriculumService.remoteUrlsOverride = null;
+      });
+
+      expect(
+        CurriculumService.availableGrades(),
+        containsAll(<String>['2024', '2025', '2026']),
+      );
+
+      // 首次拉取：先试 CNB（失败）再试 GitHub（成功），并落盘本地加密缓存
+      final firstPdf = await CurriculumService.decrypt('2024');
+      expect(utf8.decode(firstPdf.sublist(0, 5)), '%PDF-');
+      expect(requestedUrls.length, 2);
+
+      // 第二次直接命中本地缓存，不再发起网络请求
+      requestedUrls.clear();
+      final cachedPdf = await CurriculumService.decrypt('2024');
+      expect(utf8.decode(cachedPdf.sublist(0, 5)), '%PDF-');
+      expect(requestedUrls, isEmpty);
+
+      // 模拟本地缓存损坏：应自动清理坏文件并重新下载恢复
+      final cacheFile = File(
+        '${CacheStorage.getDataDir()}/curricula_cache/2024.pdf.enc',
+      );
+      expect(cacheFile.existsSync(), isTrue);
+      await cacheFile.writeAsBytes(Uint8List.fromList(<int>[1, 2, 3, 4]));
+      final recoveredPdf = await CurriculumService.decrypt('2024');
+      expect(utf8.decode(recoveredPdf.sublist(0, 5)), '%PDF-');
+      expect(requestedUrls.length, 2);
     });
   });
 
@@ -242,7 +348,7 @@ void main() {
 
       final featuresResp = await api.getFeatures();
       expect(featuresResp.statusCode, 200);
-      expect(((featuresResp.data as Map)['features'] as List).length, 69);
+      expect(((featuresResp.data as Map)['features'] as List).length, 71);
 
       // 校验 interval_seconds 边界拒绝 400
       await expectLater(

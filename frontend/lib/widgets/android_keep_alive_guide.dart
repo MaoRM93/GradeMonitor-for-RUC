@@ -512,7 +512,6 @@ Future<void> showAndroidKeepAliveSheet(BuildContext context) {
                   child: Text(
                     '后台运行与通知权限',
                     style: TextStyle(
-                      fontFamily: AppTheme.serifFontFamily,
                       fontSize: 20,
                       fontWeight: FontWeight.w700,
                       color: cs.onSurface,

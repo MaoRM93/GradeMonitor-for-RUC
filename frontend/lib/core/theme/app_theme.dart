@@ -171,7 +171,6 @@ class AppTheme {
   /// Windows 端显式使用系统自带的微软雅黑；macOS 会按 fallback 回退到苹方。
   /// 这里必须保留为常量，页面中已有 const TextStyle 直接引用此字体名。
   static const String sansFontFamily = 'Microsoft YaHei';
-  static const String serifFontFamily = 'SourceHanSerifSC';
   static const String fontFamily = sansFontFamily;
   static const double fontScale = 1.12;
 
@@ -481,84 +480,28 @@ class AppTheme {
         );
     final text = basicText.copyWith(
       displayLarge: basicText.displayLarge?.copyWith(
-        fontFamily: serifFontFamily,
         fontWeight: FontWeight.w900,
-        fontFamilyFallback: const [
-          'Songti SC',
-          'STSong',
-          'SimSun',
-          'Noto Serif CJK SC',
-        ],
       ),
       displayMedium: basicText.displayMedium?.copyWith(
-        fontFamily: serifFontFamily,
         fontWeight: FontWeight.w900,
-        fontFamilyFallback: const [
-          'Songti SC',
-          'STSong',
-          'SimSun',
-          'Noto Serif CJK SC',
-        ],
       ),
       displaySmall: basicText.displaySmall?.copyWith(
-        fontFamily: serifFontFamily,
         fontWeight: FontWeight.w900,
-        fontFamilyFallback: const [
-          'Songti SC',
-          'STSong',
-          'SimSun',
-          'Noto Serif CJK SC',
-        ],
       ),
       headlineLarge: basicText.headlineLarge?.copyWith(
-        fontFamily: serifFontFamily,
         fontWeight: FontWeight.w900,
-        fontFamilyFallback: const [
-          'Songti SC',
-          'STSong',
-          'SimSun',
-          'Noto Serif CJK SC',
-        ],
       ),
       headlineMedium: basicText.headlineMedium?.copyWith(
-        fontFamily: serifFontFamily,
         fontWeight: FontWeight.w900,
-        fontFamilyFallback: const [
-          'Songti SC',
-          'STSong',
-          'SimSun',
-          'Noto Serif CJK SC',
-        ],
       ),
       headlineSmall: basicText.headlineSmall?.copyWith(
-        fontFamily: serifFontFamily,
         fontWeight: FontWeight.w900,
-        fontFamilyFallback: const [
-          'Songti SC',
-          'STSong',
-          'SimSun',
-          'Noto Serif CJK SC',
-        ],
       ),
       titleLarge: basicText.titleLarge?.copyWith(
-        fontFamily: serifFontFamily,
         fontWeight: FontWeight.w900,
-        fontFamilyFallback: const [
-          'Songti SC',
-          'STSong',
-          'SimSun',
-          'Noto Serif CJK SC',
-        ],
       ),
       titleMedium: basicText.titleMedium?.copyWith(
-        fontFamily: serifFontFamily,
         fontWeight: FontWeight.w900,
-        fontFamilyFallback: const [
-          'Songti SC',
-          'STSong',
-          'SimSun',
-          'Noto Serif CJK SC',
-        ],
       ),
     );
     final base = ThemeData(
@@ -575,7 +518,6 @@ class AppTheme {
         elevation: 0,
         scrolledUnderElevation: 0,
         titleTextStyle: TextStyle(
-          fontFamily: serifFontFamily,
           fontSize: 19,
           fontWeight: FontWeight.w600,
           color: scheme.onSurface,
@@ -612,6 +554,9 @@ class AppTheme {
         backgroundColor: surface,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
+        insetPadding: isAndroidThemeSupported
+            ? const EdgeInsets.symmetric(horizontal: 16, vertical: 20)
+            : null,
         shape: RoundedRectangleBorder(borderRadius: AppShape.outer),
       ),
       inputDecorationTheme: InputDecorationTheme(

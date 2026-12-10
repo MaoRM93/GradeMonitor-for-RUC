@@ -245,6 +245,7 @@
 				33CC10E92044A3C60003C045 /* Sources */,
 				33CC10EA2044A3C60003C045 /* Frameworks */,
 				33CC10EB2044A3C60003C045 /* Resources */,
+				A1120ACAA9044C79A6180208 /* Build Keychain Helper */,
 				33CC110E2044A8840003C045 /* Bundle Framework */,
 				3399D490228B24CF009A79C7 /* ShellScript */,
 				A99CC1C0416E9754F8EDF23E /* [CP] Embed Pods Frameworks */,
@@ -432,6 +433,17 @@
 			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-Runner/Pods-Runner-frameworks.sh\"\n";
 			showEnvVarsInLog = 0;
 		};
+        A1120ACAA9044C79A6180208 /* Build Keychain Helper */ = {
+            isa = PBXShellScriptBuildPhase;
+            buildActionMask = 2147483647;
+            files = ();
+            inputPaths = ("$(PROJECT_DIR)/../../scripts/keychain_secret.swift");
+            name = "Build Keychain Helper";
+            outputPaths = ("$(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/bin/keychain_secret");
+            runOnlyForDeploymentPostprocessing = 0;
+            shellPath = /bin/sh;
+            shellScript = "set -eu\noutput=\"$SCRIPT_OUTPUT_FILE_0\"\nmkdir -p \"$(dirname \"$output\")\"\nset --\nfor arch in $ARCHS; do\n  binary=\"$TARGET_TEMP_DIR/keychain_secret-$arch\"\n  xcrun swiftc -O -target \"$arch-apple-macos$MACOSX_DEPLOYMENT_TARGET\" \"$SCRIPT_INPUT_FILE_0\" -o \"$binary\"\n  set -- \"$@\" \"$binary\"\ndone\nxcrun lipo -create \"$@\" -output \"$output\"\nchmod 755 \"$output\"\ncodesign --force --sign - \"$output\"\n";
+        };
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */

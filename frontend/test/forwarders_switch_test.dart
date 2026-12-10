@@ -194,7 +194,8 @@ void main() {
       find.text('请您复制下面的下载链接，在您的 Android 手机上粘贴、下载、安装。'),
       findsOneWidget,
     );
-    expect(find.text(mirrorUrl), findsOneWidget);
+    expect(find.text(mirrorUrl), findsNothing);
+    expect(find.byType(SelectableText), findsNothing);
     expect(find.text('复制链接'), findsOneWidget);
 
     await tester.tap(find.widgetWithText(FilledButton, '复制链接'));

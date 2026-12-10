@@ -1,15 +1,20 @@
 /// 本地数据缓存（成绩、排名、统计、最近变更）及数据目录管理。
 ///
-/// 1:1 移植自 `backend/storage/cache.py`，保持与老用户本地数据目录及文件格式
-/// 100% 兼容。
+/// 1:1 移植自 `backend/storage/cache.py`，保留老用户数据目录并兼容读取旧缓存。
 library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+
+import 'package:cryptography/cryptography.dart';
+import 'package:cryptography/dart.dart';
 
 import 'package:grademonitor/core/logger/app_logger.dart';
 import 'package:grademonitor/core/service/android_platform_service.dart';
 import 'package:path/path.dart' as p;
+
+import 'credentials_storage.dart';
 
 final AppLogger _logger = AppLogger('backend.storage.cache');
 
@@ -21,6 +26,13 @@ class CacheStorage {
 
   /// 测试专用数据目录覆盖；设置后绕过平台目录探测。
   static String? testDataDirOverride;
+  static SecretKeyData? testAcademicCacheKey;
+
+  static const _academicKeyName = 'academic-cache-key-v1';
+  static const _encryptedPrefix = 'GM-CACHE-1:';
+  static final _cipher = DartAesGcm.with256bits();
+  static SecretKeyData? _academicKey;
+  static final _secureRandom = Random.secure();
 
   static String? _cachedDataDir;
 
@@ -199,6 +211,14 @@ class CacheStorage {
   ///
   /// 临时文件与目标位于同一目录（同一文件系统），避免写入中断留下截断文件。
   static void atomicWriteJson(String filepath, Object? data) {
+    _atomicWriteText(filepath, _prettyEncoder.convert(data));
+  }
+
+  static void _atomicWriteText(
+    String filepath,
+    String text, {
+    bool allowDeleteFallback = true,
+  }) {
     final dirPath = p.dirname(filepath);
     final dir = Directory(dirPath.isEmpty ? '.' : dirPath);
     if (!dir.existsSync()) {
@@ -210,7 +230,7 @@ class CacheStorage {
     final tmpFile = File(tmpPath);
 
     try {
-      final encoded = _prettyEncoder.convert(data);
+      final encoded = text;
       final raf = tmpFile.openSync(mode: FileMode.writeOnly);
       try {
         raf.writeFromSync(utf8.encode(encoded));
@@ -224,6 +244,7 @@ class CacheStorage {
       try {
         tmpFile.renameSync(filepath);
       } on FileSystemException {
+        if (!allowDeleteFallback) rethrow;
         final target = File(filepath);
         if (target.existsSync()) {
           target.deleteSync();
@@ -237,6 +258,143 @@ class CacheStorage {
         }
       } catch (_) {}
       rethrow;
+    }
+  }
+
+  /// Android requires a durable Keystore write before synchronous cache access.
+  static Future<void> initializeAcademicCache() async {
+    if (Platform.isAndroid) {
+      try {
+        final encoded = await AndroidPlatformService.instance
+            .getOrCreateAcademicCacheKey(
+              allowCreate: !_hasEncryptedAcademicCache(),
+            );
+        if (encoded != null) _academicKey = _decodeAcademicKey(encoded);
+      } catch (_) {
+        _logger.warning('成绩与排名缓存密钥暂不可用');
+      }
+    }
+    // Migrate existing files on startup, even when their pages are not opened.
+    if (hasLocalGrades()) loadLocalGradesOrNull();
+    if (hasLocalRank()) loadLocalRank();
+  }
+
+  static bool _hasEncryptedAcademicCache() {
+    for (final path in [localGradesFile, localRanksFile]) {
+      final file = File(path);
+      if (!file.existsSync()) continue;
+      final reader = file.openSync();
+      try {
+        if (ascii.decode(reader.readSync(3), allowInvalid: true) == 'GM-') {
+          return true;
+        }
+      } finally {
+        reader.closeSync();
+      }
+    }
+    return false;
+  }
+
+  static SecretKeyData _decodeAcademicKey(String encoded) {
+    final bytes = base64Decode(encoded);
+    if (bytes.length != 32) throw StateError('成绩与排名缓存密钥无效');
+    return SecretKeyData(bytes);
+  }
+
+  static SecretKeyData _getAcademicKey({required bool allowCreate}) {
+    final testKey = testAcademicCacheKey;
+    if (testDataDirOverride != null && testKey != null) return testKey;
+    final cached = _academicKey;
+    if (cached != null) return cached;
+    if (!Platform.isMacOS && !Platform.isWindows) {
+      throw StateError('成绩与排名缓存的系统密钥不可用');
+    }
+    var encoded = CredentialsStorage.loadSecret(
+      _academicKeyName,
+      useCache: false,
+    );
+    if (encoded == null && allowCreate && !_hasEncryptedAcademicCache()) {
+      final candidate = base64Encode(
+        List<int>.generate(32, (_) => _secureRandom.nextInt(256)),
+      );
+      if (CredentialsStorage.saveSecret(
+        _academicKeyName,
+        candidate,
+        allowFallback: false,
+      )) {
+        encoded = CredentialsStorage.loadSecret(
+          _academicKeyName,
+          useCache: false,
+        );
+      }
+    }
+    if (encoded == null) throw StateError('成绩与排名缓存的系统密钥不可用');
+    return _academicKey = _decodeAcademicKey(encoded);
+  }
+
+  static List<int> _cacheAad(String path) =>
+      utf8.encode('$_encryptedPrefix${p.basename(path)}');
+
+  static String _decodeAcademicCache(String path, String raw) {
+    if (!raw.startsWith('GM-')) return raw;
+    if (!raw.startsWith(_encryptedPrefix)) {
+      throw StateError('不支持的成绩与排名缓存版本');
+    }
+    final box = SecretBox.fromConcatenation(
+      base64Decode(raw.substring(_encryptedPrefix.length)),
+      nonceLength: _cipher.nonceLength,
+      macLength: 16,
+    );
+    final cleartext = _cipher.decryptSync(
+      box,
+      secretKeyData: _getAcademicKey(allowCreate: false),
+      aad: _cacheAad(path),
+    );
+    return utf8.decode(cleartext);
+  }
+
+  static void _storeAcademicCache(
+    String path,
+    Map<String, dynamic> data, {
+    String? expectedLegacy,
+  }) {
+    final lock = File(
+      getDataFilePath('.academic-cache.lock'),
+    ).openSync(mode: FileMode.append);
+    try {
+      lock.lockSync(FileLock.blockingExclusive);
+      if (expectedLegacy != null) {
+        final file = File(path);
+        if (!file.existsSync() || file.readAsStringSync() != expectedLegacy) {
+          return;
+        }
+      }
+      final box = _cipher.encryptSync(
+        utf8.encode(jsonEncode(data)),
+        secretKeyData: _getAcademicKey(allowCreate: true),
+        nonce: _cipher.newNonce(),
+        aad: _cacheAad(path),
+      );
+      _atomicWriteText(
+        path,
+        '$_encryptedPrefix${base64Encode(box.concatenation())}',
+        allowDeleteFallback: false,
+      );
+    } finally {
+      lock.closeSync();
+    }
+  }
+
+  static void _migrateAcademicCache(
+    String path,
+    String raw,
+    Map<String, dynamic> data,
+  ) {
+    if (raw.startsWith('GM-')) return;
+    try {
+      _storeAcademicCache(path, data, expectedLegacy: raw);
+    } catch (_) {
+      _logger.warning('缓存加密迁移暂未完成，保留原缓存');
     }
   }
 
@@ -276,35 +434,19 @@ class CacheStorage {
 
     try {
       final raw = file.readAsStringSync(encoding: utf8);
-      final data = jsonDecode(raw);
-      if (data is! Map) {
-        _logger.error(
-          '成绩缓存顶层结构不是 Map（${data.runtimeType}），视为损坏: ${file.path}',
-        );
-        return null;
-      }
-      final result = Map<String, dynamic>.from(data);
-      _logger.info('读取成绩缓存: ${file.path}  (${result.length} 门)');
-      return result;
-    } on FormatException catch (e) {
-      // 手动编辑常见问题：多余字符/截断。逐个提取课程对象以尽量恢复。
+      final cleartext = _decodeAcademicCache(file.path, raw);
+      Map<String, dynamic>? result;
       try {
-        final raw = file.readAsStringSync(encoding: utf8);
-        final repaired = _extractCourses(raw);
-        if (repaired != null) {
-          _logger.warning(
-            'JSON 损坏，已逐个提取课程修复（恢复 ${repaired.length} 门）: $e',
-          );
-          saveLocalGrades(repaired);
-          return repaired;
-        }
-      } catch (_) {}
-      _logger.error(
-        'JSON 彻底无法解析，本轮将跳过对比（防止误报全量新增）: ${file.path} - $e',
-      );
-      return null;
-    } catch (e) {
-      _logger.error('Failed to load cached grades: $e');
+        final data = jsonDecode(cleartext);
+        result = data is Map ? Map<String, dynamic>.from(data) : null;
+      } on FormatException {
+        // Only the old plaintext format supports partial recovery.
+        result = raw.startsWith('GM-') ? null : _extractCourses(raw);
+      }
+      if (result != null) _migrateAcademicCache(file.path, raw, result);
+      return result;
+    } catch (_) {
+      _logger.warning('成绩缓存无法读取，本轮跳过增量对比');
       return null;
     }
   }
@@ -317,7 +459,7 @@ class CacheStorage {
   /// 保存成绩数据到本地缓存（原子写，避免中断导致 JSON 损坏）。
   static void saveLocalGrades(Map<String, dynamic> grades) {
     final path = localGradesFile;
-    atomicWriteJson(path, grades);
+    _storeAcademicCache(path, grades);
     _logger.debug('写入成绩缓存: $path  (${grades.length} 门)');
   }
 
@@ -446,14 +588,14 @@ class CacheStorage {
       return null;
     }
     try {
-      final data = jsonDecode(file.readAsStringSync(encoding: utf8));
-      if (data is Map) {
-        _logger.debug('Loaded cached ranks');
-        return Map<String, dynamic>.from(data);
-      }
-      return null;
-    } catch (e) {
-      _logger.error('Failed to load cached ranks: $e');
+      final raw = file.readAsStringSync(encoding: utf8);
+      final data = jsonDecode(_decodeAcademicCache(file.path, raw));
+      if (data is! Map) return null;
+      final rank = Map<String, dynamic>.from(data);
+      _migrateAcademicCache(file.path, raw, rank);
+      return rank;
+    } catch (_) {
+      _logger.warning('排名缓存无法读取');
       return null;
     }
   }
@@ -465,7 +607,7 @@ class CacheStorage {
 
   /// 保存排名数据到本地缓存（原子写）。
   static void saveLocalRank(Map<String, dynamic> rank) {
-    atomicWriteJson(localRanksFile, rank);
+    _storeAcademicCache(localRanksFile, rank);
     _logger.debug('Saved ranks to cache');
   }
 

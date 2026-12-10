@@ -725,7 +725,11 @@ class CredentialsStorage {
   }
 
   /// 保存命名密钥；空值等价于清除。返回是否成功。
-  static bool saveSecret(String name, String value) {
+  static bool saveSecret(
+    String name,
+    String value, {
+    bool allowFallback = true,
+  }) {
     final String key;
     try {
       key = _checkSecretName(name);
@@ -762,11 +766,11 @@ class CredentialsStorage {
           _logger.warning('写入 DPAPI 凭据失败（$key）: $e');
         }
       }
-    } else {
+    } else if (allowFallback) {
       ok = _fallbackWriteNamed(key, value);
     }
 
-    if (!ok && Platform.isMacOS) {
+    if (!ok && (Platform.isMacOS || !allowFallback)) {
       // macOS 钥匙串不可用时不能把 PAT 降级为 Base64 文件；那不是加密。
       _logger.error('凭据安全存储不可用（$key），已拒绝写入不安全兜底文件');
       return false;

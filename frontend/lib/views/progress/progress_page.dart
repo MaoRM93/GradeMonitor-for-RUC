@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../backend/service/curriculum_service.dart';
 import '../../core/network/api_client.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../core/service/platform_info.dart';
@@ -11,6 +12,7 @@ import '../../providers/grades_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../widgets/feature_gate.dart';
 import '../../widgets/beta_badge.dart';
+import '../../widgets/course_guide_dialog.dart';
 import '../../widgets/glass_card.dart';
 import '../../widgets/note_banner.dart';
 import '../../widgets/toast_host.dart';
@@ -18,6 +20,7 @@ import '../scheme/scheme_page.dart' show kCurriculumGrades;
 import 'career_hours.dart';
 import 'major_picker.dart';
 import 'progress_core.dart';
+import 'policy_points.dart';
 import 'progress_store.dart';
 
 /// “修读进度”页：把成绩单摊到培养方案的模块与子项上，算出学分进度。
@@ -34,7 +37,42 @@ class ProgressPage extends ConsumerStatefulWidget {
 class _ProgressPageState extends ConsumerState<ProgressPage> {
   static const String _feedbackUrl = 'https://v.wjx.cn/vm/ObkWPDK.aspx#';
 
-  num? _careerHours;
+  final _policyPoints = PolicyPoints();
+  final _career = CareerHours();
+  ({String account, PolicyScores scores})? _policyResult;
+  bool _queryingPolicy = false;
+
+  Future<void> _queryPolicy() async {
+    if (!featureEnabled(FeatureGateService.flag1101PolicyPoints)) return;
+    final account = ref.read(settingsProvider).username.trim();
+    setState(() => _queryingPolicy = true);
+    try {
+      final scores = await _policyPoints.query(context, account);
+      if (mounted &&
+          scores != null &&
+          ref.read(settingsProvider).username.trim() == account &&
+          featureEnabled(FeatureGateService.flag1101PolicyPoints)) {
+        setState(() => _policyResult = (account: account, scores: scores));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('积分查询失败，请稍后重试。')));
+      }
+    } finally {
+      if (mounted) setState(() => _queryingPolicy = false);
+    }
+  }
+
+  ({String account, num hours})? _careerResult;
+  num? get _careerHours {
+    final result = _careerResult;
+    return result?.account == ref.read(settingsProvider).username.trim()
+        ? result?.hours
+        : null;
+  }
+
   bool _queryingCareerHours = false;
 
   int? get _requiredCareerHours => switch (_year) {
@@ -47,10 +85,18 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       item.item.name == '职业生涯规划' || item.item.name == '职业生涯教育';
 
   Future<void> _queryCareerHours() async {
+    if (!featureEnabled(FeatureGateService.flag1100CareerHours)) return;
+    final account = ref.read(settingsProvider).username.trim();
+    if (account.isEmpty) return;
     setState(() => _queryingCareerHours = true);
     try {
-      final hours = await CareerHours.query(context);
-      if (mounted && hours != null) setState(() => _careerHours = hours);
+      final hours = await _career.query(context, account);
+      if (mounted &&
+          hours != null &&
+          ref.read(settingsProvider).username.trim() == account &&
+          featureEnabled(FeatureGateService.flag1100CareerHours)) {
+        setState(() => _careerResult = (account: account, hours: hours));
+      }
     } on Exception {
       // Keep the last successful value when refresh fails.
     } on StateError {
@@ -62,8 +108,10 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
 
   Widget _careerPracticeRow(ColorScheme cs) {
     final style = _courseDetailStyle(cs);
-    final required = _requiredCareerHours?.toString() ?? '—';
-    final completed = _careerHours?.toString() ?? '—';
+    final required = _requiredCareerHours;
+    final completed = _careerHours;
+    final completedText = completed == null ? '学时待查询' : '已修读$completed学时';
+    final requiredText = required == null ? '修读要求待确认' : '要求修读$required学时';
     final note = _year == '2026' ? '（待考证，仅供参考）' : '';
     return Padding(
       padding: const EdgeInsets.only(left: 24, top: 6),
@@ -73,7 +121,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
           Expanded(
             flex: 2,
             child: Text(
-              '要求修读$required学时，已经修读$completed学时$note',
+              '$completedText，$requiredText$note',
               style: style,
               textAlign: TextAlign.center,
             ),
@@ -139,6 +187,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
 
   @override
   void dispose() {
+    _policyPoints.close();
     _saveTimer?.cancel();
     _noteCtrl.dispose();
     for (final c in _fitCtrl) {
@@ -332,6 +381,9 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       return;
     }
     setState(() => _openingCurriculum = true);
+    if (isMobilePlatform && !CurriculumService.isGradeCachedLocally(grade)) {
+      ToastHost().show('正在下载 $grade 级培养方案，请稍候…');
+    }
     try {
       await ApiClient().openCurriculum();
       if (mounted) {
@@ -351,6 +403,9 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   /// 指定年级打开培养方案（仅开发者开关 1.1 开启时可用）。
   Future<void> _openCurriculumForGrade(String grade) async {
     setState(() => _openingCurriculum = true);
+    if (isMobilePlatform && !CurriculumService.isGradeCachedLocally(grade)) {
+      ToastHost().show('正在下载 $grade 级培养方案，请稍候…');
+    }
     try {
       await ApiClient().openCurriculum(grade: grade);
       if (mounted) {
@@ -373,6 +428,9 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       final r = await ApiClient().getDeveloperFlags();
       final raw = r.data is Map ? r.data['flags'] : null;
       if (!mounted || raw is! Map) return;
+      FeatureGateService.instance.applyLocalProgressFlags(
+        Map<dynamic, dynamic>.from(raw),
+      );
       final on = raw['Enable_PYFA_EvyGrde'] == true;
       if (on != _anyGradeEnabled) setState(() => _anyGradeEnabled = on);
     } catch (_) {
@@ -380,49 +438,68 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     }
   }
 
-  /// 培养方案 PDF 入口。显示规则逐条照搬“方案计算”页：
-  /// Flag-1024 关闭则整块隐藏；开发者开关 1.1 开启则每个年级一个入口；
+  /// 顶部快捷入口：培养方案 PDF（Flag-1024）与选课指南（Flag-1102）并排展示。
+  ///
+  /// 培养方案显示规则逐条照搬“方案计算”页：
+  /// Flag-1024 关闭则隐藏培养方案按钮；开发者开关 1.1 开启则每个年级一个入口；
   /// 否则只给当前账号年级一个入口，年级不匹配则禁用。
-  Widget _buildCurriculumEntry() {
-    if (!featureEnabled(FeatureGateService.flag1024Curriculum)) {
-      return const SizedBox.shrink();
-    }
-    if (_anyGradeEnabled) {
-      return Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (final grade in kCurriculumGrades)
-            OutlinedButton.icon(
-              onPressed: _openingCurriculum
-                  ? null
-                  : () => _openCurriculumForGrade(grade),
-              icon: _openingCurriculum
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.menu_book_outlined, size: 18),
-              label: Text('查看 $grade 级培养方案 ↗'),
-            ),
-        ],
-      );
-    }
-    final grade = _curriculumGrade;
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: OutlinedButton.icon(
-        onPressed: _openingCurriculum || grade == null ? null : _openCurriculum,
-        icon: _openingCurriculum
-            ? const SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : const Icon(Icons.menu_book_outlined, size: 18),
-        label: Text(grade == null ? '当前账号暂无匹配培养方案' : '查看 $grade 级培养方案 ↗'),
-      ),
+  /// 两个开关都关闭时整块不占高度。
+  Widget _buildTopActions() {
+    return ValueListenableBuilder<Map<String, bool>>(
+      valueListenable: FeatureGateService.instance.states,
+      builder: (context, _, _) {
+        final actions = <Widget>[];
+        if (featureEnabled(FeatureGateService.flag1024Curriculum)) {
+          if (_anyGradeEnabled) {
+            for (final grade in kCurriculumGrades) {
+              actions.add(
+                OutlinedButton.icon(
+                  onPressed: _openingCurriculum
+                      ? null
+                      : () => _openCurriculumForGrade(grade),
+                  icon: _openingCurriculum
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.menu_book_outlined, size: 18),
+                  label: Text('查看 $grade 级培养方案 ↗'),
+                ),
+              );
+            }
+          } else {
+            final grade = _curriculumGrade;
+            actions.add(
+              OutlinedButton.icon(
+                onPressed: _openingCurriculum || grade == null
+                    ? null
+                    : _openCurriculum,
+                icon: _openingCurriculum
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.menu_book_outlined, size: 18),
+                label: Text(
+                  grade == null ? '当前账号暂无匹配培养方案' : '查看 $grade 级培养方案 ↗',
+                ),
+              ),
+            );
+          }
+        }
+        if (featureEnabled(FeatureGateService.flag1102ProgressCourseGuide)) {
+          actions.add(const CourseGuideButton());
+        }
+        if (actions.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          padding: const EdgeInsets.only(top: 14),
+          child: Wrap(spacing: 8, runSpacing: 8, children: actions),
+        );
+      },
     );
   }
 
@@ -458,7 +535,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                   Text(
                     '修读进度',
                     style: TextStyle(
-                      fontFamily: AppTheme.serifFontFamily,
                       fontSize: compact ? 26 : 28,
                       fontWeight: FontWeight.w700,
                       color: cs.onSurface,
@@ -471,9 +547,8 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
-              // 培养方案 PDF 入口：与“方案计算”页共用同一套按钮与显示规则。
-              _buildCurriculumEntry(),
+              // 培养方案 PDF 与选课指南入口：分别由 Flag-1024 与 Flag-1102 独立控制。
+              _buildTopActions(),
               const SizedBox(height: 14),
               // 合规提示常驻：不给“不再显示”也不给“叉”。
               NoteBanner.warning(
@@ -649,7 +724,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
           Text(
             '先选择专业，再查看修读进度',
             style: TextStyle(
-              fontFamily: AppTheme.serifFontFamily,
               fontSize: 15,
               fontWeight: FontWeight.w600,
               color: cs.onSurface.withValues(alpha: .85),
@@ -820,7 +894,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontFamily: AppTheme.serifFontFamily,
                           fontSize: 15,
                           fontWeight: FontWeight.w600,
                           color: cs.onSurface.withValues(alpha: .88),
@@ -888,7 +961,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                           Text(
                             result.major.name,
                             style: TextStyle(
-                              fontFamily: AppTheme.serifFontFamily,
                               fontSize: 14,
                               fontWeight: FontWeight.w600,
                               color: cs.onSurface.withValues(alpha: .85),
@@ -1021,7 +1093,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                   Text(
                     module.module.name,
                     style: TextStyle(
-                      fontFamily: AppTheme.serifFontFamily,
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
                       color: cs.onSurface.withValues(alpha: .85),
@@ -1051,7 +1122,24 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   }
 
   Widget _buildItem(ColorScheme cs, ItemProgress item, {BorderRadius? shape}) {
-    final career = _isCareerItem(item);
+    if (!_isCareerItem(item) && !item.isSituationAndPolicy) {
+      return _buildItemContent(cs, item, shape: shape);
+    }
+    ref.watch(settingsProvider.select((settings) => settings.username));
+    return ValueListenableBuilder(
+      valueListenable: FeatureGateService.instance.states,
+      builder: (context, _, _) => _buildItemContent(cs, item, shape: shape),
+    );
+  }
+
+  Widget _buildItemContent(
+    ColorScheme cs,
+    ItemProgress item, {
+    BorderRadius? shape,
+  }) {
+    final career =
+        _isCareerItem(item) &&
+        featureEnabled(FeatureGateService.flag1100CareerHours);
     final satisfied =
         item.satisfied &&
         (!career ||
@@ -1207,25 +1295,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                   ),
                 ),
               ),
-            if (item.isSituationAndPolicy)
-              Padding(
-                padding: const EdgeInsets.only(left: 24, top: 4),
-                child: Wrap(
-                  spacing: 12,
-                  children: [
-                    _situationCheck(
-                      '形势与政策讲座',
-                      item.situationLectureKey,
-                      item.situationLectureDone,
-                    ),
-                    _situationCheck(
-                      '形势与政策研讨',
-                      item.situationSeminarKey,
-                      item.situationSeminarDone,
-                    ),
-                  ],
-                ),
-              ),
+            if (item.isSituationAndPolicy) _situationPoints(cs, item),
             if (expanded && item.courses.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(left: 24, top: 6),
@@ -1241,20 +1311,79 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     );
   }
 
-  Widget _situationCheck(String label, String key, bool checked) {
-    return InkWell(
-      onTap: () => _toggleManual(key, !checked),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+  Widget _situationPoints(ColorScheme cs, ItemProgress item) {
+    final online = featureEnabled(FeatureGateService.flag1101PolicyPoints);
+    final account = ref.read(settingsProvider).username.trim();
+    final result = _policyResult;
+    final scores = result?.account == account ? result?.scores : null;
+    final style = _courseDetailStyle(cs);
+    return Padding(
+      padding: const EdgeInsets.only(left: 24, top: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Checkbox(
-            value: checked,
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            onChanged: (value) => _toggleManual(key, value ?? false),
+          Row(
+            children: [
+              Expanded(
+                child: Wrap(
+                  spacing: 24,
+                  runSpacing: 8,
+                  children: [
+                    _situationScore('形势与政策讲座', online, scores?.lecture, style),
+                    _situationScore('形势与政策研讨', online, scores?.seminar, style),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Checkbox(
+                value: item.situationLectureDone && item.situationSeminarDone,
+                semanticLabel: '我已手动确认',
+                onChanged: (value) => _confirmSituation(item, value ?? false),
+              ),
+              const Text('我已手动确认', style: TextStyle(fontSize: 12)),
+              if (online) ...[
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: _queryingPolicy ? null : _queryPolicy,
+                  child: const Text('查询', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ],
           ),
-          Text(label, style: const TextStyle(fontSize: 12)),
+          if (online)
+            Padding(
+              padding: const EdgeInsets.only(left: 12, top: 4),
+              child: Text(
+                '由于美育讲座被混在其中且系统未做属性上的区分，此处展示的数据可能有误。建议您手动核对每个讲座的明细。',
+                style: style,
+              ),
+            ),
         ],
       ),
+    );
+  }
+
+  void _confirmSituation(ItemProgress item, bool confirmed) {
+    setState(() {
+      _state.manual[item.situationLectureKey] = confirmed;
+      _state.manual[item.situationSeminarKey] = confirmed;
+    });
+    _persist();
+  }
+
+  Widget _situationScore(
+    String label,
+    bool online,
+    int? points,
+    TextStyle style,
+  ) {
+    final earned = points == null ? '积分待查询' : '已获得$points积分';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: const TextStyle(fontSize: 12)),
+        if (online) Text('$earned，要求获得80积分', style: style),
+      ],
     );
   }
 
@@ -1264,10 +1393,13 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     ItemProgress item, {
     required bool satisfied,
   }) {
-    if (_isCareerItem(item) && _careerHours == null) {
+    final career =
+        _isCareerItem(item) &&
+        featureEnabled(FeatureGateService.flag1100CareerHours);
+    if (career && _careerHours == null) {
       return Icon(Icons.question_mark, size: 16, color: cs.error);
     }
-    if (!_isCareerItem(item) && item.manualCapable) {
+    if (!career && item.manualCapable) {
       return SizedBox(
         width: 20,
         height: 20,
@@ -1281,7 +1413,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     if (satisfied) {
       return Icon(Icons.check, size: 16, color: AppTheme.success);
     }
-    if (_isCareerItem(item) || item.partial) {
+    if (career || item.partial) {
       return Icon(
         Icons.radio_button_unchecked,
         size: 15,
@@ -1452,7 +1584,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                 Text(
                   '待归类课程',
                   style: TextStyle(
-                    fontFamily: AppTheme.serifFontFamily,
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
                     color: cs.onSurface.withValues(alpha: .85),
@@ -1541,7 +1672,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
               Text(
                 '已排除课程',
                 style: TextStyle(
-                  fontFamily: AppTheme.serifFontFamily,
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
                   color: cs.onSurface.withValues(alpha: .85),
@@ -1650,7 +1780,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
               Text(
                 '体测计算器',
                 style: TextStyle(
-                  fontFamily: AppTheme.serifFontFamily,
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
                   color: cs.onSurface.withValues(alpha: .85),
@@ -1888,7 +2017,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
           Text(
             '自定义匹配规则',
             style: TextStyle(
-              fontFamily: AppTheme.serifFontFamily,
               fontSize: 14,
               fontWeight: FontWeight.w600,
               color: cs.onSurface.withValues(alpha: .85),
@@ -2192,7 +2320,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
           Text(
             '免修与课程替代',
             style: TextStyle(
-              fontFamily: AppTheme.serifFontFamily,
               fontSize: 14,
               fontWeight: FontWeight.w600,
               color: cs.onSurface.withValues(alpha: .85),

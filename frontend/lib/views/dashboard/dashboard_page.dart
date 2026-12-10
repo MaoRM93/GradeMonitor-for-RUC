@@ -9,6 +9,7 @@ import '../../providers/grades_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../widgets/android_keep_alive_guide.dart';
+import '../../widgets/course_guide_dialog.dart';
 import '../../widgets/feature_gate.dart';
 import '../../widgets/glass_card.dart';
 import '../../widgets/toast_host.dart';
@@ -323,14 +324,26 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text(
-                        '仪表板',
-                        style: TextStyle(
-                          fontFamily: AppTheme.serifFontFamily,
-                          fontSize: compact ? 26 : 28,
-                          fontWeight: FontWeight.w700,
-                          color: colorScheme.onSurface,
-                        ),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Text(
+                            '仪表板',
+                            style: TextStyle(
+                              fontSize: compact ? 26 : 28,
+                              fontWeight: FontWeight.w700,
+                              color: colorScheme.onSurface,
+                            ),
+                          ),
+                          const FeatureGate(
+                            flag:
+                                FeatureGateService.flag1005DashboardCourseGuide,
+                            child: Padding(
+                              padding: EdgeInsets.only(left: 12),
+                              child: CourseGuideButton(dense: true),
+                            ),
+                          ),
+                        ],
                       ),
                       SizedBox(height: compact ? 12 : metrics.titleGap),
                       // 监控行始终保留：即使只看不推，用户也需要一枚手动查询入口。
@@ -462,7 +475,6 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                   Text(
                     status.isRunning ? '监控运行中' : '监控已停止',
                     style: TextStyle(
-                      fontFamily: AppTheme.serifFontFamily,
                       fontSize: 16,
                       fontWeight: FontWeight.w700,
                       color: status.isRunning
@@ -528,7 +540,6 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
             Text(
               status.isRunning ? '监控运行中' : '监控已停止',
               style: TextStyle(
-                fontFamily: AppTheme.serifFontFamily,
                 fontSize: 17,
                 fontWeight: FontWeight.w700,
                 color: status.isRunning
@@ -687,7 +698,6 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontFamily: AppTheme.serifFontFamily,
               fontSize: compact ? 19 : 22,
               fontWeight: FontWeight.w800,
               color: cs.onSurface,

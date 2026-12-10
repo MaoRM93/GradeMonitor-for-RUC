@@ -1004,14 +1004,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         _updateMessage = '检查失败：${result.error}';
       } else if (result.hasUpdate) {
         _updateStatus = _UpdateStatus.hasUpdate;
-        _updateMessage = result.source.isNotEmpty
-            ? '检测到版本更新：${result.latestVersion}（${result.source}）'
-            : '检测到版本更新：${result.latestVersion}';
+        _updateMessage = '检测到版本更新：${result.latestVersion}';
       } else {
         _updateStatus = _UpdateStatus.upToDate;
-        _updateMessage = result.source.isNotEmpty
-            ? '当前已是最新版本（${result.source}）。'
-            : '当前已是最新版本。';
+        _updateMessage = '当前已是最新版本。';
       }
     });
 
@@ -1098,7 +1094,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               Text(
                 '设置',
                 style: TextStyle(
-                  fontFamily: AppTheme.serifFontFamily,
                   fontSize: compact ? 26 : 28,
                   fontWeight: FontWeight.w700,
                   color: colorScheme.onSurface,
@@ -1729,6 +1724,19 @@ void showUpdateFoundDialog(BuildContext context, UpdateCheckResult result) {
   );
 }
 
+/// 展示“当前已是最新版本”弹窗（同时供单元测试直接校验排版与文案）
+void showUpToDateDialog(
+  BuildContext context,
+  UpdateCheckResult result, {
+  required String currentVersion,
+}) {
+  showDialog<void>(
+    context: context,
+    builder: (_) =>
+        _UpToDateDialog(result: result, currentVersion: currentVersion),
+  );
+}
+
 /// 当前版本高于 GitHub 最新 Release（预发行副本）时由主壳调用
 void showPreReleaseDialog(BuildContext context, UpdateCheckResult result) {
   showDialog<void>(
@@ -1753,61 +1761,75 @@ class _PreReleaseDialog extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final danger = isDark ? const Color(0xFFFF6B6B) : const Color(0xFFD32F2F);
 
+    final compact = isCompactLayout(context);
+
     return AlertDialog(
+      insetPadding: compact
+          ? const EdgeInsets.symmetric(horizontal: 16, vertical: 20)
+          : const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
+      contentPadding: compact
+          ? const EdgeInsets.fromLTRB(20, 20, 20, 16)
+          : null,
+      actionsPadding: compact
+          ? const EdgeInsets.fromLTRB(20, 0, 20, 16)
+          : null,
       // 底色跟随当前主题，避免浅色主题中的突兀白块。
       backgroundColor: Theme.of(context).colorScheme.surface,
       surfaceTintColor: Colors.transparent,
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 460),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // 图标独占一行且放大；标题换行到图标下方，两者均左对齐
-            Icon(Icons.warning_rounded, color: danger, size: 56),
-            const SizedBox(height: 14),
-            Text(
-              '您可能正在使用未发行的版本',
-              style: TextStyle(
-                fontSize: 21,
-                fontWeight: FontWeight.w800,
-                height: 1.25,
-                color: danger,
+      content: SizedBox(
+        width: compact ? double.maxFinite : null,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // 图标独占一行且放大；标题换行到图标下方，两者均左对齐
+              Icon(Icons.warning_rounded, color: danger, size: 56),
+              const SizedBox(height: 14),
+              Text(
+                '您可能正在使用未发行的版本',
+                style: TextStyle(
+                  fontSize: 21,
+                  fontWeight: FontWeight.w800,
+                  height: 1.25,
+                  color: danger,
+                ),
               ),
-            ),
-            const SizedBox(height: 16),
-            const Text(
-              '您所使用的版本超过了当前开发者发布的最新版本。',
-              style: TextStyle(fontSize: 13.5, height: 1.6),
-            ),
-            const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-              decoration: BoxDecoration(
-                borderRadius: AppShape.inner,
-                color: danger.withValues(alpha: .07),
+              const SizedBox(height: 16),
+              const Text(
+                '您所使用的版本超过了当前开发者发布的最新版本。',
+                style: TextStyle(fontSize: 13.5, height: 1.6),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _kvRow('当前版本号', current.isEmpty ? '未知' : current, danger),
-                  const SizedBox(height: 6),
-                  _kvRow(
-                    'GitHub 最新 Release',
-                    latest.isEmpty ? '未知' : latest,
-                    danger,
-                  ),
-                ],
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                decoration: BoxDecoration(
+                  borderRadius: AppShape.inner,
+                  color: danger.withValues(alpha: .07),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _kvRow('当前版本号', current.isEmpty ? '未知' : current, danger),
+                    const SizedBox(height: 6),
+                    _kvRow(
+                      'GitHub 最新 Release',
+                      latest.isEmpty ? '未知' : latest,
+                      danger,
+                    ),
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              '如您正在使用开发者提供的预览副本，请忽略该消息；'
-              '否则，请点击“下载正式版”按钮重新安装正式版本。',
-              style: TextStyle(fontSize: 13.5, height: 1.6),
-            ),
-          ],
+              const SizedBox(height: 12),
+              const Text(
+                '如您正在使用开发者提供的预览副本，请忽略该消息；'
+                '否则，请点击“下载正式版”按钮重新安装正式版本。',
+                style: TextStyle(fontSize: 13.5, height: 1.6),
+              ),
+            ],
+          ),
         ),
       ),
       actions: [
@@ -2093,41 +2115,53 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final compact = isCompactLayout(context);
+    final maxNotesHeight = compact
+        ? (MediaQuery.sizeOf(context).height * 0.52).clamp(260.0, 520.0)
+        : 320.0;
     return AlertDialog(
+      insetPadding: compact
+          ? const EdgeInsets.symmetric(horizontal: 16, vertical: 20)
+          : const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
+      titlePadding: compact
+          ? const EdgeInsets.fromLTRB(20, 20, 20, 10)
+          : null,
+      contentPadding: compact
+          ? const EdgeInsets.fromLTRB(20, 6, 20, 16)
+          : null,
+      actionsPadding: compact
+          ? const EdgeInsets.fromLTRB(20, 0, 20, 16)
+          : null,
       title: const Text('发现新版本'),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 480),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '新版本 ${widget.result.latestVersion} 已发布，'
-              '当前版本 $_versionDisplay。',
-              style: const TextStyle(fontSize: 14, height: 1.5),
-            ),
-            if (!_notesEmpty) ...[
-              const SizedBox(height: 12),
-              Container(
-                constraints: const BoxConstraints(maxHeight: 240),
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-                decoration: BoxDecoration(
-                  color: AppShape.insetFill(cs),
-                  borderRadius: AppShape.inner,
-                ),
-                child: SingleChildScrollView(
-                  child: MarkdownBody(
-                    data: _notesText,
-                    softLineBreak: true,
-                    styleSheet: _mdStyle(context),
+      content: SizedBox(
+        width: compact ? double.maxFinite : null,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '新版本 ${widget.result.latestVersion} 已发布，'
+                '当前版本 $_versionDisplay。',
+                style: const TextStyle(fontSize: 14, height: 1.5),
+              ),
+              if (!_notesEmpty) ...[
+                const SizedBox(height: 12),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: maxNotesHeight),
+                  child: SingleChildScrollView(
+                    child: MarkdownBody(
+                      data: _notesText,
+                      softLineBreak: true,
+                      styleSheet: _mdStyle(context),
+                    ),
                   ),
                 ),
-              ),
+              ],
+              ..._buildDownloadSection(context),
             ],
-            ..._buildDownloadSection(context),
-          ],
+          ),
         ),
       ),
       actions: [
@@ -2389,7 +2423,7 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
       _buildUpdateMarkdownStyle(context);
 }
 
-/// 当前已是最新版本弹窗：展示“当前已是最新版本”及当前版本的更新日志。
+/// 当前已是最新版本弹窗：展示“当前已是最新版本”及当前版本的更新说明。
 class _UpToDateDialog extends StatelessWidget {
   const _UpToDateDialog({
     required this.result,
@@ -2402,16 +2436,27 @@ class _UpToDateDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final compact = isCompactLayout(context);
+    final maxNotesHeight = compact
+        ? (MediaQuery.sizeOf(context).height * 0.56).clamp(280.0, 560.0)
+        : 340.0;
     final rawNotes = result.currentReleaseNotes.trim().isNotEmpty
         ? result.currentReleaseNotes
         : result.releaseNotes;
     final notesText = UpdateVerifier.stripManifestBlocks(rawNotes).trim();
-    final notesVersion = result.currentNotesVersion.trim().isNotEmpty
-        ? result.currentNotesVersion.trim()
-        : (result.latestVersion.trim().isNotEmpty
-              ? result.latestVersion.trim()
-              : currentVersion);
     return AlertDialog(
+      insetPadding: compact
+          ? const EdgeInsets.symmetric(horizontal: 16, vertical: 20)
+          : const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
+      titlePadding: compact
+          ? const EdgeInsets.fromLTRB(20, 20, 20, 10)
+          : null,
+      contentPadding: compact
+          ? const EdgeInsets.fromLTRB(20, 6, 20, 16)
+          : null,
+      actionsPadding: compact
+          ? const EdgeInsets.fromLTRB(20, 0, 20, 16)
+          : null,
       title: Row(
         children: [
           const Icon(
@@ -2423,57 +2468,37 @@ class _UpToDateDialog extends StatelessWidget {
           const Expanded(child: Text('当前已是最新版本')),
         ],
       ),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 480),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              result.source.isNotEmpty
-                  ? '当前版本：$currentVersion（检测源：${result.source}）'
-                  : '当前版本：$currentVersion',
-              style: TextStyle(
-                fontSize: 13.5,
-                height: 1.5,
-                color: cs.onSurface.withValues(alpha: .8),
+      content: SizedBox(
+        width: compact ? double.maxFinite : null,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '当前版本：$currentVersion',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  height: 1.5,
+                  color: cs.onSurface.withValues(alpha: .8),
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              notesVersion.isNotEmpty ? '版本 $notesVersion 更新日志' : '当前版本更新日志',
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: cs.onSurface.withValues(alpha: .6),
-              ),
-            ),
-            const SizedBox(height: 6),
-            Container(
-              constraints: const BoxConstraints(maxHeight: 260),
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-              decoration: BoxDecoration(
-                color: AppShape.insetFill(cs),
-                borderRadius: AppShape.inner,
-              ),
-              child: notesText.isEmpty
-                  ? Text(
-                      '该版本暂未附带更新日志。',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: cs.onSurface.withValues(alpha: .5),
-                      ),
-                    )
-                  : SingleChildScrollView(
-                      child: MarkdownBody(
-                        data: notesText,
-                        softLineBreak: true,
-                        styleSheet: _buildUpdateMarkdownStyle(context),
-                      ),
+              if (notesText.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: maxNotesHeight),
+                  child: SingleChildScrollView(
+                    child: MarkdownBody(
+                      data: notesText,
+                      softLineBreak: true,
+                      styleSheet: _buildUpdateMarkdownStyle(context),
                     ),
-            ),
-          ],
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
       actions: [
@@ -2839,7 +2864,6 @@ class _SectionTitle extends StatelessWidget {
         Text(
           title,
           style: TextStyle(
-            fontFamily: AppTheme.serifFontFamily,
             fontSize: 16,
             fontWeight: FontWeight.w700,
             color: colorScheme.onSurface,

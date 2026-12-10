@@ -183,6 +183,11 @@ class UpdateService {
   static const String repoOwner = 'MaoRM93';
   static const String repoName = 'GradeMonitor-for-RUC';
   static const String repoUrl = 'https://github.com/$repoOwner/$repoName';
+  static const String cnbMirrorOrigin = 'https://cnb.cool';
+  static const String cnbMirrorDownloadPrefix =
+      '/Roaming593/GradeMonitor/-/releases/download/';
+  static const String cnbMirrorReleasesUrl =
+      '$cnbMirrorOrigin/Roaming593/GradeMonitor/-/releases';
 
   /// 停用开关（主）：GitHub Release 存在该 tag 时全屏禁用应用
   static const String killSwitchVersion = 'service-suspension';
@@ -211,6 +216,11 @@ class UpdateService {
   /// 一个装不上的"发现新版本"。
   static const String gateConfigPrefix = 'control-v';
 
+  /// 静态培养方案加密附件专用 Release tag 前缀（如 `curricula-v1`）。
+  ///
+  /// 仅供移动端按需下载 `.pdf.enc`，绝不参与应用版本比较。
+  static const String curriculaAssetPrefix = 'curricula-';
+
   /// 号段内已被专用页面占用的 tag，其余同类 tag 走右上角提示
   static const List<String> reservedNoticeTags = [
     killSwitchVersion,
@@ -236,6 +246,8 @@ class UpdateService {
   List<Map<String, dynamic>>? _releaseCache;
   DateTime? _releaseCacheAt;
   Future<List<Map<String, dynamic>>?>? _releaseListInFlight;
+  String? _androidMirrorUrlCache;
+  DateTime? _androidMirrorUrlCacheAt;
 
   Future<List<Map<String, dynamic>>?> _fetchReleaseList({bool force = false}) {
     final cached = _releaseCache;
@@ -491,7 +503,8 @@ class UpdateService {
               if (!isPre &&
                   !isKillSwitchTag(tag) &&
                   !isNoticeSeriesTag(tag) &&
-                  !isGateConfigTag(tag)) {
+                  !isGateConfigTag(tag) &&
+                  !isCurriculaAssetTag(tag)) {
                 data = item;
                 source = '国际源（GitHub）';
                 break;
@@ -580,8 +593,8 @@ class UpdateService {
 
           // control-v* 是独立的“远程功能开关”频道，由后端拉取并验签；
           // 前端只负责把它排除在版本比较之外。
-          if (isGateConfigTag(tag)) {
-            _log.info('Release $tag 属于功能开关号段，跳过版本比较');
+          if (isGateConfigTag(tag) || isCurriculaAssetTag(tag)) {
+            _log.info('Release $tag 属于非应用发布号段，跳过版本比较');
             return UpdateCheckResult(
               ok: true,
               latestVersion: latestVersion,
@@ -698,6 +711,11 @@ class UpdateService {
     return tag.trim().startsWith(gateConfigPrefix);
   }
 
+  /// 是否为培养方案静态附件 Release tag（`curricula-*`）。
+  static bool isCurriculaAssetTag(String tag) {
+    return tag.trim().toLowerCase().startsWith(curriculaAssetPrefix);
+  }
+
   /// 关闭开发者提醒页：仅清空提示状态，回到 AppNavigation，不退出软件。
   ///
   /// [disabled] 保持 false —— 提醒页从不让 App 进入禁用态。
@@ -773,7 +791,8 @@ class UpdateService {
     if (tag.isEmpty ||
         isKillSwitchTag(tag) ||
         isNoticeSeriesTag(tag) ||
-        isGateConfigTag(tag)) {
+        isGateConfigTag(tag) ||
+        isCurriculaAssetTag(tag)) {
       return null;
     }
     final body = (latest['body'] ?? '').toString();
@@ -801,38 +820,202 @@ class UpdateService {
   @visibleForTesting
   static Future<String?> Function()? androidMirrorUrlLoaderOverride;
 
-  /// 获取最新版本 Android APK 的国内源下载链接（来自主通道 latest.json，并经 Ed25519 验签）。
-  Future<String?> fetchLatestAndroidMirrorUrl() async {
-    final override = androidMirrorUrlLoaderOverride;
-    if (override != null) return override();
-    try {
-      final latest = await _fetchPrimaryLatestUpdate();
-      if (latest == null) return null;
-      final body = (latest['body'] ?? '').toString();
+  /// 按版本号与资产名拼接 CNB 国内源 Release 下载链接。
+  static String buildCnbMirrorDownloadUrl(String tag, String assetName) {
+    final cleanTag = tag.trim();
+    final cleanAsset = assetName.trim();
+    return '$cnbMirrorOrigin$cnbMirrorDownloadPrefix$cleanTag/$cleanAsset';
+  }
+
+  /// 从 CNB Releases 页面 HTML 中解析版本号最高的 Android APK 下载链接。
+  @visibleForTesting
+  static String? parseLatestAndroidApkFromCnbHtml(String html) {
+    final pattern = RegExp(
+      r'/Roaming593/GradeMonitor/-/releases/download/([^/"\s<>?#]+)/([^/"\s<>?#]+\.apk)',
+      caseSensitive: false,
+    );
+    String? bestTag;
+    String? bestVersion;
+    String? bestFile;
+    for (final match in pattern.allMatches(html)) {
+      final rawTag = Uri.decodeComponent(match.group(1) ?? '').trim();
+      final rawFile = Uri.decodeComponent(match.group(2) ?? '').trim();
+      if (rawTag.isEmpty || rawFile.isEmpty) continue;
+      if (isKillSwitchTag(rawTag) ||
+          isNoticeSeriesTag(rawTag) ||
+          isGateConfigTag(rawTag) ||
+          isCurriculaAssetTag(rawTag)) {
+        continue;
+      }
+      final norm = _normalizeVersion(rawTag);
+      if (norm.isEmpty || !RegExp(r'^\d').hasMatch(norm)) continue;
+      if (bestVersion == null || _isNewer(norm, bestVersion)) {
+        bestTag = rawTag;
+        bestVersion = norm;
+        bestFile = rawFile;
+      }
+    }
+    if (bestTag == null || bestFile == null) return null;
+    return buildCnbMirrorDownloadUrl(bestTag, bestFile);
+  }
+
+  /// 从 Release 列表挑选版本号最高且包含 `.apk` 资产的正式版本，推导 CNB 国内源链接。
+  @visibleForTesting
+  static Future<String?> resolveAndroidMirrorUrlFromReleases(
+    List<Map<String, dynamic>> releases,
+  ) async {
+    String? bestVersion;
+    String? bestUrl;
+    for (final item in releases) {
+      final tag = (item['tag_name'] ?? '').toString().trim();
+      final isPre = item['prerelease'] == true || item['draft'] == true;
+      if (tag.isEmpty ||
+          isPre ||
+          isKillSwitchTag(tag) ||
+          isNoticeSeriesTag(tag) ||
+          isGateConfigTag(tag) ||
+          isCurriculaAssetTag(tag)) {
+        continue;
+      }
+      final rawAssets = item['assets'];
+      if (rawAssets is! List) continue;
+      String? apkName;
+      for (final raw in rawAssets) {
+        if (raw is! Map) continue;
+        final name = (raw['name'] ?? '').toString().trim();
+        if (name.toLowerCase().endsWith('.apk')) {
+          apkName = name;
+          break;
+        }
+      }
+      if (apkName == null) continue;
+
+      final body = (item['body'] ?? '').toString();
       final androidManifests = UpdateVerifier.parseManifests(
         body,
         platformTagOverride: 'android',
       );
+      var manifestOk = true;
       for (final m in androidManifests) {
         final res = await UpdateVerifier.verify(m);
         if (!res.ok) {
-          _log.warning('Android 国内源更新清单（${m.file}）签名校验未通过');
-          return null;
+          manifestOk = false;
+          break;
         }
       }
-      final rawAssets = latest['assets'];
-      if (rawAssets is! List) return null;
-      for (final raw in rawAssets) {
-        if (raw is! Map) continue;
-        final name = (raw['name'] ?? '').toString().trim().toLowerCase();
-        final url = (raw['browser_download_url'] ?? '').toString().trim();
-        if (name.endsWith('.apk') && url.startsWith('https://')) {
-          return url;
+      if (!manifestOk) continue;
+
+      final norm = _normalizeVersion(tag);
+      if (bestVersion == null || _isNewer(norm, bestVersion)) {
+        bestVersion = norm;
+        bestUrl = buildCnbMirrorDownloadUrl(tag, apkName);
+      }
+    }
+    return bestUrl;
+  }
+
+  Future<String?> _fetchAndroidMirrorUrlFromCnb() async {
+    try {
+      final response = await _dio.get<String>(
+        cnbMirrorReleasesUrl,
+        options: Options(
+          responseType: ResponseType.plain,
+          headers: const <String, String>{
+            'Accept':
+                'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'User-Agent':
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+                'AppleWebKit/537.36 (KHTML, like Gecko) '
+                'Chrome/131.0.0.0 Safari/537.36',
+          },
+        ),
+      );
+      if (response.statusCode != 200 || response.data == null) return null;
+      return parseLatestAndroidApkFromCnbHtml(response.data!);
+    } catch (e) {
+      _log.warning('从 CNB 发布页解析 Android 国内源下载链接失败: $e');
+      return null;
+    }
+  }
+
+  /// 获取最新版本 Android APK 的国内源下载链接。
+  ///
+  /// 三级兜底链路：
+  /// 1) 主通道 latest.json（经 Ed25519 验签）；
+  /// 2) 直连 CNB 发布页解析最新 `.apk` 下载地址（无需注入构建通道、无需翻墙）；
+  /// 3) GitHub Releases 列表挑选最新含 `.apk` 的正式版并映射到 CNB 国内源地址。
+  Future<String?> fetchLatestAndroidMirrorUrl() async {
+    final override = androidMirrorUrlLoaderOverride;
+    if (override != null) return override();
+
+    final cached = _androidMirrorUrlCache;
+    final cachedAt = _androidMirrorUrlCacheAt;
+    if (cached != null &&
+        cached.isNotEmpty &&
+        cachedAt != null &&
+        DateTime.now().difference(cachedAt) < _releaseCacheTtl) {
+      return cached;
+    }
+
+    String? cacheAndReturn(String url) {
+      _androidMirrorUrlCache = url;
+      _androidMirrorUrlCacheAt = DateTime.now();
+      return url;
+    }
+
+    // 1) 主通道 latest.json（已配置扩展通道且含 Android 资产时优先使用）
+    try {
+      final latest = await _fetchPrimaryLatestUpdate();
+      if (latest != null) {
+        final body = (latest['body'] ?? '').toString();
+        final androidManifests = UpdateVerifier.parseManifests(
+          body,
+          platformTagOverride: 'android',
+        );
+        var manifestOk = true;
+        for (final m in androidManifests) {
+          final res = await UpdateVerifier.verify(m);
+          if (!res.ok) {
+            _log.warning('Android 国内源更新清单（${m.file}）签名校验未通过');
+            manifestOk = false;
+            break;
+          }
+        }
+        final rawAssets = latest['assets'];
+        if (manifestOk && rawAssets is List) {
+          for (final raw in rawAssets) {
+            if (raw is! Map) continue;
+            final name = (raw['name'] ?? '').toString().trim().toLowerCase();
+            final url = (raw['browser_download_url'] ?? '').toString().trim();
+            if (name.endsWith('.apk') && url.startsWith('https://')) {
+              return cacheAndReturn(url);
+            }
+          }
         }
       }
     } catch (e) {
-      _log.warning('获取 Android 国内源下载链接失败: $e');
+      _log.warning('主通道获取 Android 国内源下载链接失败: $e');
     }
+
+    // 2) 直连 CNB 国内发布页解析最新 Android APK 链接
+    final cnbUrl = await _fetchAndroidMirrorUrlFromCnb();
+    if (cnbUrl != null && cnbUrl.isNotEmpty) {
+      return cacheAndReturn(cnbUrl);
+    }
+
+    // 3) 兜底：从 GitHub Releases 找到最新含 APK 的正式版本，映射到 CNB 国内源链接
+    try {
+      final releases = await _fetchReleaseList();
+      if (releases != null && releases.isNotEmpty) {
+        final derived = await resolveAndroidMirrorUrlFromReleases(releases);
+        if (derived != null && derived.isNotEmpty) {
+          return cacheAndReturn(derived);
+        }
+      }
+    } catch (e) {
+      _log.warning('从 GitHub Releases 推导 Android 国内源下载链接失败: $e');
+    }
+
     return null;
   }
 
@@ -1419,7 +1602,7 @@ class UpdateService {
   }
 
   /// "v106.0.0.106" / "106.0.0.106-beta" -> "106.0.0.106"
-  String _normalizeVersion(String raw) {
+  static String _normalizeVersion(String raw) {
     var s = raw.trim();
     if (s.startsWith('v') || s.startsWith('V')) s = s.substring(1);
     final cut = RegExp(r'[-+]').firstMatch(s);
@@ -1428,7 +1611,7 @@ class UpdateService {
   }
 
   /// 数值逐段比较（缺省段补 0）：latest > current 时返回 true
-  bool _isNewer(String latest, String current) {
+  static bool _isNewer(String latest, String current) {
     if (current.isEmpty || latest.isEmpty) return false;
     final l = _parseSegments(latest);
     final c = _parseSegments(current);
@@ -1441,7 +1624,7 @@ class UpdateService {
     return false;
   }
 
-  List<int> _parseSegments(String version) {
+  static List<int> _parseSegments(String version) {
     final s = _normalizeVersion(version);
     return s.split('.').map((p) => int.tryParse(p.trim()) ?? 0).toList();
   }

@@ -18,6 +18,8 @@ import javax.crypto.spec.GCMParameterSpec
  */
 class AndroidKeystoreStore(private val context: Context) {
     companion object {
+        private const val ACADEMIC_CACHE_KEY = "secret_academic-cache-key-v1"
+        private val academicCacheKeyLock = Any()
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val KEY_ALIAS = "grademonitor_master_aes_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -177,6 +179,29 @@ class AndroidKeystoreStore(private val context: Context) {
             null
         }
     }
+
+    fun getOrCreateAcademicCacheKey(allowCreate: Boolean): String? =
+        synchronized(academicCacheKeyLock) {
+            val file = secretFile(ACADEMIC_CACHE_KEY)
+            if (file.exists() || !allowCreate) return@synchronized get(ACADEMIC_CACHE_KEY)
+            val bytes = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+            val encoded = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            try {
+                val tmp = File(file.parentFile, ".${file.name}.tmp")
+                try {
+                    val ciphertext = encryptWithKey(getOrCreateMasterKey(), ACADEMIC_CACHE_KEY, encoded)
+                    tmp.outputStream().use { output ->
+                        output.write(ciphertext)
+                        output.fd.sync()
+                    }
+                    if (tmp.renameTo(file)) get(ACADEMIC_CACHE_KEY) else null
+                } finally {
+                    tmp.delete()
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
 
     fun readAll(): Map<String, String> = synchronized(lock) {
         val dir = secretsDir()

@@ -8,6 +8,7 @@ import 'package:grademonitor/backend/storage/settings_storage.dart';
 import 'package:grademonitor/core/network/api_client.dart';
 import 'package:grademonitor/core/network/websocket_service.dart';
 import 'package:grademonitor/core/service/ui_prefs_service.dart';
+import 'package:grademonitor/core/service/update_service.dart';
 import 'package:grademonitor/core/theme/app_theme.dart';
 import 'package:grademonitor/providers/grades_provider.dart';
 import 'package:grademonitor/providers/monitor_provider.dart';
@@ -447,6 +448,66 @@ void main() {
     expect(find.text('动态取色'), findsOneWidget);
     expect(find.byIcon(Icons.auto_awesome_rounded), findsOneWidget);
     expect(ThemeController.instance.preset, ThemePreset.dynamic);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('手机窄屏更新弹窗够宽、无大框套小框，且不显示更新源与“版本更新日志”字样', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    const sampleResult = UpdateCheckResult(
+      ok: true,
+      hasUpdate: false,
+      latestVersion: '110.1.0.204',
+      source: '国内源',
+      currentReleaseNotes: '亲爱的用户，本次更新为您带来了职业生涯规划学时查询功能。',
+      currentNotesVersion: '110.1.0.204',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: Builder(
+          builder: (ctx) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () => showUpToDateDialog(
+                  ctx,
+                  sampleResult,
+                  currentVersion: '110.1.0.204',
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    final dialogBox = tester.getSize(find.byType(AlertDialog));
+    // insetPadding 16+16 后弹窗宽度应充分利用手机屏幕宽度（>= 340dp）
+    expect(dialogBox.width, greaterThanOrEqualTo(340));
+    expect(find.text('当前已是最新版本'), findsOneWidget);
+    expect(find.text('当前版本：110.1.0.204'), findsOneWidget);
+    expect(find.textContaining('检测源'), findsNothing);
+    expect(find.textContaining('国内源'), findsNothing);
+    expect(find.textContaining('国际源'), findsNothing);
+    expect(find.textContaining('更新日志'), findsNothing);
+    expect(find.textContaining('职业生涯规划学时查询功能'), findsOneWidget);
+
+    // 不再有大框套小框的内层背景容器
+    final insetFill = AppShape.insetFill(AppTheme.darkTheme.colorScheme);
+    final innerBoxes = find.byWidgetPredicate(
+      (w) =>
+          w is Container &&
+          w.decoration is BoxDecoration &&
+          (w.decoration! as BoxDecoration).color == insetFill,
+    );
+    expect(innerBoxes, findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

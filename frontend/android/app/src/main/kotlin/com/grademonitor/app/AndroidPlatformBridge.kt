@@ -72,6 +72,11 @@ object AndroidPlatformBridge {
                     result.success(keystore.readAll())
                 }
 
+                "secureGetOrCreateAcademicCacheKey" -> {
+                    val allowCreate = call.argument<Boolean>("allowCreate") == true
+                    result.success(keystore.getOrCreateAcademicCacheKey(allowCreate))
+                }
+
                 "securePut" -> {
                     val key = call.argument<String>("key") ?: ""
                     val value = call.argument<String>("value") ?: ""

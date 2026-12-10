@@ -4,32 +4,44 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:html/parser.dart' as html;
 
-import '../../backend/storage/credentials_storage.dart';
 import '../../backend/utils/http_session.dart';
+import '../../core/service/feature_gate_service.dart';
 
 class CareerHours {
   static const _platform = 'https://career.ruc.edu.cn';
   static const _identity = 'https://v.ruc.edu.cn';
-  static const _credentials = 'career-oauth-credentials';
-  static const _sessionKey = 'career-oauth-session';
+  String? _account;
+  String? _token;
 
-  static Future<num?> query(BuildContext context) async {
-    final token = CredentialsStorage.loadSecret(_sessionKey);
+  static bool get _enabled => FeatureGateService.instance.isEnabled(
+    FeatureGateService.flag1100CareerHours,
+  );
+
+  Future<num?> query(BuildContext context, String account) async {
+    if (!_enabled) return null;
+    if (_account != account) {
+      _account = account;
+      _token = null;
+    }
+    final token = _token;
     if (token != null) {
       final session = HttpSession();
       try {
         return await _hours(session, token);
       } on _CareerSessionExpired {
-        CredentialsStorage.clearSecret(_sessionKey);
+        _token = null;
       } finally {
         session.close();
       }
     }
-    if (!context.mounted) return null;
-    return showDialog<num>(
+    if (!context.mounted || !_enabled) return null;
+    final result = await showDialog<({num hours, String token})>(
       context: context,
-      builder: (_) => const _CareerLoginDialog(),
+      builder: (_) => _CareerLoginDialog(account: account),
     );
+    if (result == null || !_enabled || _account != account) return null;
+    _token = result.token;
+    return result.hours;
   }
 
   static Future<num> _hours(HttpSession session, String token) async {
@@ -60,7 +72,9 @@ class _CareerSessionExpired implements Exception {
 }
 
 class _CareerLoginDialog extends StatefulWidget {
-  const _CareerLoginDialog();
+  const _CareerLoginDialog({required this.account});
+
+  final String account;
 
   @override
   State<_CareerLoginDialog> createState() => _CareerLoginDialogState();
@@ -68,7 +82,7 @@ class _CareerLoginDialog extends StatefulWidget {
 
 class _CareerLoginDialogState extends State<_CareerLoginDialog> {
   final _session = HttpSession();
-  final _account = TextEditingController();
+  late final _account = TextEditingController(text: widget.account);
   final _password = TextEditingController();
   final _code = TextEditingController();
   Uri? _authorize;
@@ -81,16 +95,6 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
   @override
   void initState() {
     super.initState();
-    final saved = CredentialsStorage.loadSecret(CareerHours._credentials);
-    if (saved != null) {
-      try {
-        final map = jsonDecode(saved) as Map;
-        _account.text = map['account'] as String;
-        _password.text = map['password'] as String;
-      } on Object {
-        // Treat invalid saved credentials as empty.
-      }
-    }
     _refresh();
   }
 
@@ -104,6 +108,10 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
   }
 
   Future<void> _refresh() async {
+    if (!CareerHours._enabled) {
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
     try {
       final entry = await _session.get(
         '${CareerHours._platform}/oauth/authorization',
@@ -115,7 +123,7 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
         throw StateError('Unexpected OAuth authorization endpoint');
       }
       _authorize = authorize;
-      final response = await _session.get(authorize.toString());
+      final response = await _getIdentity(authorize);
       if (Uri.parse(response.url).origin != CareerHours._identity) {
         throw StateError('Unexpected OAuth login host');
       }
@@ -134,14 +142,14 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
           frameUrl.path != '/auth/login') {
         throw StateError('Unexpected OAuth login frame');
       }
-      final login = await _session.get(frameUrl.toString());
+      final login = await _getIdentity(frameUrl);
       _csrf = html
           .parse(login.text)
           .querySelector('#csrftoken')
           ?.attributes['value'];
       if (_csrf == null) throw const FormatException('Missing CSRF token');
-      final result = await _session.get(
-        '${CareerHours._identity}/auth/captcha',
+      final result = await _getIdentity(
+        Uri.parse('${CareerHours._identity}/auth/captcha'),
       );
       final data = result.json as Map;
       if (data['check'] == 'no') {
@@ -172,6 +180,23 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
     }
   }
 
+  Future<HttpSessionResponse> _getIdentity(Uri url) async {
+    for (var hop = 0; hop < 8; hop++) {
+      if (url.origin != CareerHours._identity || !CareerHours._enabled) {
+        throw StateError('Unexpected identity request');
+      }
+      final response = await _session.get(
+        url.toString(),
+        allowRedirects: false,
+      );
+      if (response.statusCode < 300 || response.statusCode >= 400) {
+        return response;
+      }
+      url = _redirect(response);
+    }
+    throw StateError('Too many identity redirects');
+  }
+
   Uri _redirect(HttpSessionResponse response) {
     final location = response.header('location');
     if (location == null) throw const FormatException('Missing OAuth redirect');
@@ -182,9 +207,10 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
     final account = _account.text.trim();
     final password = _password.text;
     final code = _code.text.trim();
-    if (_busy ||
+    if (!CareerHours._enabled ||
+        _busy ||
         _challenge == null ||
-        account.isEmpty ||
+        account != widget.account ||
         password.isEmpty ||
         (_challenge!.isNotEmpty && code.isEmpty)) {
       return;
@@ -241,12 +267,11 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
       }
       final hours = await CareerHours._hours(_session, token);
       if (!mounted) return;
-      CredentialsStorage.saveSecret(
-        CareerHours._credentials,
-        jsonEncode({'account': account, 'password': password}),
-      );
-      CredentialsStorage.saveSecret(CareerHours._sessionKey, token);
-      Navigator.of(context).pop(hours);
+      if (!CareerHours._enabled) {
+        Navigator.of(context).pop();
+        return;
+      }
+      Navigator.of(context).pop((hours: hours, token: token));
     } on Object {
       if (!mounted) return;
       _code.clear();
@@ -260,9 +285,62 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
 
   @override
   Widget build(BuildContext context) {
+    return ProgressLoginDialog(
+      title: '使用V. 系统登录',
+      message:
+          '使用V. 系统登录是因为职业发展平台尚未接入 CAS 数智系统的统一认证体系，您必须在校园网环境下或是使用回校的虚拟专用网以登录V. 系统。',
+      account: _account,
+      accountReadOnly: true,
+      password: _password,
+      code: _code,
+      busy: _busy,
+      failed: _failed,
+      ready: _challenge != null,
+      image: _image,
+      submit: _submit,
+      refresh: () {
+        setState(() {
+          _busy = true;
+          _failed = false;
+          _challenge = null;
+        });
+        _code.clear();
+        _refresh();
+      },
+    );
+  }
+}
+
+class ProgressLoginDialog extends StatelessWidget {
+  const ProgressLoginDialog({
+    super.key,
+    required this.title,
+    required this.message,
+    required this.account,
+    this.accountReadOnly = false,
+    required this.password,
+    required this.code,
+    required this.busy,
+    required this.failed,
+    required this.ready,
+    required this.image,
+    required this.submit,
+    required this.refresh,
+  });
+
+  final String title;
+  final String? message;
+  final bool accountReadOnly;
+  final TextEditingController account, password, code;
+  final bool busy, failed, ready;
+  final Uint8List? image;
+  final VoidCallback submit, refresh;
+
+  @override
+  Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return AlertDialog(
-      title: const Text('使用微人大登录'),
+      title: Text(title),
       scrollable: true,
       content: SizedBox(
         width: 420,
@@ -270,12 +348,13 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
           mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
-              controller: _account,
+              controller: account,
+              readOnly: accountReadOnly,
               decoration: const InputDecoration(labelText: '账号'),
             ),
             const SizedBox(height: 12),
             TextField(
-              controller: _password,
+              controller: password,
               obscureText: true,
               decoration: const InputDecoration(labelText: '密码'),
             ),
@@ -284,36 +363,26 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
               children: [
                 Expanded(
                   child: TextField(
-                    controller: _code,
+                    controller: code,
                     decoration: const InputDecoration(labelText: '验证码'),
-                    onSubmitted: (_) => _submit(),
+                    onSubmitted: (_) => submit(),
                   ),
                 ),
                 const SizedBox(width: 12),
                 InkWell(
                   borderRadius: BorderRadius.circular(8),
-                  onTap: _busy
-                      ? null
-                      : () {
-                          setState(() {
-                            _busy = true;
-                            _failed = false;
-                            _challenge = null;
-                          });
-                          _code.clear();
-                          _refresh();
-                        },
+                  onTap: busy ? null : refresh,
                   child: SizedBox(
                     width: 100,
                     height: 48,
-                    child: _busy
+                    child: busy
                         ? const Center(
                             child: SizedBox.square(
                               dimension: 18,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             ),
                           )
-                        : _image == null
+                        : image == null
                         ? const Icon(Icons.refresh)
                         : DecoratedBox(
                             decoration: BoxDecoration(
@@ -322,20 +391,22 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
                             ),
                             child: Padding(
                               padding: const EdgeInsets.all(4),
-                              child: Image.memory(_image!, fit: BoxFit.contain),
+                              child: Image.memory(image!, fit: BoxFit.contain),
                             ),
                           ),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 16),
-            Text(
-              '使用微人大登录是因为职业发展平台尚未接入 CAS 数智系统的统一认证体系，您必须在校园网环境下或是使用回校的虚拟专用网以登录微人大。',
-              style: TextStyle(
-                color: _failed ? colors.error : colors.onSurfaceVariant,
+            if (message case final text?) ...[
+              const SizedBox(height: 16),
+              Text(
+                text,
+                style: TextStyle(
+                  color: failed ? colors.error : colors.onSurfaceVariant,
+                ),
               ),
-            ),
+            ],
           ],
         ),
       ),
@@ -345,7 +416,7 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
           child: const Text('取消'),
         ),
         TextButton(
-          onPressed: _busy || _challenge == null ? null : _submit,
+          onPressed: busy || !ready ? null : submit,
           child: const Text('好'),
         ),
       ],

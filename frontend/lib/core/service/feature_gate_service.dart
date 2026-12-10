@@ -27,6 +27,7 @@ class FeatureGateService {
   static const String flag1002QueryOnce = 'Flag-1002';
   static const String flag1003LatestCard = 'Flag-1003';
   static const String flag1004StatTiles = 'Flag-1004';
+  static const String flag1005DashboardCourseGuide = 'Flag-1005';
 
   static const String flag1010Search = 'Flag-1010';
   static const String flag1011SemesterFilter = 'Flag-1011';
@@ -102,6 +103,19 @@ class FeatureGateService {
   static const String flag1098ExemptionNote = 'Flag-1098';
   static const String flag1099DashBar = 'Flag-1099';
 
+  static const String flag1100CareerHours = 'Flag-1100';
+  static const String flag1101PolicyPoints = 'Flag-1101';
+  static const String flag1102ProgressCourseGuide = 'Flag-1102';
+
+  static const localProgressFlags = {flag1100CareerHours, flag1101PolicyPoints};
+
+  void applyLocalProgressFlags(Map<dynamic, dynamic> flags) {
+    applyLocal({
+      for (final id in localProgressFlags)
+        if (flags[id] case final bool enabled) id: enabled,
+    });
+  }
+
   /// 当前开关表；订阅它即可跟随远程开关重绘。
   final ValueNotifier<Map<String, bool>> states =
       ValueNotifier<Map<String, bool>>(<String, bool>{});
@@ -155,7 +169,11 @@ class FeatureGateService {
         });
       }
 
-      states.value = next;
+      states.value = {
+        ...next,
+        for (final id in localProgressFlags)
+          if (states.value[id] case final bool enabled) id: enabled,
+      };
       registry.value = meta;
       _loaded = true;
     } catch (e) {

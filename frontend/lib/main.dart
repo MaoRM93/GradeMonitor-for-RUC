@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 import 'backend/service/monitor_service.dart';
 import 'backend/service/notification_service.dart';
+import 'backend/storage/cache_storage.dart';
+import 'backend/storage/credentials_storage.dart';
 import 'backend/storage/remote_gates_storage.dart';
 import 'backend/storage/settings_storage.dart';
 import 'core/theme/app_theme.dart';
@@ -45,6 +47,7 @@ Future<void> androidBackgroundMain() async {
     await AndroidPlatformService.instance.init();
     await AppLogger.init(minLevel: LogLevel.info);
     final log = AppLogger('android_bg');
+    await CacheStorage.initializeAcademicCache();
     log.info('=== Android WorkManager 后台单次检测启动 ===');
 
     // 无头后台检测前同步远端功能遥测开关，确保 Flag-1090/1091/1092/1053 实时生效
@@ -88,6 +91,11 @@ void main() async {
 
   await AppLogger.init(minLevel: LogLevel.debug);
   final log = AppLogger('main');
+  await CacheStorage.initializeAcademicCache();
+
+  // These secrets were written only by older career-hours releases.
+  CredentialsStorage.clearSecret('career-oauth-credentials');
+  CredentialsStorage.clearSecret('career-oauth-session');
 
   // 全局错误捕获：写入日志文件，避免 debug 断言错误只闪现在终端无法回溯
   FlutterError.onError = (details) {

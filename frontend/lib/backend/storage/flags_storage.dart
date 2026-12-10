@@ -45,6 +45,8 @@ class FlagsStorage {
         'Disable_Resv13': false, // 2.13
         'Disable_Resv14': false, // 2.14
         'Disable_Resv15': false, // 2.15
+        'Flag-1100': true, // 职业规划学时查询
+        'Flag-1101': true, // 形势与政策积分查询
       };
 
   /// 读取原始 JSON；任何异常均返回空 Map。

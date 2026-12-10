@@ -131,6 +131,12 @@ class AndroidPlatformService {
     return true;
   }
 
+  Future<String?> getOrCreateAcademicCacheKey({required bool allowCreate}) {
+    return _channel.invokeMethod<String>('secureGetOrCreateAcademicCacheKey', {
+      'allowCreate': allowCreate,
+    });
+  }
+
   void deleteSecureSync(String key) {
     if (!Platform.isAndroid) return;
     _secureCache.remove(key);

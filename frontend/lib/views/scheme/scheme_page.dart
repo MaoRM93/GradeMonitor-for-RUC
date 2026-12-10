@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../backend/service/curriculum_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/network/api_client.dart';
 import '../../providers/settings_provider.dart';
@@ -71,11 +72,15 @@ class _SchemePageState extends ConsumerState<SchemePage> {
   }
 
   Future<void> _openCurriculum() async {
-    if (_curriculumGrade == null) {
+    final grade = _curriculumGrade;
+    if (grade == null) {
       ToastHost().show('当前登录账号未匹配可用培养方案');
       return;
     }
     setState(() => _openingCurriculum = true);
+    if (isMobilePlatform && !CurriculumService.isGradeCachedLocally(grade)) {
+      ToastHost().show('正在下载 $grade 级培养方案，请稍候…');
+    }
     try {
       await ApiClient().openCurriculum();
       if (mounted) {
@@ -95,6 +100,9 @@ class _SchemePageState extends ConsumerState<SchemePage> {
   /// 指定年级打开培养方案（仅开关 1.1 开启时可用）。
   Future<void> _openCurriculumForGrade(String grade) async {
     setState(() => _openingCurriculum = true);
+    if (isMobilePlatform && !CurriculumService.isGradeCachedLocally(grade)) {
+      ToastHost().show('正在下载 $grade 级培养方案，请稍候…');
+    }
     try {
       await ApiClient().openCurriculum(grade: grade);
       if (mounted) {
@@ -258,7 +266,6 @@ class _SchemePageState extends ConsumerState<SchemePage> {
               Text(
                 '方案计算',
                 style: TextStyle(
-                  fontFamily: AppTheme.serifFontFamily,
                   fontSize: compact ? 26 : 28,
                   fontWeight: FontWeight.w700,
                   color: colorScheme.onSurface,
@@ -365,7 +372,6 @@ class _SchemePageState extends ConsumerState<SchemePage> {
           Text(
             '方案',
             style: TextStyle(
-              fontFamily: AppTheme.serifFontFamily,
               fontSize: 14,
               fontWeight: FontWeight.w700,
               color: cs.onSurface.withValues(alpha: .85),
@@ -454,7 +460,6 @@ class _SchemePageState extends ConsumerState<SchemePage> {
               Text(
                 '核心绩',
                 style: TextStyle(
-                  fontFamily: AppTheme.serifFontFamily,
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
                   color: cs.onSurface.withValues(alpha: .85),
@@ -786,7 +791,6 @@ class _SchemePageState extends ConsumerState<SchemePage> {
             Text(
               '计算结果',
               style: TextStyle(
-                fontFamily: AppTheme.serifFontFamily,
                 fontSize: 14,
                 fontWeight: FontWeight.w600,
                 color: cs.onSurface.withValues(alpha: .85),

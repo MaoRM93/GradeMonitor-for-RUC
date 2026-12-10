@@ -99,7 +99,6 @@ class _MajorPickerState extends State<_MajorPicker> {
                   Text(
                     '选择专业',
                     style: TextStyle(
-                      fontFamily: AppTheme.serifFontFamily,
                       fontSize: 18,
                       fontWeight: FontWeight.w700,
                       color: cs.onSurface,

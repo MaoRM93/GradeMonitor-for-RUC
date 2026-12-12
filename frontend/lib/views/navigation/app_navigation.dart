@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -396,7 +397,13 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
         _welcomePhase == 'main' &&
         featureEnabled(FeatureGateService.flag1051SideNav);
 
+    final glass =
+        (Platform.isMacOS || Platform.isWindows) &&
+        !compact &&
+        _welcomePhase == 'main' &&
+        featureEnabled(FeatureGateService.flag1051SideNav);
     return Scaffold(
+      backgroundColor: glass ? Colors.transparent : null,
       // 自绘标题栏已移除：内容直接铺满整个窗口，
       // Windows 的最小化/最大化/关闭改为右上角悬浮胶囊（WindowControlsOverlay），
       // 窗口拖拽由顶部透明拖拽带（WindowDragStrip）接管；
@@ -439,8 +446,14 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                       // 下线后内容区占满整窗，当前页面保持不变。
                       if (featureEnabled(FeatureGateService.flag1051SideNav))
                         Material(
-                          elevation: 0,
-                          color: railSurface,
+                          type: glass
+                              ? MaterialType.transparency
+                              : MaterialType.canvas,
+                          color: glass
+                              ? null
+                              : (isDark
+                                    ? const Color(0xFF252525)
+                                    : const Color(0xFFF3F3F3)),
                           child: SizedBox(
                             width: 212,
                             child: Padding(
@@ -460,7 +473,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                                           colorMapper: _LogoColorMapper(
                                             ink: isDark
                                                 ? Colors.white
-                                                : railOnSurface,
+                                                : colorScheme.onSurface,
                                             accent: isRucRed
                                                 ? const Color(0xFFE9C680)
                                                 : colorScheme.primary,
@@ -492,17 +505,21 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                                                 _NavGroup(
                                                   destinations: group,
                                                   current: _currentDest,
-                                                  onColor: railOnSurface,
-                                                  groupColor: isRucRed
-                                                      ? Colors.white.withValues(
-                                                          alpha: .08,
-                                                        )
-                                                      : colorScheme.surface
-                                                            .withValues(
-                                                              alpha: .62,
-                                                            ),
-                                                  selectedColor:
-                                                      selectedSurface,
+                                                  onColor:
+                                                      colorScheme.onSurface,
+                                                  groupColor: Colors.white
+                                                      .withValues(
+                                                        alpha: isDark
+                                                            ? .09
+                                                            : .46,
+                                                      ),
+                                                  selectedColor: colorScheme
+                                                      .onSurface
+                                                      .withValues(
+                                                        alpha: isDark
+                                                            ? .16
+                                                            : .10,
+                                                      ),
                                                   onSelect: (dest) => setState(
                                                     () => _currentDest = dest,
                                                   ),
@@ -527,9 +544,8 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                                               : UpdateService.VerStatus,
                                           style: TextStyle(
                                             fontSize: 10,
-                                            color: railOnSurface.withValues(
-                                              alpha: .48,
-                                            ),
+                                            color: colorScheme.onSurface
+                                                .withValues(alpha: .48),
                                           ),
                                         ),
                                       ),
@@ -540,7 +556,12 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                             ),
                           ),
                         ),
-                      Expanded(child: _buildPage(_currentDest)),
+                      Expanded(
+                        child: ColoredBox(
+                          color: Theme.of(context).scaffoldBackgroundColor,
+                          child: _buildPage(_currentDest),
+                        ),
+                      ),
                     ],
                   ),
           ),

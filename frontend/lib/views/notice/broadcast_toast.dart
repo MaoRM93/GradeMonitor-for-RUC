@@ -50,7 +50,13 @@ class _BroadcastCard extends StatelessWidget {
       child: Container(
         constraints: const BoxConstraints(maxHeight: 220),
         decoration: BoxDecoration(
-          // 广播卡是独立浮层：四角大圆角，靠色差与页面区分，不用阴影。
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? .26 : .12),
+              blurRadius: 16,
+              offset: const Offset(0, 4),
+            ),
+          ],
           color: isDark ? const Color(0xFF1B2534) : Colors.white,
           borderRadius: AppShape.outer,
         ),

@@ -45,29 +45,23 @@ class SessionStore {
   /// macOS：写进登录钥匙串。
   static bool _macEncrypt(String plain) {
     try {
-      Process.runSync(
-        'security',
-        const <String>[
-          'delete-generic-password',
-          '-s',
-          keychainService,
-          '-a',
-          keychainAccount,
-        ],
-      );
-      final result = Process.runSync(
-        'security',
-        <String>[
-          'add-generic-password',
-          '-s',
-          keychainService,
-          '-a',
-          keychainAccount,
-          '-w',
-          plain,
-          '-U',
-        ],
-      );
+      Process.runSync('security', const <String>[
+        'delete-generic-password',
+        '-s',
+        keychainService,
+        '-a',
+        keychainAccount,
+      ]);
+      final result = Process.runSync('security', <String>[
+        'add-generic-password',
+        '-s',
+        keychainService,
+        '-a',
+        keychainAccount,
+        '-w',
+        plain,
+        '-U',
+      ]);
       return result.exitCode == 0;
     } catch (e) {
       _logger.warning('写钥匙串失败: $e');
@@ -78,17 +72,14 @@ class SessionStore {
   /// macOS：从登录钥匙串读取。
   static String? _macDecrypt() {
     try {
-      final result = Process.runSync(
-        'security',
-        const <String>[
-          'find-generic-password',
-          '-s',
-          keychainService,
-          '-a',
-          keychainAccount,
-          '-w',
-        ],
-      );
+      final result = Process.runSync('security', const <String>[
+        'find-generic-password',
+        '-s',
+        keychainService,
+        '-a',
+        keychainAccount,
+        '-w',
+      ]);
       if (result.exitCode != 0) {
         return null;
       }
@@ -160,6 +151,7 @@ class SessionStore {
     _cache = payload;
     _loaded = true;
 
+    if (memoryOnly) return true;
     final plain = jsonEncode(payload);
     final path = _dataFile(sessionFileName);
 
@@ -278,7 +270,10 @@ class SessionStore {
   }
 
   /// 清除会话（退出登录时调用）。
+  static bool memoryOnly = false;
+
   static void clear() {
+    memoryOnly = false;
     _cache = null;
     _loaded = true;
 
@@ -286,16 +281,13 @@ class SessionStore {
       AndroidPlatformService.instance.deleteSecureSync(keychainAccount);
     } else if (Platform.isMacOS) {
       try {
-        Process.runSync(
-          'security',
-          const <String>[
-            'delete-generic-password',
-            '-s',
-            keychainService,
-            '-a',
-            keychainAccount,
-          ],
-        );
+        Process.runSync('security', const <String>[
+          'delete-generic-password',
+          '-s',
+          keychainService,
+          '-a',
+          keychainAccount,
+        ]);
       } catch (_) {}
     }
 
@@ -330,12 +322,7 @@ class SessionStore {
     cookies.forEach((name, value) {
       if (name.isNotEmpty && value.isNotEmpty) {
         toImport.add(
-          StoredCookie(
-            name: name,
-            value: value,
-            domain: host,
-            path: '/',
-          ),
+          StoredCookie(name: name, value: value, domain: host, path: '/'),
         );
       }
     });
@@ -388,9 +375,7 @@ class SessionStore {
     if (rawCookies is List && rawCookies.isNotEmpty) {
       for (final item in rawCookies) {
         if (item is Map) {
-          final cookie = StoredCookie.fromJson(
-            Map<String, dynamic>.from(item),
-          );
+          final cookie = StoredCookie.fromJson(Map<String, dynamic>.from(item));
           if (cookie.name.isNotEmpty &&
               cookie.value.isNotEmpty &&
               !cookie.isExpired) {
@@ -432,8 +417,8 @@ class SessionStore {
       'saved_at': (payload['saved_at'] ?? '').toString(),
       'has_jw': jwMap.isNotEmpty,
       'has_cas': casMap.isNotEmpty,
-      'has_castgc': casMap.containsKey('CASTGC') &&
-          (casMap['CASTGC'] ?? '').isNotEmpty,
+      'has_castgc':
+          casMap.containsKey('CASTGC') && (casMap['CASTGC'] ?? '').isNotEmpty,
       'jw_cookie_names': jwMap.keys.toList(),
       'cas_cookie_names': casMap.keys.toList(),
       'cookie_count': cookieCount,

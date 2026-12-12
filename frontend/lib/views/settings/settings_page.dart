@@ -1,3 +1,4 @@
+import '../../backend/auth/login_manager.dart' show TeachingAuth, AuthState;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -50,7 +51,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   /// 后端是否已保存密码（仅用于提示文案，前端不再持有明文）
   bool _hasSavedPassword = false;
 
-  /// 是否处于已登录状态（学号 + 已保存凭据）。
+  /// 账号状态由教务认证中心驱动。
   /// 已登录时账号区只展示学号与“退出登录”，不再展示密码输入框；
   /// 退出后回退成登录表单，供用户重新登录。
   bool _loggedIn = false;
@@ -89,6 +90,24 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   bool _hideUnknownCourses = true;
   bool _prevShowMenubarIcon = true;
   bool _loaded = false;
+  bool _checkingAuth = false;
+
+  Future<void> _checkAuth() async {
+    final expected = TeachingAuth.epoch;
+    try {
+      final response = await ref.read(apiClientProvider).getSessionStatus();
+      if (!mounted || expected != TeachingAuth.epoch) return;
+      if (response.statusCode == 200) _onAuth();
+    } catch (_) {
+      // 连接暂时中断时保留现有账号显示。
+    } finally {
+      if (mounted) {
+        setState(() => _checkingAuth = false);
+        if (!_loggedIn && _loginModes.isNotEmpty) _syncModeCaptcha();
+      }
+    }
+  }
+
   bool _developerEnabled = false;
 
   // 检查更新状态
@@ -119,6 +138,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    TeachingAuth.state.addListener(_onAuth);
     developerOptionsEnabled.addListener(_onDeveloperEnabled);
     FeatureGateService.instance.states.addListener(_onFeatureGatesChanged);
     Future.microtask(_loadSettings);
@@ -133,8 +153,35 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       setState(() => _developerEnabled = developerOptionsEnabled.value);
   }
 
+  void _onAuth() {
+    if (!mounted || !_loaded || _isLoggingIn || _isLoggingOut) return;
+    final status = TeachingAuth.state.value;
+    final before = _loggedIn;
+    setState(() {
+      _loggedIn = switch (status) {
+        AuthState.authenticated => true,
+        AuthState.offline ||
+        AuthState.serverMaintenance ||
+        AuthState.refreshing => _loggedIn,
+        _ => false,
+      };
+    });
+    if (before && !_loggedIn) _syncModeCaptcha();
+  }
+
+  String get _authMessage => switch (TeachingAuth.state.value) {
+    AuthState.refreshing => '正在验证教务会话…',
+    AuthState.offline => '网络暂不可用，已保留登录信息',
+    AuthState.serverMaintenance => '教务系统维护中，稍后自动重试',
+    AuthState.credentialsInvalid => '请检查账号和密码后重新登录',
+    AuthState.captchaRequired => '需要验证码，请完成登录后继续监控',
+    AuthState.loginRequired => '教务会话已失效，请重新登录',
+    _ => '',
+  };
+
   Future<void> _loadSettings() async {
     await ref.read(settingsProvider.notifier).fetchSettings();
+    if (!mounted) return;
     final s = ref.read(settingsProvider);
     _usernameCtrl.text = s.username;
     // 后端不再回传密码（安全存储），输入框留空；
@@ -143,8 +190,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _hasSavedPassword = s.hasPassword;
     _rememberMe = s.rememberMe;
     _hidePassword = true;
-    // 已登录 = 有学号且后端保存着密码（退出登录后两者都会被清空）
-    _loggedIn = s.username.isNotEmpty && s.hasPassword;
+    _loggedIn =
+        s.username.isNotEmpty &&
+        (s.hasPassword || TeachingAuth.state.value == AuthState.authenticated);
+    _checkingAuth = s.username.isNotEmpty;
     _autoMonitor = s.autoMonitorEnabled;
     _rankMonitor = s.rankMonitorEnabled;
     _safeMode = s.randomIntervalEnabled;
@@ -170,6 +219,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     unawaited(_restoreDeveloperVisibility());
 
     // 登录入口列表与验证码：失败不阻塞设置页
+    if (_checkingAuth) unawaited(_checkAuth());
     _loadLoginModes();
 
     if (!s.showMenubarIcon) {
@@ -211,102 +261,102 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               child: SizedBox(
                 width: double.maxFinite,
                 child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '外观模式',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: colorScheme.onSurface,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '外观模式',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: colorScheme.onSurface,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      children: ThemeMode.values.map((mode) {
-                        return ChoiceChip(
-                          label: Text(modeLabel(mode)),
-                          selected: controller.mode == mode,
-                          side: BorderSide.none,
-                          backgroundColor: colorScheme.surfaceContainerHighest,
-                          selectedColor: colorScheme.primary.withValues(
-                            alpha: .16,
-                          ),
-                          onSelected: (_) async {
-                            await controller.setMode(mode);
-                            setDialogState(() {});
-                          },
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 18),
-                    Text(
-                      '主题色',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: colorScheme.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    ...AppTheme.availablePresets.map((preset) {
-                      final selected = controller.preset == preset;
-                      final preview = AppTheme.previewColor(preset);
-                      final subtitle =
-                          preset == ThemePreset.dynamic &&
-                              !AppTheme.hasDynamicPalette
-                          ? '跟随系统取色（当前设备未提供色板，已自动回退人大红）'
-                          : preset.description;
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 6),
-                        child: Material(
-                          color: selected
-                              ? preview.withValues(alpha: .12)
-                              : colorScheme.surfaceContainerHighest.withValues(
-                                  alpha: .55,
-                                ),
-                          borderRadius: AppShape.inner,
-                          child: ListTile(
-                            dense: true,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: AppShape.inner,
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        children: ThemeMode.values.map((mode) {
+                          return ChoiceChip(
+                            label: Text(modeLabel(mode)),
+                            selected: controller.mode == mode,
+                            side: BorderSide.none,
+                            backgroundColor:
+                                colorScheme.surfaceContainerHighest,
+                            selectedColor: colorScheme.primary.withValues(
+                              alpha: .16,
                             ),
-                            leading: Container(
-                              width: selected ? 34 : 28,
-                              height: 28,
-                              decoration: BoxDecoration(
-                                color: preview,
-                                borderRadius: AppShape.inner,
-                              ),
-                              child: preset == ThemePreset.dynamic
-                                  ? Icon(
-                                      Icons.auto_awesome_rounded,
-                                      size: 15,
-                                      color: preview.computeLuminance() > .45
-                                          ? Colors.black
-                                          : Colors.white,
-                                    )
-                                  : null,
-                            ),
-                            title: Text(preset.label),
-                            subtitle: Text(
-                              subtitle,
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            onTap: () async {
-                              await controller.setPreset(preset);
+                            onSelected: (_) async {
+                              await controller.setMode(mode);
                               setDialogState(() {});
                             },
-                          ),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 18),
+                      Text(
+                        '主题色',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: colorScheme.onSurface,
                         ),
-                      );
-                    }),
-                  ],
+                      ),
+                      const SizedBox(height: 8),
+                      ...AppTheme.availablePresets.map((preset) {
+                        final selected = controller.preset == preset;
+                        final preview = AppTheme.previewColor(preset);
+                        final subtitle =
+                            preset == ThemePreset.dynamic &&
+                                !AppTheme.hasDynamicPalette
+                            ? '跟随系统取色（当前设备未提供色板，已自动回退人大红）'
+                            : preset.description;
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Material(
+                            color: selected
+                                ? preview.withValues(alpha: .12)
+                                : colorScheme.surfaceContainerHighest
+                                      .withValues(alpha: .55),
+                            borderRadius: AppShape.inner,
+                            child: ListTile(
+                              dense: true,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: AppShape.inner,
+                              ),
+                              leading: Container(
+                                width: selected ? 34 : 28,
+                                height: 28,
+                                decoration: BoxDecoration(
+                                  color: preview,
+                                  borderRadius: AppShape.inner,
+                                ),
+                                child: preset == ThemePreset.dynamic
+                                    ? Icon(
+                                        Icons.auto_awesome_rounded,
+                                        size: 15,
+                                        color: preview.computeLuminance() > .45
+                                            ? Colors.black
+                                            : Colors.white,
+                                      )
+                                    : null,
+                              ),
+                              title: Text(preset.label),
+                              subtitle: Text(
+                                subtitle,
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              onTap: () async {
+                                await controller.setPreset(preset);
+                                setDialogState(() {});
+                              },
+                            ),
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
                 ),
-              ),
               ),
             ),
             actions: [
@@ -706,7 +756,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       ),
                     )
                   : const Icon(Icons.login_rounded, size: 18),
-              label: Text(_isLoggingIn ? '验证中...' : '登录并保存'),
+              label: Text(
+                _isLoggingIn ? '验证中...' : (_rememberMe ? '登录并保存' : '登录'),
+              ),
             ),
           ],
         ),
@@ -880,7 +932,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   void _syncModeCaptcha() {
     final hit = _loginModes.where((m) => m.id == _loginMode);
     _modeNeedsCaptcha = hit.isNotEmpty && hit.first.needsCaptcha;
-    if (_showCaptcha) {
+    if (_showCaptcha && !_loggedIn) {
       _refreshCaptcha();
     } else {
       _captchaId = '';
@@ -900,12 +952,18 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
   /// 拉取新验证码
   Future<void> _refreshCaptcha() async {
-    if (_captchaLoading) return;
+    if (_checkingAuth || _captchaLoading || _loggedIn) return;
+    final requestedMode = _loginMode;
     setState(() => _captchaLoading = true);
     final result = await ref
         .read(settingsProvider.notifier)
         .fetchLoginCaptcha(_loginMode);
     if (!mounted) return;
+    if (requestedMode != _loginMode || _loggedIn) {
+      setState(() => _captchaLoading = false);
+      if (!_loggedIn && _showCaptcha) _refreshCaptcha();
+      return;
+    }
     setState(() {
       _captchaLoading = false;
       if (result != null) {
@@ -931,6 +989,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           mode: _loginMode,
           captcha: _captchaCtrl.text.trim(),
           captchaId: _captchaId,
+          rememberMe: _rememberMe,
         );
     // 后端要求验证码（教务系统风控）：补出输入框并取码
     if (!result.success && result.captchaRequired && !_showCaptcha) {
@@ -943,6 +1002,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     } else if (!result.success && _showCaptcha) {
       _refreshCaptcha();
     }
+    if (!mounted) return;
     if (result.success) {
       final notifier = ref.read(settingsProvider.notifier);
       final current = ref.read(settingsProvider);
@@ -950,7 +1010,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         username: _usernameCtrl.text.trim(),
         // 密码已由 login() 直接写入后端安全存储；此处不再回传，
         // 避免设置对象（密码为空）覆盖掉刚保存的凭据。
-        hasPassword: true,
+        hasPassword: _rememberMe,
         rememberMe: _rememberMe,
         loginMode: _loginMode,
         autoMonitorEnabled: _autoMonitor,
@@ -964,9 +1024,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         hideUnknownCourses: _hideUnknownCourses,
       );
       await notifier.saveSettings(updated);
+      if (!mounted) return;
       // 登录成功后账号区切换成“学号 + 退出登录”，并清空密码输入框
       _passwordCtrl.text = '';
-      _hasSavedPassword = true;
+      _hasSavedPassword = _rememberMe;
     }
 
     if (mounted) {
@@ -1030,15 +1091,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   void _showUpToDateDialog(UpdateCheckResult result) {
     showDialog<void>(
       context: context,
-      builder: (_) => _UpToDateDialog(
-        result: result,
-        currentVersion: _versionDisplay,
-      ),
+      builder: (_) =>
+          _UpToDateDialog(result: result, currentVersion: _versionDisplay),
     );
   }
 
   @override
   void dispose() {
+    TeachingAuth.state.removeListener(_onAuth);
     developerOptionsEnabled.removeListener(_onDeveloperEnabled);
     FeatureGateService.instance.states.removeListener(_onFeatureGatesChanged);
     _usernameCtrl.dispose();
@@ -1101,10 +1161,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               ),
               const SizedBox(height: 20),
 
+              if (_authMessage.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(_authMessage),
+                ),
               // ---- ① 账号（无分组标题：头像与学号本身已足够说明）----
               _SettingsGroup(
                 padding: const EdgeInsets.all(20),
-                child: !_loaded
+                child: !_loaded || (_checkingAuth && !_loggedIn)
                     ? const SizedBox(
                         height: 84,
                         child: Center(
@@ -1132,11 +1197,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       '完整模式',
                       '程序将按照您的设置，为您开放查询、推送、分析自己学业状况的所有功能，使用不受限制。',
                     ),
-                    (
-                      'view',
-                      '仅查看与管理',
-                      '为不需要随时关注的用户提供仅手动查询与分析的功能，自动查询与推送将被禁用。',
-                    ),
+                    ('view', '仅查看与管理', '为不需要随时关注的用户提供仅手动查询与分析的功能，自动查询与推送将被禁用。'),
                   ])
                     _WorkModeTile(
                       title: mode.$2,
@@ -1175,10 +1236,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     const SizedBox(height: 24),
 
                     // ---- ④ 监控时间 ----
-                    _SectionTitle(
-                      title: '监控时间',
-                      icon: Icons.schedule_rounded,
-                    ),
+                    _SectionTitle(title: '监控时间', icon: Icons.schedule_rounded),
                     const SizedBox(height: 12),
                     _SettingsGroup(
                       padding: const EdgeInsets.all(20),
@@ -1282,8 +1340,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                           const SizedBox(height: 4),
                           _SettingsToggleItem(
                             title: '安全模式',
-                            subtitle:
-                                '在设定轮询间隔的 ±100 秒范围内随机取值查询，开启以降低账号被风控的风险。',
+                            subtitle: '在设定轮询间隔的 ±100 秒范围内随机取值查询，开启以降低账号被风控的风险。',
                             value: _safeMode,
                             onChanged: _onSafeModeChanged,
                           ),
@@ -1337,7 +1394,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
                     // ---- Android 专用：后台运行与通知权限引导 ----
                     if (Platform.isAndroid &&
-                        (featureEnabled(FeatureGateService.flag1090AutoGrades) ||
+                        (featureEnabled(
+                              FeatureGateService.flag1090AutoGrades,
+                            ) ||
                             featureEnabled(
                               FeatureGateService.flag1091AutoRank,
                             ) ||
@@ -1449,7 +1508,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                                                       ? 15
                                                                       : 12,
                                                                   color:
-                                                                      preview.computeLuminance() >
+                                                                      preview
+                                                                              .computeLuminance() >
                                                                           .45
                                                                       ? Colors
                                                                             .black
@@ -1770,9 +1830,7 @@ class _PreReleaseDialog extends StatelessWidget {
       contentPadding: compact
           ? const EdgeInsets.fromLTRB(20, 20, 20, 16)
           : null,
-      actionsPadding: compact
-          ? const EdgeInsets.fromLTRB(20, 0, 20, 16)
-          : null,
+      actionsPadding: compact ? const EdgeInsets.fromLTRB(20, 0, 20, 16) : null,
       // 底色跟随当前主题，避免浅色主题中的突兀白块。
       backgroundColor: Theme.of(context).colorScheme.surface,
       surfaceTintColor: Colors.transparent,
@@ -2123,15 +2181,9 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
       insetPadding: compact
           ? const EdgeInsets.symmetric(horizontal: 16, vertical: 20)
           : const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
-      titlePadding: compact
-          ? const EdgeInsets.fromLTRB(20, 20, 20, 10)
-          : null,
-      contentPadding: compact
-          ? const EdgeInsets.fromLTRB(20, 6, 20, 16)
-          : null,
-      actionsPadding: compact
-          ? const EdgeInsets.fromLTRB(20, 0, 20, 16)
-          : null,
+      titlePadding: compact ? const EdgeInsets.fromLTRB(20, 20, 20, 10) : null,
+      contentPadding: compact ? const EdgeInsets.fromLTRB(20, 6, 20, 16) : null,
+      actionsPadding: compact ? const EdgeInsets.fromLTRB(20, 0, 20, 16) : null,
       title: const Text('发现新版本'),
       content: SizedBox(
         width: compact ? double.maxFinite : null,
@@ -2425,10 +2477,7 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
 
 /// 当前已是最新版本弹窗：展示“当前已是最新版本”及当前版本的更新说明。
 class _UpToDateDialog extends StatelessWidget {
-  const _UpToDateDialog({
-    required this.result,
-    required this.currentVersion,
-  });
+  const _UpToDateDialog({required this.result, required this.currentVersion});
 
   final UpdateCheckResult result;
   final String currentVersion;
@@ -2448,15 +2497,9 @@ class _UpToDateDialog extends StatelessWidget {
       insetPadding: compact
           ? const EdgeInsets.symmetric(horizontal: 16, vertical: 20)
           : const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
-      titlePadding: compact
-          ? const EdgeInsets.fromLTRB(20, 20, 20, 10)
-          : null,
-      contentPadding: compact
-          ? const EdgeInsets.fromLTRB(20, 6, 20, 16)
-          : null,
-      actionsPadding: compact
-          ? const EdgeInsets.fromLTRB(20, 0, 20, 16)
-          : null,
+      titlePadding: compact ? const EdgeInsets.fromLTRB(20, 20, 20, 10) : null,
+      contentPadding: compact ? const EdgeInsets.fromLTRB(20, 6, 20, 16) : null,
+      actionsPadding: compact ? const EdgeInsets.fromLTRB(20, 0, 20, 16) : null,
       title: Row(
         children: [
           const Icon(

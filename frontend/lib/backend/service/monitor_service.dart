@@ -5,6 +5,7 @@
 /// 与本地缓存对比，检测变化后触发系统通知并广播事件。
 library;
 
+import '../auth/login_manager.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -24,9 +25,8 @@ import 'rank_service.dart';
 final AppLogger _logger = AppLogger('backend.service.monitor_service');
 
 /// 监控事件监听回调类型（同步或异步均可）。
-typedef MonitorEventListener = FutureOr<void> Function(
-  Map<String, dynamic> event,
-);
+typedef MonitorEventListener =
+    FutureOr<void> Function(Map<String, dynamic> event);
 
 /// 后台自动监控服务（进程内单例）。
 ///
@@ -44,9 +44,7 @@ class MonitorService {
   static final MonitorService instance = MonitorService._();
 
   /// 同一轮检测到出分并引起排名变化时，两次通知之间的间隔。
-  static const Duration rankNotificationDelayAfterGrades = Duration(
-    seconds: 5,
-  );
+  static const Duration rankNotificationDelayAfterGrades = Duration(seconds: 5);
 
   @visibleForTesting
   static Duration? testRankDelayOverride;
@@ -205,8 +203,8 @@ class MonitorService {
 
     final username = (settings['username'] ?? '').toString();
     final password = (settings['password'] ?? '').toString();
-    if (username.isEmpty || password.isEmpty) {
-      _logger.info('[后台任务] 无登录凭据，跳过检测');
+    if (TeachingAuth.paused || !TeachingAuth.canQuery(username, password)) {
+      _logger.info('[后台任务] 等待认证恢复或登录，跳过检测');
       return true;
     }
 
@@ -339,8 +337,8 @@ class MonitorService {
         }
 
         // 无凭据时跳过
-        if (username.isEmpty || password.isEmpty) {
-          _logger.info('[自动监控] 无登录凭据，等待 30s 后重试');
+        if (TeachingAuth.paused || !TeachingAuth.canQuery(username, password)) {
+          _logger.info('[自动监控] 等待认证恢复或登录，等待 30s 后重试');
           await _cancellableSleep(const Duration(seconds: 30), generation);
           continue;
         }
@@ -491,8 +489,10 @@ class MonitorService {
       _logger.info('[自动监控] 服务器返回 ${newGrades.length} 门课程');
 
       // 对比差异
-      final (newCourses, changedCourses) =
-          CacheStorage.diffGrades(oldGrades, newGrades);
+      final (newCourses, changedCourses) = CacheStorage.diffGrades(
+        oldGrades,
+        newGrades,
+      );
       _logger.info(
         '[自动监控] 对比结果: 新增 ${newCourses.length} 门, 变动 ${changedCourses.length} 门',
       );
@@ -622,7 +622,12 @@ class MonitorService {
     final minute = int.tryParse(parts[1]);
     final second = parts.length == 3 ? int.tryParse(parts[2]) : 0;
     if (hour == null || minute == null || second == null) return null;
-    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+    if (hour < 0 ||
+        hour > 23 ||
+        minute < 0 ||
+        minute > 59 ||
+        second < 0 ||
+        second > 59) {
       return null;
     }
     return hour * 3600 + minute * 60 + second;

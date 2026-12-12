@@ -535,6 +535,7 @@ class LocalBackend {
     if (method == 'POST' && path == '/api/welcome/complete') {
       final current = SettingsStorage.loadSettings();
       current['welcome_completed'] = true;
+      current.remove('password');
       SettingsStorage.saveSettings(current);
       return const LocalApiResponse(200, <String, dynamic>{'success': true});
     }
@@ -581,9 +582,13 @@ class LocalBackend {
     }
   }
 
-  HttpSession? _popCaptchaSession(String captchaId) {
+  HttpSession? _popCaptchaSession(String captchaId, String mode) {
     _purgeCaptchaSessions();
     final entry = _captchaSessions.remove(captchaId);
+    if (entry != null && entry.mode != mode) {
+      entry.session.close();
+      return null;
+    }
     return entry?.session;
   }
 
@@ -625,7 +630,7 @@ class LocalBackend {
       mode: mode,
       createdAt: DateTime.now(),
     );
-    _log.info('已下发验证码 (mode=$mode, id=${captchaId.substring(0, 8)})');
+    _log.info('已下发验证码 (mode=$mode)');
     return <String, dynamic>{
       'captcha_id': captchaId,
       'mode': mode,
@@ -680,17 +685,17 @@ class LocalBackend {
 
   Future<Map<String, dynamic>> _handleSessionStatus() async {
     _requireGate('Flag-1083', '会话恢复');
-    final session = HttpSession(trustEnv: false);
-    try {
-      final ok = await LoginManager.tryRestoreSession(session);
-      final payload = SessionStore.load() ?? <String, dynamic>{};
-      return <String, dynamic>{
-        'available': ok,
-        'login_mode': payload['login_mode']?.toString() ?? '',
-      };
-    } finally {
-      session.close();
-    }
+    final settings = SettingsStorage.loadSettings();
+    final user = settings['username']?.toString() ?? '';
+    await TeachingAuth.restoreStatus(
+      user,
+      settings['password']?.toString() ?? '',
+    );
+    return {
+      'available': TeachingAuth.state.value == AuthState.authenticated,
+      'state': TeachingAuth.state.value.name,
+      'login_mode': settings['login_mode'],
+    };
   }
 
   Future<Map<String, dynamic>> _handleLogin(Map<String, dynamic> body) async {
@@ -709,7 +714,7 @@ class LocalBackend {
 
     HttpSession? session;
     if (captchaId.isNotEmpty) {
-      session = _popCaptchaSession(captchaId);
+      session = _popCaptchaSession(captchaId, mode);
       if (session == null) {
         _log.warning('验证码已过期或不存在，重新建立会话');
       }
@@ -717,14 +722,15 @@ class LocalBackend {
     session ??= mode == 'cas' ? CasLogin.newSession() : JwLogin.newSession();
 
     try {
-      final actual = await LoginManager.loginByMode(
+      final actual = await TeachingAuth.signIn(
         session,
         username,
         password,
-        mode: mode,
-        captcha: captcha,
+        mode,
+        captcha,
+        body['remember_me'] == true,
       );
-      _log.info('用户 $username 登录成功（方式=$actual）');
+      _log.info('教务登录成功（方式=$actual）');
       return <String, dynamic>{
         'success': true,
         'message': '登录成功',
@@ -732,19 +738,19 @@ class LocalBackend {
         'captcha_required': false,
       };
     } on LoginError catch (e) {
-      _log.error('用户 $username 登录失败 [${e.kind}]: $e');
+      _log.error('教务登录失败 [${e.kind}]');
       throw LocalApiException(401, <String, dynamic>{
         'kind': e.kind,
         'message': e.userMessage,
-        'detail': e.toString(),
+        'detail': e.userMessage,
         'captcha_required':
             e.kind == LoginError.kindCaptchaRequired ||
             e.kind == LoginError.kindCaptchaInvalid,
         'mode': mode,
       });
     } catch (e) {
-      _log.error('用户 $username 登录失败: $e');
-      throw LocalApiException(401, e.toString());
+      _log.error('教务登录失败: ${e.runtimeType}');
+      throw LocalApiException(401, '登录未完成，请稍后重试');
     } finally {
       try {
         session.close();
@@ -770,6 +776,9 @@ class LocalBackend {
     SettingsStorage.saveSettings(current);
 
     try {
+      _purgeCaptchaSessions(forceAll: true);
+      TeachingAuth.reset();
+      SettingsStorage.forgetTemporary();
       SessionStore.clearSession();
       _log.info('退出登录：本地登录会话已清除');
     } catch (e) {
@@ -868,19 +877,14 @@ class LocalBackend {
       }
     }
 
-    final passwordChange = changed.remove('password');
-    changed.forEach((key, value) {
-      current[key] = value;
-    });
-    if (passwordChange != null) {
-      current['password'] = passwordChange.toString();
+    // 普通设置保存不得覆盖登录凭据。
+    for (final key in ['username', 'password', 'remember_me', 'login_mode']) {
+      changed.remove(key);
     }
-
+    current.remove('password');
+    current.addAll(changed);
     SettingsStorage.saveSettings(current);
-    _log.info(
-      '设置已更新: ${changed.keys.toList()}'
-      '${passwordChange != null ? ' + password' : ''}',
-    );
+    _log.info('设置已更新: ${changed.keys.toList()}');
 
     if (changed.containsKey('auto_start')) {
       try {
@@ -920,10 +924,13 @@ class LocalBackend {
       rawGates.forEach((k, v) {
         gates[k.toString()] = v == true;
       });
-      final unknown = gates.keys
-          .where((gid) => !FeatureGatesStorage.defaultGates.containsKey(gid))
-          .toList()
-        ..sort();
+      final unknown =
+          gates.keys
+              .where(
+                (gid) => !FeatureGatesStorage.defaultGates.containsKey(gid),
+              )
+              .toList()
+            ..sort();
       if (unknown.isNotEmpty) {
         throw LocalApiException(400, '未知的功能组编号：${unknown.join(', ')}');
       }
@@ -961,10 +968,11 @@ class LocalBackend {
       });
     }
 
-    final unknown = reqGates.keys
-        .where((gid) => !FeatureGatesStorage.defaultGates.containsKey(gid))
-        .toList()
-      ..sort();
+    final unknown =
+        reqGates.keys
+            .where((gid) => !FeatureGatesStorage.defaultGates.containsKey(gid))
+            .toList()
+          ..sort();
     if (unknown.isNotEmpty) {
       throw LocalApiException(400, '未知的功能组编号：${unknown.join(', ')}');
     }
@@ -1040,7 +1048,9 @@ class LocalBackend {
           gatesBlock: block,
           notices: currentSnap?.notices ?? const <TelemetryNotice>[],
         );
-        final encrypted = await TelemetryChannel.encryptActiveSnapshot(snapshot);
+        final encrypted = await TelemetryChannel.encryptActiveSnapshot(
+          snapshot,
+        );
         if (encrypted == null) {
           throw const MirrorPublishException('当前构建未启用加密发布通道');
         }
@@ -1279,11 +1289,7 @@ class LocalBackend {
     return records;
   }
 
-  Future<String> _buildNoticeBlock(
-    String kind,
-    String tag,
-    String body,
-  ) async {
+  Future<String> _buildNoticeBlock(String kind, String tag, String body) async {
     final digest = crypto.sha256.convert(utf8.encode(body.trim())).toString();
     final payload = 'gm-notice-v1\nkind=$kind\ntag=$tag\nsha256=$digest\n';
     final keyPair = await SigningKeysStorage.releasePrivateKey();
@@ -1367,7 +1373,9 @@ class LocalBackend {
           gatesBlock: currentSnap?.gatesBlock ?? '',
           notices: notices,
         );
-        final encrypted = await TelemetryChannel.encryptActiveSnapshot(snapshot);
+        final encrypted = await TelemetryChannel.encryptActiveSnapshot(
+          snapshot,
+        );
         if (encrypted == null) {
           throw const MirrorPublishException('当前构建未启用加密发布通道');
         }
@@ -1430,11 +1438,7 @@ class LocalBackend {
 
     record['status'] = '已发送';
     _appendNoticeRecord(record);
-    return <String, dynamic>{
-      'success': true,
-      'tag': tag,
-      'message': '通知已发送',
-    };
+    return <String, dynamic>{'success': true, 'tag': tag, 'message': '通知已发送'};
   }
 
   (bool, bool) _resolvePublishTargets(
@@ -1505,7 +1509,9 @@ class LocalBackend {
         RemoteChannelConfig.hasPublisher && mirrorToken.isNotEmpty;
     final target = (body['target'] ?? 'both').toString().trim().toLowerCase();
     final recallPrimary =
-        (target == 'primary' || target == 'both') && hasMirror && tag.isNotEmpty;
+        (target == 'primary' || target == 'both') &&
+        hasMirror &&
+        tag.isNotEmpty;
     final recallGithub =
         (target == 'github' || target == 'both') &&
         ghToken.isNotEmpty &&
@@ -1585,7 +1591,7 @@ class LocalBackend {
     final settings = SettingsStorage.loadSettings();
     final username = settings['username']?.toString() ?? '';
     final password = settings['password']?.toString() ?? '';
-    if (username.isEmpty || password.isEmpty) {
+    if (!TeachingAuth.canQuery(username, password)) {
       throw LocalApiException(400, '请先登录并保存凭据');
     }
 
@@ -1696,7 +1702,8 @@ class LocalBackend {
             final delay =
                 MonitorService.testRankDelayOverride ??
                 MonitorService.rankNotificationDelayAfterGrades;
-            final remaining = delay - DateTime.now().difference(gradesNotifiedAt);
+            final remaining =
+                delay - DateTime.now().difference(gradesNotifiedAt);
             if (remaining > Duration.zero) {
               unawaited(Future<void>.delayed(remaining, sendRank));
             } else {
@@ -1761,6 +1768,9 @@ class LocalBackend {
       if (MonitorService.instance.isRunning) {
         await MonitorService.instance.stop();
       }
+      _purgeCaptchaSessions(forceAll: true);
+      TeachingAuth.reset();
+      SettingsStorage.forgetTemporary();
       SessionStore.clearSession();
       CredentialsStorage.clearPassword();
       DeveloperAuthService.logout();

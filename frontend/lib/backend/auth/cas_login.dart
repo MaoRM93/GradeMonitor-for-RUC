@@ -222,7 +222,10 @@ class CasLogin {
 
     final rawLocation = resp.header('location') ?? '';
     if (!rawLocation.contains('ticket=')) {
-      throw LoginError(LoginError.kindSsoFailed, 'CAS 未下发 ticket: $rawLocation');
+      throw LoginError(
+        LoginError.kindSsoFailed,
+        'CAS 未下发 ticket: $rawLocation',
+      );
     }
     final ticketUrl = Uri.parse(loginUrl).resolve(rawLocation).toString();
 
@@ -244,8 +247,9 @@ class CasLogin {
     }
 
     var cookies = _applyJwCookies(session);
-    var missing =
-        _requiredJwCookies.where((n) => !cookies.contains(n)).toList();
+    var missing = _requiredJwCookies
+        .where((n) => !cookies.contains(n))
+        .toList();
     if (missing.isEmpty) {
       _logger.info('CAS 登录成功，jw cookies: $cookies');
       return;
@@ -300,13 +304,13 @@ class CasLogin {
         allowRedirects: true,
       );
     } catch (e) {
-      _logger.warning('静默续期请求失败: $e');
-      return false;
+      throw LoginError(LoginError.kindNetwork, '静默续期请求失败');
     }
 
     var cookies = _applyJwCookies(session);
-    var missing =
-        _requiredJwCookies.where((n) => !cookies.contains(n)).toList();
+    var missing = _requiredJwCookies
+        .where((n) => !cookies.contains(n))
+        .toList();
     if (missing.isEmpty) {
       _logger.info('CAS 静默续期成功，jw cookies: $cookies');
       return true;

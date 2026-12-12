@@ -1,6 +1,40 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <cstring>
+#include <dwmapi.h>
+
+namespace {
+void ApplySidebarBackdrop(HWND window) {
+  // DWMWA_SYSTEMBACKDROP_TYPE / DWMSBT_TRANSIENTWINDOW (desktop acrylic).
+  // Numeric constants also compile with the Windows 10 SDK.
+  constexpr DWORD backdrop_attribute = 38;
+  const int acrylic = 3;
+  const MARGINS glass = {-1, -1, -1, -1};
+  if (SUCCEEDED(DwmSetWindowAttribute(window, backdrop_attribute, &acrylic,
+                                      sizeof(acrylic)))) {
+    DwmExtendFrameIntoClientArea(window, &glass);
+    return;
+  }
+
+  // Older Windows 10 builds use the compositor accent policy.
+  struct Accent { int state; int flags; DWORD tint; int animation; };
+  struct Data { int attribute; void* value; SIZE_T size; };
+  using Apply = BOOL(WINAPI*)(HWND, Data*);
+  auto proc = GetProcAddress(GetModuleHandleW(L"user32.dll"),
+                             "SetWindowCompositionAttribute");
+  if (!proc) return;
+  Apply apply = nullptr;
+  static_assert(sizeof(apply) == sizeof(proc), "Unexpected pointer size");
+  std::memcpy(&apply, &proc, sizeof(apply));
+  Accent accent = {4, 0, 0x01808080, 0};
+  Data data = {19, &accent, sizeof(accent)};
+  if (!apply(window, &data)) {
+    accent.state = 3;
+    apply(window, &data);
+  }
+}
+}  // namespace
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -28,6 +62,7 @@ bool FlutterWindow::OnCreate() {
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
+    ApplySidebarBackdrop(GetHandle());
     this->Show();
   });
 
@@ -62,6 +97,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_DWMCOMPOSITIONCHANGED:
+    case WM_THEMECHANGED:
+      ApplySidebarBackdrop(hwnd);
+      break;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

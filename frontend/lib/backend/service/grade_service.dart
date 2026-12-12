@@ -7,10 +7,7 @@ library;
 
 import 'package:grademonitor/core/logger/app_logger.dart';
 
-import '../auth/cas_login.dart';
-import '../auth/jw_login.dart';
 import '../auth/login_manager.dart';
-import '../auth/session_store.dart';
 import '../utils/http_session.dart';
 
 final AppLogger _logger = AppLogger('backend.service.grade_service');
@@ -48,29 +45,9 @@ class GradeService {
   /// 教务网关 HTTP 200 内嵌的 401 失效错误码。
   static const String gateway401ErrorMessage = 'security.httpstatu.401.1006';
 
-  /// 后台无人值守场景默认使用的无验证码入口。
-  static const String backgroundDefaultMode = 'jw';
-
   final String username;
   final String password;
-  final String loginMode;
-
-  GradeService(this.username, this.password, {String loginMode = ''})
-      : loginMode = _resolveLoginMode(loginMode);
-
-  static String _resolveLoginMode(String rawMode) {
-    final trimmed = rawMode.trim();
-    if (trimmed.isEmpty) {
-      // 未显式指定时用后台安全入口：后台无人值守，不能选需要验证码的入口
-      return backgroundDefaultMode;
-    }
-    return LoginManager.normalizeMode(trimmed);
-  }
-
-  static String _snippet(String text, [int maxLen = 300]) {
-    if (text.length <= maxLen) return text;
-    return text.substring(0, maxLen);
-  }
+  GradeService(this.username, this.password);
 
   /// 判断异常是否属于"会话在服务端已失效"（可重登恢复）。
   ///
@@ -79,10 +56,10 @@ class GradeService {
   ///   （The Claim 'sid' value doesn't match the required one.）
   static bool isAuthFailure(Object exc) {
     if (exc is SessionExpiredException) return true;
-    final text = exc.toString();
-    return text.contains('401') ||
-        text.toLowerCase().contains('sid') ||
-        text.contains('Unauthorized');
+    return RegExp(
+      r"\b(?:HTTP|status:)\s*401\b|security\.httpstatu\.401\.1006|claim 'sid' value doesn't match",
+      caseSensitive: false,
+    ).hasMatch(exc.toString());
   }
 
   /// 构造单页成绩查询请求体。
@@ -179,17 +156,18 @@ class GradeService {
         _logger.error('API request failed at page $pageIndex: 401');
         throw SessionExpiredException(
           'API request failed with status: 401. '
-          'Response: ${_snippet(response.text)}',
+          '请稍后重试',
         );
       }
 
+      if (response.statusCode == 503) throw LoginError(kindMaintenance);
       if (response.statusCode != 200) {
         _logger.error(
           'API request failed at page $pageIndex: ${response.statusCode}',
         );
         throw Exception(
           'API request failed with status: ${response.statusCode}. '
-          'Response: ${_snippet(response.text)}',
+          '请稍后重试',
         );
       }
 
@@ -201,13 +179,17 @@ class GradeService {
       }
       final respJson = Map<String, dynamic>.from(decoded);
 
-      if (respJson['errorMessage'] == gateway401ErrorMessage) {
+      if (isAuthFailure(respJson['errorMessage'] ?? '') ||
+          isAuthFailure(respJson['errorCode'] ?? '')) {
         _logger.error('API returned 401 Unauthorized');
         throw const SessionExpiredException(
           'API returned 401 Unauthorized inside HTTP 200 payload.',
         );
       }
 
+      if (respJson['errorCode'] != null && respJson['errorCode'] != 'success') {
+        throw Exception('成绩查询失败，错误码 ${respJson["errorCode"]}');
+      }
       final rawPageData = respJson['data'];
       if (rawPageData is! List || rawPageData.isEmpty) {
         break;
@@ -252,83 +234,6 @@ class GradeService {
     return null;
   }
 
-  // ---------- 会话生命周期 ----------
-
-  HttpSession _newSessionForMode(String mode) {
-    return mode == 'cas' ? CasLogin.newSession() : JwLogin.newSession();
-  }
-
-  /// 创建并认证一个新的 [HttpSession]。
-  ///
-  /// 优先复用已保存的登录会话（省掉一次登录、也避开验证码）；
-  /// 失效时用凭据重新登录。
-  Future<HttpSession> _createSession({bool preferSaved = true}) async {
-    final session = _newSessionForMode(loginMode);
-    try {
-      if (preferSaved) {
-        final ensured = await LoginManager.ensureSession(
-          session,
-          username: username,
-          password: password,
-          mode: loginMode,
-        );
-        if (!ensured) {
-          throw const SessionExpiredException(
-            'Unable to establish authenticated session.',
-          );
-        }
-      } else {
-        await LoginManager.loginByMode(
-          session,
-          username,
-          password,
-          mode: loginMode,
-        );
-      }
-      return session;
-    } catch (_) {
-      try {
-        session.close();
-      } catch (_) {}
-      rethrow;
-    }
-  }
-
-  /// 丢弃落盘会话，强制用凭据重新登录（用于 401 自愈）。
-  ///
-  /// 若当前模式为需要验证码的 `cas`，自动回落到默认无验证码入口 `jw`。
-  Future<HttpSession> _reloginSession() async {
-    try {
-      SessionStore.clearSession();
-    } catch (e) {
-      _logger.warning('清除落盘会话失败（继续重登）: $e');
-    }
-
-    var mode = LoginManager.normalizeMode(loginMode);
-    if (mode == 'cas') {
-      _logger.info(
-        '后台重登：入口 $mode 需要验证码，回落默认入口 $backgroundDefaultMode',
-      );
-      mode = backgroundDefaultMode;
-    }
-
-    final session = _newSessionForMode(mode);
-    try {
-      await LoginManager.loginByMode(
-        session,
-        username,
-        password,
-        mode: mode,
-      );
-      return session;
-    } catch (_) {
-      try {
-        session.close();
-      } catch (_) {}
-      rethrow;
-    }
-  }
-
   // ---------- 高层查询接口 ----------
 
   /// 获取最新成绩，返回按课程号（`kth`）索引的字典。
@@ -355,28 +260,12 @@ class GradeService {
   /// session 已被清理，查询一路 401.1006。监控循环里异常只被记录，
   /// 于是通知静默失效。这里做一次自愈重登，避免整轮白跑。
   Future<Map<String, dynamic>> _fetchJsonWithRetry() async {
-    var session = await _createSession();
-    late Map<String, dynamic> result;
-    try {
-      try {
-        result = await fetchAllGrades(session);
-      } catch (e) {
-        if (!isAuthFailure(e)) {
-          rethrow;
-        }
-        _logger.warning('成绩查询遇认证失效，强制重登后重试一次: $e');
-        try {
-          session.close();
-        } catch (_) {}
-        session = await _reloginSession();
-        result = await fetchAllGrades(session);
-      }
-    } finally {
-      try {
-        session.close();
-      } catch (_) {}
-    }
-
+    final result = await TeachingAuth.query(
+      username,
+      password,
+      (s) => fetchAllGrades(s),
+      isAuthFailure,
+    );
     if (result['errorCode'] != 'success') {
       throw Exception("成绩 API 返回错误: ${result['errorMessage']}");
     }

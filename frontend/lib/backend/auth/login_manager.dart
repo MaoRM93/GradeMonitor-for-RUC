@@ -12,6 +12,8 @@
 library;
 
 import 'dart:async';
+import 'package:flutter/foundation.dart' show ValueNotifier;
+import '../storage/settings_storage.dart';
 import 'dart:io';
 
 import 'package:grademonitor/backend/auth/cas_login.dart';
@@ -91,18 +93,13 @@ class LoginError implements Exception {
   /// 技术细节（供日志与排查用）。
   final String detail;
 
-  LoginError(
-    this.kind, [
-    String detail = '',
-    String userMessage = '',
-  ])  : userMessage = userMessage.isNotEmpty
-            ? userMessage
-            : (userMessages[kind] ?? ''),
-        detail = detail.isNotEmpty
-            ? detail
-            : (userMessage.isNotEmpty
-                ? userMessage
-                : (userMessages[kind] ?? ''));
+  LoginError(this.kind, [String detail = '', String userMessage = ''])
+    : userMessage = userMessage.isNotEmpty
+          ? userMessage
+          : (userMessages[kind] ?? ''),
+      detail = detail.isNotEmpty
+          ? detail
+          : (userMessage.isNotEmpty ? userMessage : (userMessages[kind] ?? ''));
 
   /// 兼容别名：返回 [detail]。
   String get message => detail;
@@ -203,7 +200,9 @@ class LoginManager {
   static bool _looksLikeMaintenance(String text) {
     if (text.isEmpty) return false;
     final lowered = text.toLowerCase();
-    return _maintenanceHints.any((hint) => lowered.contains(hint.toLowerCase()));
+    return _maintenanceHints.any(
+      (hint) => lowered.contains(hint.toLowerCase()),
+    );
   }
 
   static bool _looksLikeSsoFailure(String text) {
@@ -215,10 +214,7 @@ class LoginManager {
   ///
   /// 返回命中的网关标识（域名或路径）；没命中返回空串。
   static String _offCampusGateway(HttpSessionResponse resp) {
-    final urls = <String>[
-      resp.url,
-      resp.header('location') ?? '',
-    ];
+    final urls = <String>[resp.url, resp.header('location') ?? ''];
     for (final url in urls) {
       final lowered = url.toLowerCase();
       for (final host in _offCampusHosts) {
@@ -272,9 +268,7 @@ class LoginManager {
         'authentication page shows maintenance notice.',
       );
     }
-    _logger.error(
-      '登录页结构异常（无 csrftoken），长度 ${resp.text.length}，最终 URL ${resp.url}',
-    );
+    _logger.error('登录页结构异常（无 csrftoken），长度 ${resp.text.length}');
     throw LoginError(
       LoginError.kindMaintenance,
       'csrftoken not found in the authentication page.',
@@ -293,7 +287,7 @@ class LoginManager {
       rethrow;
     } catch (e) {
       if (_isNetworkException(e)) {
-        _logger.error('连接教务系统失败: $e');
+        _logger.error('连接教务系统失败: ${e.runtimeType}');
         throw LoginError(LoginError.kindNetwork, 'request failed: $e');
       }
       rethrow;
@@ -330,10 +324,6 @@ class LoginManager {
 
     if (resp.statusCode != 302) {
       _logger.error('Unexpected status code: ${resp.statusCode}');
-      final bodyPreview =
-          resp.text.length > 500 ? resp.text.substring(0, 500) : resp.text;
-      _logger.error('Server response body: $bodyPreview');
-
       // 登录 POST 也可能被网关拦下（会话过期后 proxy 模式会跳登录页）
       final gateway = _offCampusGateway(resp);
       if (gateway.isNotEmpty) {
@@ -379,9 +369,7 @@ class LoginManager {
       );
     }
 
-    _logger.info(
-      'Authentication successful. Redirecting to OAuth2: $oauthAuthorizeUrl',
-    );
+    _logger.info('Authentication successful. Redirecting to OAuth2');
 
     final respOauth = await session.get(
       oauthAuthorizeUrl,
@@ -407,7 +395,9 @@ class LoginManager {
     }
 
     final callbackBase = jwCallbackUrl.split('?').first;
-    _logger.info('OAuth2 Code obtained. Establishing Session: $callbackBase...');
+    _logger.info(
+      'OAuth2 Code obtained. Establishing Session: $callbackBase...',
+    );
 
     final finalResp = await session.get(jwCallbackUrl, allowRedirects: true);
 
@@ -442,10 +432,7 @@ class LoginManager {
     // 凭据已通过但教务系统没发完整会话 —— 典型就是维护窗口
     if (_looksLikeMaintenance(finalResp.text)) {
       _logger.warning('教务系统返回维护提示页，本次登录无法建立会话');
-      throw LoginError(
-        LoginError.kindMaintenance,
-        '教务系统返回维护提示页，未能建立会话。',
-      );
+      throw LoginError(LoginError.kindMaintenance, '教务系统返回维护提示页，未能建立会话。');
     }
 
     throw LoginError(
@@ -461,7 +448,7 @@ class LoginManager {
   ///
   /// 返回实际使用的登录方式（`"jw"` / `"cas"` / `"vruc"`）。
   /// 失败抛出分类后的 [LoginError]。
-  static Future<String> loginByMode(
+  static Future<String> _loginByMode(
     HttpSession session,
     String username,
     String password, {
@@ -470,7 +457,7 @@ class LoginManager {
     bool rememberMe = true,
   }) async {
     final actual = normalizeMode(mode);
-    _logger.info('开始登录（方式=$actual, 用户=$username）');
+    _logger.info('开始登录（方式=$actual）');
 
     try {
       if (actual == modeJw) {
@@ -490,21 +477,10 @@ class LoginManager {
       rethrow;
     } catch (e) {
       if (_isNetworkException(e)) {
-        _logger.error('连接认证服务器失败: $e');
+        _logger.error('连接认证服务器失败: ${e.runtimeType}');
         throw LoginError(LoginError.kindNetwork, 'request failed: $e');
       }
       rethrow;
-    }
-
-    // 落盘会话，供监控循环与下次启动免登录复用
-    try {
-      SessionStore.saveSession(
-        session,
-        loginMode: actual,
-        username: username,
-      );
-    } catch (e) {
-      _logger.warning('会话持久化失败（不影响本次登录）: $e');
     }
 
     return actual;
@@ -517,19 +493,23 @@ class LoginManager {
   /// 2. jw token 本地未过期 → 向服务端探活确认
   /// 3. 服务端判定失效（如 401.1006 sid 不匹配）→ 用 CASTGC 静默续期
   /// 4. 都不行 → 返回 `false`，由调用方重新登录
-  static Future<bool> tryRestoreSession(HttpSession session) async {
+  static Future<bool> _tryRestoreSession(
+    HttpSession session,
+    String user,
+    bool renew,
+  ) async {
     final payload = SessionStore.load();
-    if (payload == null) {
+    if (!TeachingAuth.owns(user, payload)) {
       return false;
     }
 
     final restored = SessionStore.loadSession(session);
     final jwCookies = session.getCookieDict(domain: 'jw.ruc.edu.cn');
-    if (!restored || jwCookies.isEmpty) {
+    if (!restored || (jwCookies.isEmpty && !CasLogin.hasCastgc(session))) {
       return false;
     }
 
-    if (JwLogin.tokenValid(session)) {
+    if (!renew && JwLogin.tokenValid(session)) {
       // 本地 exp 通过，但必须再问一次服务端：会话可能已被提前清理
       final state = await JwLogin.probeSession(session);
       if (state == JwLogin.probeOk) {
@@ -540,8 +520,8 @@ class LoginManager {
         _logger.info('教务 token 本地未过期但服务端已失效，改用 CASTGC 静默续期');
       } else {
         // 网络异常等无法判定：保守沿用原会话，避免网络抖动时误踢用户
-        _logger.warning('会话探活无法判定（网络异常），暂时沿用已保存会话');
-        return true;
+        _logger.warning('会话探活无法判定（网络异常），保留原会话等待重试');
+        throw LoginError(kindNetwork, '探活暂不可用');
       }
     } else {
       _logger.info('教务 token 已过期，尝试用 CASTGC 静默续期');
@@ -553,122 +533,287 @@ class LoginManager {
         _logger.info('静默续期后探活仍判定失效，需要重新登录');
         return false;
       }
-      try {
-        SessionStore.saveSession(
-          session,
-          loginMode: (payload['login_mode'] ?? '').toString(),
-          username: (payload['username'] ?? '').toString(),
-        );
-      } catch (_) {}
+      if (state == JwLogin.probeError)
+        throw LoginError(kindNetwork, '教务续期验证暂不可用');
       return true;
     }
-
-    _logger.info('静默续期失败，需要重新登录');
     return false;
   }
+}
 
-  /// 确保 [session] 处于已认证可用状态：
-  /// 优先尝试恢复已保存会话（含探活与 CASTGC 静默续期），失败则使用凭据重新登录。
-  static Future<bool> ensureSession(
-    HttpSession session, {
-    required String username,
-    required String password,
-    String mode = defaultMode,
-  }) async {
-    if (await tryRestoreSession(session)) {
-      return true;
-    }
-    await loginByMode(session, username, password, mode: mode);
-    return true;
+enum AuthState {
+  signedOut,
+  authenticated,
+  refreshing,
+  offline,
+  captchaRequired,
+  credentialsInvalid,
+  serverMaintenance,
+  loginRequired,
+}
+
+/// A failed request can only renew the generation it actually used.
+class SessionFlight<T> {
+  int epoch = 0;
+  int version = 0;
+  T? current;
+  Future<T>? _pending;
+  void reset() {
+    epoch++;
+    version++;
+    current = null;
+    _pending = null;
   }
 
-  /// 为后台任务（成绩/排名/监控）创建一个已认证的 [HttpSession]。
-  ///
-  /// 优先复用落盘会话；失效时用给定凭据重新登录。
-  static Future<HttpSession> createAuthenticatedSession(
-    String username,
-    String password, {
-    String mode = defaultMode,
-    bool preferSaved = true,
-  }) async {
-    final actual = normalizeMode(mode);
-    final session =
-        actual == modeCas ? CasLogin.newSession() : JwLogin.newSession();
+  void check(int expected) {
+    if (epoch != expected) throw StateError('登录账号已切换，请重新查询');
+  }
 
-    if (preferSaved) {
-      final payload = SessionStore.load() ?? <String, dynamic>{};
-      final savedMode = (payload['login_mode'] ?? '').toString();
-      if (savedMode.isNotEmpty && await tryRestoreSession(session)) {
-        return session;
+  Future<T> run(Future<T> Function() work, {int? rejected}) {
+    final active = _pending;
+    if (active != null) return active;
+    if (current != null && rejected != version)
+      return Future.value(current as T);
+    final expected = epoch;
+    current = null;
+    return _pending = Future.sync(work)
+        .then((value) {
+          check(expected);
+          current = value;
+          version++;
+          return value;
+        })
+        .whenComplete(() {
+          if (epoch == expected) _pending = null;
+        });
+  }
+}
+
+class TeachingAuth {
+  static final _flight = SessionFlight<List<StoredCookie>>();
+  static final state = ValueNotifier(AuthState.signedOut);
+  static String? _account;
+  static DateTime? _retryAfter;
+  static LoginError? _blocked;
+  static bool _interactive = false;
+  static int get epoch => _flight.epoch;
+
+  static void reset() {
+    _flight.reset();
+    _account = null;
+    _blocked = null;
+    _retryAfter = null;
+    _interactive = false;
+    state.value = AuthState.signedOut;
+  }
+
+  static bool owns(String user, Map<String, dynamic>? data) =>
+      user.isNotEmpty && data?['username'] == user;
+
+  static bool get paused =>
+      _interactive ||
+      _blocked != null ||
+      (_retryAfter?.isAfter(DateTime.now()) ?? false);
+
+  static bool canQuery(String user, String password) =>
+      user.isNotEmpty &&
+      (password.isNotEmpty || owns(user, SessionStore.load()));
+
+  static Future<String> signIn(
+    HttpSession session,
+    String user,
+    String password,
+    String mode,
+    String captcha,
+    bool remember,
+  ) async {
+    if (_interactive) throw StateError('正在登录');
+    reset();
+    final expected = epoch;
+    _interactive = true;
+    state.value = AuthState.refreshing;
+    try {
+      final actual = await LoginManager._loginByMode(
+        session,
+        user,
+        password,
+        mode: mode,
+        captcha: captcha,
+        rememberMe: remember,
+      );
+      _flight.check(expected);
+      SettingsStorage.updateSettings({
+        'username': user,
+        'password': password,
+        'remember_me': remember,
+        'login_mode': actual,
+      });
+      SessionStore.clearSession();
+      SessionStore.memoryOnly = !remember;
+      _store(session, user, actual);
+      _account = user;
+      _flight.current = session.exportCookies();
+      state.value = AuthState.authenticated;
+      return actual;
+    } finally {
+      if (epoch == expected) {
+        _interactive = false;
+        if (state.value == AuthState.refreshing)
+          state.value = AuthState.loginRequired;
       }
     }
+  }
 
+  static void _store(HttpSession session, String user, String mode) {
+    if (!SessionStore.saveSession(session, loginMode: mode, username: user)) {
+      _logger.warning('会话仅在当前进程可用');
+    }
+  }
+
+  static Future<List<StoredCookie>> _restore(
+    String user,
+    String password,
+    int expected,
+    bool renew,
+  ) async {
+    final settings = SettingsStorage.loadSettings();
+    if (settings['username'] != user || user.isEmpty || _interactive) {
+      throw StateError('当前登录身份已变化');
+    }
+    if (_blocked != null) throw _blocked!;
+    if (_retryAfter?.isAfter(DateTime.now()) == true) {
+      throw LoginError(kindNetwork, '等待下次认证重试');
+    }
+    final mode = LoginManager.normalizeMode(settings['login_mode']?.toString());
+    final session = mode == 'cas'
+        ? CasLogin.newSession()
+        : JwLogin.newSession();
+    state.value = AuthState.refreshing;
     try {
-      await loginByMode(session, username, password, mode: actual);
-    } catch (_) {
-      try {
-        session.close();
-      } catch (_) {}
-      rethrow;
-    }
-
-    // 登录后立即探活：尽早暴露风控/多端顶号异常
-    final state = await JwLogin.probeSession(session);
-    if (state == JwLogin.probeExpired) {
-      _logger.warning('刚登录的会话探活即判定失效，本次查询可能失败');
-    }
-    return session;
-  }
-
-  /// 读取上次成功登录使用的方式（用于后台任务复用）。
-  static String savedLoginMode() {
-    final payload = SessionStore.load() ?? <String, dynamic>{};
-    return normalizeMode((payload['login_mode'] ?? '').toString());
-  }
-
-  /// 后台任务（成绩/排名/监控）应使用的登录入口。
-  ///
-  /// 后台无人值守，不能选固定需要验证码的入口（如 CAS）：
-  /// - 上次登录方式不需要验证码 → 沿用它
-  /// - 上次是 CAS 等需要验证码的入口 → 回落到默认入口（`jw`）
-  static String backgroundLoginMode() {
-    final saved = savedLoginMode();
-    if (saved.isNotEmpty && !modeNeedsCaptcha(saved)) {
-      return saved;
-    }
-    return defaultMode;
-  }
-
-  /// 丢弃落盘会话，用凭据强制重新登录（后台 401 自愈用）。
-  static Future<HttpSession> forceRelogin(
-    String username,
-    String password, {
-    String preferredMode = '',
-  }) async {
-    try {
-      SessionStore.clear();
+      final restored = await LoginManager._tryRestoreSession(
+        session,
+        user,
+        renew,
+      );
+      _flight.check(expected);
+      if (!restored) {
+        if (LoginManager.modeNeedsCaptcha(mode)) {
+          throw LoginError(kindCaptchaRequired, '请在设置中完成验证码登录');
+        }
+        if (password.isEmpty || settings['password'] != password) {
+          throw LoginError(kindSsoFailed, '请在设置中重新登录');
+        }
+        await LoginManager._loginByMode(session, user, password, mode: mode);
+        _flight.check(expected);
+      }
+      if (!restored ||
+          renew ||
+          session.getCookieDict(domain: 'cas.ruc.edu.cn').isNotEmpty) {
+        _store(session, user, mode);
+      }
+      state.value = AuthState.authenticated;
+      _logger.info('教务认证完成，渠道=$mode，恢复=$restored，续期=$renew');
+      return session.exportCookies();
     } catch (e) {
-      _logger.warning('清除落盘会话失败（继续重登）: $e');
-    }
-
-    var mode = normalizeMode(
-      preferredMode.isNotEmpty ? preferredMode : backgroundLoginMode(),
-    );
-    if (modeNeedsCaptcha(mode)) {
-      _logger.info('后台重登：入口 $mode 需要验证码，回落默认入口 $defaultMode');
-      mode = defaultMode;
-    }
-
-    final session =
-        mode == modeCas ? CasLogin.newSession() : JwLogin.newSession();
-    try {
-      await loginByMode(session, username, password, mode: mode);
-    } catch (_) {
-      try {
-        session.close();
-      } catch (_) {}
+      _flight.check(expected);
+      final kind = e is LoginError ? e.kind : kindNetwork;
+      state.value = switch (kind) {
+        kindCaptchaRequired || kindCaptchaInvalid => AuthState.captchaRequired,
+        kindBadCredentials || kindAccountLocked => AuthState.credentialsInvalid,
+        kindMaintenance => AuthState.serverMaintenance,
+        kindSsoFailed => AuthState.loginRequired,
+        _ => AuthState.offline,
+      };
+      if (e is LoginError &&
+          [
+            kindCaptchaRequired,
+            kindCaptchaInvalid,
+            kindBadCredentials,
+            kindAccountLocked,
+          ].contains(kind)) {
+        _blocked = e;
+      } else {
+        _retryAfter = DateTime.now().add(const Duration(seconds: 30));
+      }
+      _logger.warning('教务认证未完成，分类=$kind');
       rethrow;
+    } finally {
+      session.close();
     }
-    return session;
+  }
+
+  static Future<void> restoreStatus(String user, String password) async {
+    if (_interactive ||
+        ![
+          AuthState.signedOut,
+          AuthState.offline,
+          AuthState.serverMaintenance,
+        ].contains(state.value) ||
+        !owns(user, SessionStore.load()))
+      return;
+    final expected = epoch;
+    _account = user;
+    try {
+      await _flight.run(() => _restore(user, password, expected, false));
+    } on Object {
+      // 恢复失败已按类别发布给界面，保留本地会话。
+    }
+  }
+
+  static Future<T> query<T>(
+    String user,
+    String password,
+    Future<T> Function(HttpSession) fetch,
+    bool Function(Object) expired,
+  ) async {
+    if (_interactive ||
+        (_account != null && _account != user) ||
+        SettingsStorage.loadSettings()['username'] != user ||
+        user.isEmpty) {
+      throw StateError('登录状态已变化');
+    }
+    _account = user;
+    final expected = epoch;
+    int? rejected;
+    while (true) {
+      final cookies = await _flight.run(
+        () => _restore(user, password, expected, rejected != null),
+        rejected: rejected,
+      );
+      _flight.check(expected);
+      final version = _flight.version;
+      final session = JwLogin.newSession();
+      try {
+        session.importCookies(cookies);
+        final result = await fetch(session);
+        _flight.check(expected);
+        if (version == _flight.version && _flight.current != null)
+          state.value = AuthState.authenticated;
+        return result;
+      } catch (e) {
+        _flight.check(expected);
+        if (!expired(e)) {
+          if (version == _flight.version &&
+              e is LoginError &&
+              e.kind == kindMaintenance)
+            state.value = AuthState.serverMaintenance;
+          if (version == _flight.version &&
+              (e is SocketException || e is TimeoutException))
+            state.value = AuthState.offline;
+          rethrow;
+        }
+        if (rejected != null) {
+          if (version == _flight.version && _flight.current != null) {
+            _flight.current = null;
+            _blocked = LoginError(kindSsoFailed, '请重新登录');
+            state.value = AuthState.loginRequired;
+          }
+          rethrow;
+        }
+        rejected = version;
+      } finally {
+        session.close();
+      }
+    }
   }
 }

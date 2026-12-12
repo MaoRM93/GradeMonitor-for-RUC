@@ -301,8 +301,9 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
     String mode = 'jw',
     String captcha = '',
     String captchaId = '',
+    bool rememberMe = true,
   }) async {
-    _log.info('尝试登录: $username (方式=$mode)');
+    _log.info('尝试登录 (方式=$mode)');
     try {
       final resp = await _api.login(
         username,
@@ -310,24 +311,12 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
         mode: mode,
         captcha: captcha,
         captchaId: captchaId,
+        rememberMe: rememberMe,
       );
       final actualMode =
           (resp.data is Map ? resp.data['mode']?.toString() : null) ?? mode;
       _log.info('登录成功（方式=$actualMode）');
-      // 登录验证通过后立即把凭据交给后端安全存储（钥匙串/DPAPI）。
-      // 这是**唯一**会向后端提交密码的路径。
-      await _api.updateSettings({
-        'username': username,
-        'password': password,
-        'remember_me': true,
-        'login_mode': actualMode,
-      });
-      _log.info('凭据已交由后端安全存储保存');
-      return LoginResult(
-        success: true,
-        message: '登录验证成功，凭据已自动保存',
-        mode: actualMode,
-      );
+      return LoginResult(success: true, message: '登录验证成功', mode: actualMode);
     } on DioException catch (e) {
       _log.error('DioException: ${e.message}', e);
       // 连不上后端 / 超时，本质上都属于“网络不通”，统一用同一句文案，

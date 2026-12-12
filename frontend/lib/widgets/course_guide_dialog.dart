@@ -8,7 +8,8 @@ import 'toast_host.dart';
 class CourseGuideLinks {
   CourseGuideLinks._();
 
-  static const String kdocsUrl = 'https://365.kdocs.cn/l/cuvmSkqmEHOP';
+  static const String sharedDocumentUrl =
+      'https://mrm593-my.sharepoint.com/:x:/g/personal/admin_mrm593_onmicrosoft_com/cQqd1ERrnZVtT61jjehz7EQYEgUDY5DAO4yAESchzNpMzVZ9Kw';
   static const String campusUrl = 'https://rucommunity.cn';
   static const String offCampusUrl = 'https://out.rucommunity.cn';
 }
@@ -21,11 +22,7 @@ typedef CourseGuideUrlLauncher = Future<bool> Function(String url);
 /// - `dense: true` 用于仪表板标题行右侧，保持单行高度不撑高首屏；
 /// - `dense: false` 用于修读进度页顶部，与「查看培养方案」按钮保持一致视觉重量。
 class CourseGuideButton extends StatelessWidget {
-  const CourseGuideButton({
-    super.key,
-    this.dense = false,
-    this.urlLauncher,
-  });
+  const CourseGuideButton({super.key, this.dense = false, this.urlLauncher});
 
   final bool dense;
   final CourseGuideUrlLauncher? urlLauncher;
@@ -47,8 +44,7 @@ class CourseGuideButton extends StatelessWidget {
 
     return OutlinedButton.icon(
       style: style,
-      onPressed: () =>
-          showCourseGuideDialog(context, urlLauncher: urlLauncher),
+      onPressed: () => showCourseGuideDialog(context, urlLauncher: urlLauncher),
       icon: Icon(Icons.explore_outlined, size: dense ? 16 : 18),
       label: const Text('选课指南'),
     );
@@ -83,12 +79,6 @@ class _CourseGuideDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final warningBg = Color.alphaBlend(
-      AppTheme.warning.withValues(alpha: dark ? .14 : .10),
-      cs.surface,
-    );
-    final warningFg = dark ? const Color(0xFFFCD34D) : const Color(0xFF92400E);
-
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
       child: ConstrainedBox(
@@ -109,61 +99,29 @@ class _CourseGuideDialog extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               _GuideLinkTile(
-                icon: Icons.description_outlined,
-                title: '暂未被污染的高质量选课指南共享文档',
+                title: '共享文档副本',
                 borderRadius: AppShape.segmented(first: true, last: false),
-                onTap: () => _open(CourseGuideLinks.kdocsUrl),
+                onTap: () => _open(CourseGuideLinks.sharedDocumentUrl),
               ),
               const SizedBox(height: AppShape.gapInner),
               _GuideLinkTile(
-                icon: Icons.lan_outlined,
                 title: 'RUCourse 内网',
                 borderRadius: AppShape.segmented(first: false, last: false),
                 onTap: () => _open(CourseGuideLinks.campusUrl),
               ),
               const SizedBox(height: AppShape.gapInner),
               _GuideLinkTile(
-                icon: Icons.public_outlined,
                 title: 'RUCourse 校外',
                 borderRadius: AppShape.segmented(first: false, last: true),
                 onTap: () => _open(CourseGuideLinks.offCampusUrl),
               ),
               const SizedBox(height: 14),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: warningBg,
-                  borderRadius: AppShape.inner,
-                  border: Border.all(
-                    color: AppTheme.warning.withValues(alpha: dark ? .35 : .40),
-                  ),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 1),
-                      child: Icon(
-                        Icons.warning_amber_rounded,
-                        size: 16,
-                        color: warningFg,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '选课指南由其建立者独立运营，与本程序、本程序开发者无关。开发者不对这些内容作出任何质量承诺与责任承担。',
-                        style: TextStyle(
-                          fontSize: 12,
-                          height: 1.5,
-                          color: warningFg,
-                        ),
-                      ),
-                    ),
-                  ],
+              Text(
+                '选课指南由其建立者独立运营，与本程序、本程序开发者无关。开发者不对这些内容作出任何质量承诺与责任承担。',
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.5,
+                  color: dark ? Colors.grey.shade400 : Colors.grey.shade700,
                 ),
               ),
               const SizedBox(height: 16),
@@ -184,13 +142,11 @@ class _CourseGuideDialog extends StatelessWidget {
 
 class _GuideLinkTile extends StatelessWidget {
   const _GuideLinkTile({
-    required this.icon,
     required this.title,
     required this.borderRadius,
     required this.onTap,
   });
 
-  final IconData icon;
   final String title;
   final BorderRadius borderRadius;
   final VoidCallback onTap;
@@ -199,7 +155,6 @@ class _GuideLinkTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final fill = AppShape.groupFill(cs);
-    final iconBg = cs.primary.withValues(alpha: .12);
 
     return Material(
       color: fill,
@@ -212,17 +167,6 @@ class _GuideLinkTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
           child: Row(
             children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: iconBg,
-                  borderRadius: AppShape.inner,
-                ),
-                alignment: Alignment.center,
-                child: Icon(icon, size: 18, color: cs.primary),
-              ),
-              const SizedBox(width: 12),
               Expanded(
                 child: Text(
                   title,

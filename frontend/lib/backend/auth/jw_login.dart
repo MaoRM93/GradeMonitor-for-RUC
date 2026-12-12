@@ -76,18 +76,16 @@ class JwLogin {
   /// 失败时保守返回 `false`（当成不需要），让登录 POST 去给出真实错误。
   static Future<bool> captchaRequired(HttpSession session) async {
     final ts = DateTime.now().millisecondsSinceEpoch;
-    final url = '$secApi/kaptcha/check/must.json?resourceCode=resourceCode&t=$ts';
+    final url =
+        '$secApi/kaptcha/check/must.json?resourceCode=resourceCode&t=$ts';
     try {
-      final resp = await session.get(
-        url,
-        timeout: const Duration(seconds: 15),
-      );
+      final resp = await session.get(url, timeout: const Duration(seconds: 15));
       final payload = resp.json;
       final need = payload is Map && _isTruthy(payload['data']);
       _logger.info('教务系统登录是否需要验证码: $need');
       return need;
     } catch (e) {
-      _logger.warning('查询验证码要求失败（按不需要处理）: $e');
+      _logger.warning('查询验证码要求失败（按不需要处理）: ${e.runtimeType}');
       return false;
     }
   }
@@ -98,10 +96,7 @@ class JwLogin {
     final url =
         '$secApi/kaptcha?t=$ts'
         '&KAPTCHA-KEY-GENERATOR-REDIS=securityKaptchaRedisServiceAdapter';
-    final resp = await session.get(
-      url,
-      timeout: const Duration(seconds: 20),
-    );
+    final resp = await session.get(url, timeout: const Duration(seconds: 20));
     if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) {
       throw StateError('获取验证码失败: HTTP ${resp.statusCode}');
     }
@@ -116,17 +111,11 @@ class JwLogin {
   ) {
     final token = (data['token'] ?? '').toString();
     final rawAuthcode = data['authcode'];
-    final authcode =
-        (rawAuthcode != null && rawAuthcode.toString().isNotEmpty)
-            ? rawAuthcode.toString()
-            : username;
+    final authcode = (rawAuthcode != null && rawAuthcode.toString().isNotEmpty)
+        ? rawAuthcode.toString()
+        : username;
     if (token.isNotEmpty) {
-      session.setCookie(
-        'token',
-        token,
-        domain: 'jw.ruc.edu.cn',
-        path: '/',
-      );
+      session.setCookie('token', token, domain: 'jw.ruc.edu.cn', path: '/');
     }
     if (authcode.isNotEmpty) {
       session.setCookie(
@@ -160,10 +149,7 @@ class JwLogin {
 
     final need = await captchaRequired(session);
     if (need && captcha.isEmpty) {
-      throw LoginError(
-        LoginError.kindCaptchaRequired,
-        '教务系统本次登录需要验证码',
-      );
+      throw LoginError(LoginError.kindCaptchaRequired, '教务系统本次登录需要验证码');
     }
 
     final body = <String, dynamic>{
@@ -204,8 +190,9 @@ class JwLogin {
       }
       payload = Map<String, dynamic>.from(decoded);
     } catch (_) {
-      final preview =
-          resp.text.length > 200 ? resp.text.substring(0, 200) : resp.text;
+      final preview = resp.text.length > 200
+          ? resp.text.substring(0, 200)
+          : resp.text;
       throw LoginError(
         LoginError.kindMaintenance,
         '登录响应不是 JSON (HTTP ${resp.statusCode}): $preview',
@@ -216,11 +203,11 @@ class JwLogin {
     if (errorCode == 'success') {
       final rawData = payload['data'];
       if (rawData is! Map ||
-          (rawData['token'] == null ||
-              rawData['token'].toString().isEmpty)) {
+          (rawData['token'] == null || rawData['token'].toString().isEmpty)) {
         final summary = payload.toString();
-        final preview =
-            summary.length > 200 ? summary.substring(0, 200) : summary;
+        final preview = summary.length > 200
+            ? summary.substring(0, 200)
+            : summary;
         throw LoginError(
           LoginError.kindMaintenance,
           '登录成功但未返回 token: $preview',
@@ -229,9 +216,7 @@ class JwLogin {
       final data = Map<String, dynamic>.from(rawData);
       _applyTokens(session, data, username);
       final keys = session.getCookieDict(domain: 'jw.ruc.edu.cn').keys.toList();
-      _logger.info(
-        '教务系统直连登录成功 (userCodeType=ldap, cookies: $keys)',
-      );
+      _logger.info('教务系统直连登录成功 (userCodeType=ldap, cookies: $keys)');
       return;
     }
 
@@ -350,14 +335,14 @@ class JwLogin {
       );
     } catch (e) {
       if (_isNetworkException(e)) {
-        _logger.warning('会话探活请求失败（按无法判定处理）: $e');
+        _logger.warning('会话探活请求失败（按无法判定处理）: ${e.runtimeType}');
         return probeError;
       }
-      _logger.warning('会话探活异常（按无法判定处理）: $e');
+      _logger.warning('会话探活异常（按无法判定处理）: ${e.runtimeType}');
       return probeError;
     }
 
-    if (resp.statusCode == 401 || resp.statusCode == 403) {
+    if (resp.statusCode == 401) {
       _logger.info('会话探活：服务端返回 HTTP ${resp.statusCode}，判定会话已失效');
       return probeExpired;
     }
@@ -385,7 +370,10 @@ class JwLogin {
 
     // 401.1006 = "The Claim 'sid' value doesn't match the required one."
     if (errorCode.endsWith('401.1006') ||
-        errorMessage.toLowerCase().contains('sid')) {
+        errorMessage.endsWith('401.1006') ||
+        errorMessage.toLowerCase().contains(
+          "claim 'sid' value doesn't match",
+        )) {
       _logger.info('会话探活：服务端判定 sid 失效（$errorCode），需要续期');
       return probeExpired;
     }
@@ -411,7 +399,8 @@ class JwLogin {
     if (value == null) return false;
     if (value is bool) return value;
     if (value is num) return value != 0;
-    if (value is String) return value.isNotEmpty && value.toLowerCase() != 'false';
+    if (value is String)
+      return value.isNotEmpty && value.toLowerCase() != 'false';
     if (value is Iterable) return value.isNotEmpty;
     if (value is Map) return value.isNotEmpty;
     return true;

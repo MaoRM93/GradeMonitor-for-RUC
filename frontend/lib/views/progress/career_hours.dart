@@ -1,3 +1,4 @@
+import '../../backend/auth/login_manager.dart' show TeachingAuth;
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -10,6 +11,7 @@ import '../../core/service/feature_gate_service.dart';
 class CareerHours {
   static const _platform = 'https://career.ruc.edu.cn';
   static const _identity = 'https://v.ruc.edu.cn';
+  int? _epoch;
   String? _account;
   String? _token;
 
@@ -19,7 +21,9 @@ class CareerHours {
 
   Future<num?> query(BuildContext context, String account) async {
     if (!_enabled) return null;
-    if (_account != account) {
+    final expected = TeachingAuth.epoch;
+    if (_account != account || _epoch != expected) {
+      _epoch = expected;
       _account = account;
       _token = null;
     }
@@ -27,7 +31,10 @@ class CareerHours {
     if (token != null) {
       final session = HttpSession();
       try {
-        return await _hours(session, token);
+        final hours = await _hours(session, token);
+        return expected == TeachingAuth.epoch && _account == account
+            ? hours
+            : null;
       } on _CareerSessionExpired {
         _token = null;
       } finally {
@@ -39,7 +46,11 @@ class CareerHours {
       context: context,
       builder: (_) => _CareerLoginDialog(account: account),
     );
-    if (result == null || !_enabled || _account != account) return null;
+    if (expected != TeachingAuth.epoch ||
+        result == null ||
+        !_enabled ||
+        _account != account)
+      return null;
     _token = result.token;
     return result.hours;
   }

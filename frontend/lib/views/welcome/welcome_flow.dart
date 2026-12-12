@@ -103,6 +103,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
 
   // ---- 登录入口选择页 ----
   List<LoginMode> _loginModes = const [];
+  bool _rememberMe = true;
   String _loginMode = 'cas';
   bool _modesLoading = false;
   bool _modesLoaded = false;
@@ -458,11 +459,17 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
   /// 拉取一张新验证码（切换入口 / 验证失败 / 用户点击刷新）
   Future<void> _refreshCaptcha() async {
     if (_captchaLoading) return;
+    final requestedMode = _loginMode;
     setState(() => _captchaLoading = true);
     final result = await ref
         .read(settingsProvider.notifier)
         .fetchLoginCaptcha(_loginMode);
     if (!mounted) return;
+    if (requestedMode != _loginMode) {
+      setState(() => _captchaLoading = false);
+      if (_showCaptcha) _refreshCaptcha();
+      return;
+    }
     setState(() {
       _captchaLoading = false;
       if (result != null) {
@@ -500,6 +507,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
               mode: _loginMode,
               captcha: _captchaCtrl.text.trim(),
               captchaId: _captchaId,
+              rememberMe: _rememberMe,
             );
         if (!mounted) return;
         setState(() => _verifying = false);
@@ -556,9 +564,9 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
     final updated = current.copyWith(
       username: _usernameCtrl.text.trim(),
       // Flag-1042 被关闭时账号页会被跳过，不能伪造“已有密码”状态。
-      hasPassword: _usernameCtrl.text.trim().isNotEmpty,
-      // 密码始终记住（曾有的"记住密码"开关已移除）
-      rememberMe: true,
+      hasPassword: _rememberMe && _usernameCtrl.text.trim().isNotEmpty,
+      // 与本次登录使用的持久化选项保持一致
+      rememberMe: _rememberMe,
       loginMode: _loginMode,
       autoMonitorEnabled: _autoMonitor,
       rankMonitorEnabled: _rankMonitor,
@@ -623,69 +631,70 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                   child: Padding(
                     padding: EdgeInsets.only(top: topInset),
                     child: Column(
-                    children: [
-                      // 顶部返回区（欢迎页不显示返回）
-                      SizedBox(height: 40, child: _buildBackRow(cs)),
-                      if (compact) const SizedBox(height: 16),
-                      // 页面内容按流程方向横向交接；背景动画隔离在独立重绘层中，
-                      // 避免内容输入或倒计时触发整页反复绘制。
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.topCenter,
-                          child: SizedBox(
-                            width: double.infinity,
-                            child: AnimatedSize(
-                              duration: const Duration(milliseconds: 440),
-                              curve: Curves.easeInOutCubic,
-                              alignment: Alignment.topCenter,
-                              child: AnimatedBuilder(
-                                animation: _pageMotionController,
-                                child: RepaintBoundary(
-                                  child: KeyedSubtree(
-                                    key: ValueKey(_page),
-                                    child: _buildPage(cs),
+                      children: [
+                        // 顶部返回区（欢迎页不显示返回）
+                        SizedBox(height: 40, child: _buildBackRow(cs)),
+                        if (compact) const SizedBox(height: 16),
+                        // 页面内容按流程方向横向交接；背景动画隔离在独立重绘层中，
+                        // 避免内容输入或倒计时触发整页反复绘制。
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.topCenter,
+                            child: SizedBox(
+                              width: double.infinity,
+                              child: AnimatedSize(
+                                duration: const Duration(milliseconds: 440),
+                                curve: Curves.easeInOutCubic,
+                                alignment: Alignment.topCenter,
+                                child: AnimatedBuilder(
+                                  animation: _pageMotionController,
+                                  child: RepaintBoundary(
+                                    child: KeyedSubtree(
+                                      key: ValueKey(_page),
+                                      child: _buildPage(cs),
+                                    ),
                                   ),
+                                  builder: (context, child) {
+                                    final t = _pageMotionController.value;
+                                    final progress = Curves.easeOutCubic
+                                        .transform(t);
+                                    final direction = _transitionDirection
+                                        .toDouble();
+                                    final offset = switch (_pageMotion) {
+                                      _WelcomePageMotion.exiting => Offset(
+                                        -.10 * direction * progress,
+                                        0,
+                                      ),
+                                      _WelcomePageMotion.entering => Offset(
+                                        .10 * direction * (1 - progress),
+                                        0,
+                                      ),
+                                      _WelcomePageMotion.idle => Offset.zero,
+                                    };
+                                    final opacity = switch (_pageMotion) {
+                                      _WelcomePageMotion.exiting =>
+                                        1 - progress,
+                                      _WelcomePageMotion.entering => progress,
+                                      _WelcomePageMotion.idle => 1.0,
+                                    };
+                                    return Opacity(
+                                      opacity: opacity,
+                                      child: FractionalTranslation(
+                                        translation: offset,
+                                        child: child,
+                                      ),
+                                    );
+                                  },
                                 ),
-                                builder: (context, child) {
-                                  final t = _pageMotionController.value;
-                                  final progress = Curves.easeOutCubic
-                                      .transform(t);
-                                  final direction = _transitionDirection
-                                      .toDouble();
-                                  final offset = switch (_pageMotion) {
-                                    _WelcomePageMotion.exiting => Offset(
-                                      -.10 * direction * progress,
-                                      0,
-                                    ),
-                                    _WelcomePageMotion.entering => Offset(
-                                      .10 * direction * (1 - progress),
-                                      0,
-                                    ),
-                                    _WelcomePageMotion.idle => Offset.zero,
-                                  };
-                                  final opacity = switch (_pageMotion) {
-                                    _WelcomePageMotion.exiting => 1 - progress,
-                                    _WelcomePageMotion.entering => progress,
-                                    _WelcomePageMotion.idle => 1.0,
-                                  };
-                                  return Opacity(
-                                    opacity: opacity,
-                                    child: FractionalTranslation(
-                                      translation: offset,
-                                      child: child,
-                                    ),
-                                  );
-                                },
                               ),
                             ),
                           ),
                         ),
-                      ),
-                      // 底部：主按钮（无圆点进度条）
-                      _buildBottomBar(cs),
-                    ],
+                        // 底部：主按钮（无圆点进度条）
+                        _buildBottomBar(cs),
+                      ],
+                    ),
                   ),
-                ),
                 ),
               ],
             ),
@@ -908,9 +917,10 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
           switchInCurve: const Cubic(.16, .88, .24, 1),
           switchOutCurve: Curves.easeInCubic,
           transitionBuilder: (child, animation) {
-            final scale = Tween<double>(begin: .96, end: 1.0).animate(
-              animation,
-            );
+            final scale = Tween<double>(
+              begin: .96,
+              end: 1.0,
+            ).animate(animation);
             final slide = Tween<Offset>(
               begin: const Offset(0, .08),
               end: Offset.zero,
@@ -1424,7 +1434,16 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                 ),
               ),
             ),
-            // 密码始终保存（记住密码），无需用户勾选
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: const Text('记住我，允许重启后继续监控'),
+              value: _rememberMe,
+              onChanged: _verifying
+                  ? null
+                  : (v) => setState(() => _rememberMe = v ?? false),
+            ),
 
             // 需要验证码的入口（或教务系统触发风控时）才显示
             if (_showCaptcha) ...[
@@ -2116,7 +2135,6 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
       ),
     );
   }
-
 }
 
 class _WelcomeAtmosphere extends StatelessWidget {

@@ -7,10 +7,7 @@ library;
 
 import 'package:grademonitor/core/logger/app_logger.dart';
 
-import '../auth/cas_login.dart';
-import '../auth/jw_login.dart';
 import '../auth/login_manager.dart';
-import '../auth/session_store.dart';
 import '../utils/http_session.dart';
 import 'grade_service.dart';
 
@@ -42,29 +39,9 @@ class RankService {
       '2025-2026-2,2025-2026-1,'
       '2024-2025-4,2024-2025-2,2024-2025-1';
 
-  /// 后台无人值守场景默认使用的无验证码入口。
-  static const String backgroundDefaultMode = 'jw';
-
   final String username;
   final String password;
-  final String loginMode;
-
-  RankService(this.username, this.password, {String loginMode = ''})
-      : loginMode = _resolveLoginMode(loginMode);
-
-  static String _resolveLoginMode(String rawMode) {
-    final trimmed = rawMode.trim();
-    if (trimmed.isEmpty) {
-      // 未显式指定时用后台安全入口（避免落到需要验证码的 CAS 上）
-      return backgroundDefaultMode;
-    }
-    return LoginManager.normalizeMode(trimmed);
-  }
-
-  static String _snippet(String text, [int maxLen = 300]) {
-    if (text.length <= maxLen) return text;
-    return text.substring(0, maxLen);
-  }
+  RankService(this.username, this.password);
 
   /// 解析单条原始排名记录为统一结构。
   static Map<String, dynamic> parseRankInfo(Map<String, dynamic> rankInfo) {
@@ -168,17 +145,18 @@ class RankService {
       _logger.error('Rank API request failed with status: 401');
       throw SessionExpiredException(
         'Rank API request failed with status: 401. '
-        'Response: ${_snippet(response.text)}',
+        '请重新验证会话',
       );
     }
 
+    if (response.statusCode == 503) throw LoginError(kindMaintenance);
     if (response.statusCode != 200) {
       _logger.error(
         'Rank API request failed with status: ${response.statusCode}',
       );
       throw Exception(
         'Rank API request failed with status: '
-        '${response.statusCode}. Response: ${_snippet(response.text)}',
+        '${response.statusCode}',
       );
     }
 
@@ -193,7 +171,8 @@ class RankService {
     if (respJson['errorCode'] != 'success') {
       final errMsg = respJson['errorMessage'];
       _logger.error('Rank API returned error: $errMsg');
-      if (errMsg == GradeService.gateway401ErrorMessage) {
+      if (GradeService.isAuthFailure(errMsg ?? '') ||
+          GradeService.isAuthFailure(respJson['errorCode'] ?? '')) {
         throw SessionExpiredException('Rank API returned error: $errMsg');
       }
       throw Exception('Rank API returned error: $errMsg');
@@ -218,78 +197,6 @@ class RankService {
     return parseRankInfo(rankInfo);
   }
 
-  // ---------- 会话生命周期 ----------
-
-  HttpSession _newSessionForMode(String mode) {
-    return mode == 'cas' ? CasLogin.newSession() : JwLogin.newSession();
-  }
-
-  /// 创建并认证一个新的 [HttpSession]（优先复用已保存会话）。
-  Future<HttpSession> _createSession({bool preferSaved = true}) async {
-    final session = _newSessionForMode(loginMode);
-    try {
-      if (preferSaved) {
-        final ensured = await LoginManager.ensureSession(
-          session,
-          username: username,
-          password: password,
-          mode: loginMode,
-        );
-        if (!ensured) {
-          throw const SessionExpiredException(
-            'Unable to establish authenticated session.',
-          );
-        }
-      } else {
-        await LoginManager.loginByMode(
-          session,
-          username,
-          password,
-          mode: loginMode,
-        );
-      }
-      return session;
-    } catch (_) {
-      try {
-        session.close();
-      } catch (_) {}
-      rethrow;
-    }
-  }
-
-  /// 丢弃落盘会话，强制用凭据重新登录（用于 401 自愈）。
-  Future<HttpSession> _reloginSession() async {
-    try {
-      SessionStore.clearSession();
-    } catch (e) {
-      _logger.warning('清除落盘会话失败（继续重登）: $e');
-    }
-
-    var mode = LoginManager.normalizeMode(loginMode);
-    if (mode == 'cas') {
-      _logger.info(
-        '后台重登：入口 $mode 需要验证码，回落默认入口 $backgroundDefaultMode',
-      );
-      mode = backgroundDefaultMode;
-    }
-
-    final session = _newSessionForMode(mode);
-    try {
-      await LoginManager.loginByMode(
-        session,
-        username,
-        password,
-        mode: mode,
-      );
-      return session;
-    } catch (_) {
-      try {
-        session.close();
-      } catch (_) {}
-      rethrow;
-    }
-  }
-
   // ---------- 高层查询接口 ----------
 
   /// 获取最新排名信息。
@@ -300,35 +207,16 @@ class RankService {
   Future<Map<String, dynamic>?> fetchLatestRank({
     List<String>? semesters,
   }) async {
-    var session = await _createSession();
-    try {
+    return TeachingAuth.query(username, password, (session) async {
       if (semesters != null && semesters.isNotEmpty) {
         try {
           return await fetchRank(session, semesters: semesters);
         } catch (e) {
-          _logger.warning('动态学期列表查询被拒($e)，回退历史列表重试');
+          if (e is LoginError || GradeService.isAuthFailure(e)) rethrow;
+          _logger.warning('动态学期查询失败，尝试历史列表');
         }
       }
-
-      try {
-        return await fetchRank(session);
-      } catch (e) {
-        // 服务端会话失效（401.1006）→ 强制重登后重试一次，
-        // 否则监控循环整轮白跑（2026-11-07 真机故障）
-        if (!GradeService.isAuthFailure(e)) {
-          rethrow;
-        }
-        _logger.warning('排名查询遇认证失效，强制重登后重试一次: $e');
-        try {
-          session.close();
-        } catch (_) {}
-        session = await _reloginSession();
-        return await fetchRank(session);
-      }
-    } finally {
-      try {
-        session.close();
-      } catch (_) {}
-    }
+      return fetchRank(session);
+    }, GradeService.isAuthFailure);
   }
 }

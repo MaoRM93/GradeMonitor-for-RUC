@@ -20,6 +20,13 @@ class SettingsStorage {
   SettingsStorage._();
 
   /// 绝不写入 `settings.json` 的敏感字段。
+  static String? _temporaryPassword;
+  static String? _temporaryUser;
+  static void forgetTemporary() {
+    _temporaryPassword = null;
+    _temporaryUser = null;
+  }
+
   static const Set<String> _secretKeys = <String>{'password'};
 
   /// 已废弃字段：旧版本用于开发者门禁，读取时丢弃，不再写回。
@@ -31,25 +38,25 @@ class SettingsStorage {
 
   /// 默认设置（每次访问返回新副本；`password` 仅为内存占位，不落盘）。
   static Map<String, dynamic> get defaultSettings => <String, dynamic>{
-        'username': '',
-        'password': '',
-        'remember_me': false,
-        'login_mode': 'cas',
-        'notify_mode': '详细',
-        'start_time': '08:00',
-        'end_time': '23:00',
-        'interval_seconds': 300,
-        'auto_start': false,
-        'auto_monitor_enabled': false,
-        'rank_monitor_enabled': false,
-        'show_menubar_icon': true,
-        'no_auto_query': false,
-        'work_mode': 'full',
-        'hide_unknown_courses': true,
-        'random_interval_enabled': true,
-        'welcome_completed': false,
-        'show_welcome_always': false,
-      };
+    'username': '',
+    'password': '',
+    'remember_me': false,
+    'login_mode': 'cas',
+    'notify_mode': '详细',
+    'start_time': '08:00',
+    'end_time': '23:00',
+    'interval_seconds': 300,
+    'auto_start': false,
+    'auto_monitor_enabled': false,
+    'rank_monitor_enabled': false,
+    'show_menubar_icon': true,
+    'no_auto_query': false,
+    'work_mode': 'full',
+    'hide_unknown_courses': true,
+    'random_interval_enabled': true,
+    'welcome_completed': false,
+    'show_welcome_always': false,
+  };
 
   /// 读取 `settings.json` 原始内容（不做密码回填）。
   static Map<String, dynamic> _readRaw() {
@@ -108,7 +115,10 @@ class SettingsStorage {
       data[key] = entry.value;
     }
 
-    data['password'] = CredentialsStorage.loadPassword() ?? '';
+    data['password'] =
+        _temporaryUser != null && data['username'] == _temporaryUser
+        ? _temporaryPassword
+        : CredentialsStorage.loadPassword() ?? '';
     _logger.debug('Settings loaded successfully');
     return data;
   }
@@ -131,8 +141,17 @@ class SettingsStorage {
     if (settings.containsKey('password')) {
       final password = settings['password'];
       if (password is String) {
-        if (password.isNotEmpty) {
-          CredentialsStorage.savePassword(password);
+        forgetTemporary();
+        if (password.isNotEmpty && settings['remember_me'] == false) {
+          CredentialsStorage.clearPassword();
+          _temporaryUser = settings['username'] as String?;
+          _temporaryPassword = password;
+        } else if (password.isNotEmpty) {
+          if (!CredentialsStorage.savePassword(password)) {
+            CredentialsStorage.clearPassword();
+            _temporaryUser = settings['username'] as String?;
+            _temporaryPassword = password;
+          }
         } else {
           CredentialsStorage.clearPassword();
         }

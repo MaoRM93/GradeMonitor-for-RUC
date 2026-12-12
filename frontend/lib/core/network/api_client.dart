@@ -86,6 +86,12 @@ class ApiClient {
 
   /// 需要脱敏的字段名（登录密码不应以任何形式落盘到日志）
   static const Set<String> _secretKeys = {
+    'username',
+    'captcha',
+    'cookie',
+    'authorization',
+    'ticket',
+    'authcode',
     'password',
     'token',
     'url',
@@ -143,6 +149,7 @@ class ApiClient {
     String mode = 'jw',
     String captcha = '',
     String captchaId = '',
+    bool rememberMe = true,
   }) async {
     final resp = await dio.post(
       ApiPath.login,
@@ -152,6 +159,7 @@ class ApiClient {
         'mode': mode,
         'captcha': captcha,
         'captcha_id': captchaId,
+        'remember_me': rememberMe,
       },
     );
     // 全局 validateStatus 放行了 4xx，这里必须手动把失败状态转为异常，
@@ -337,13 +345,11 @@ class ApiClient {
 
   Future<Response> getDeveloperNotices() => dio.get(ApiPath.developerNotices);
 
-  Future<Response> recallDeveloperNotice(
-    String id, {
-    String target = 'both',
-  }) => dio.post(
-    '${ApiPath.developerNotices}/$id/recall',
-    data: {'target': target},
-  );
+  Future<Response> recallDeveloperNotice(String id, {String target = 'both'}) =>
+      dio.post(
+        '${ApiPath.developerNotices}/$id/recall',
+        data: {'target': target},
+      );
 
   /// 打开培养方案。
   ///

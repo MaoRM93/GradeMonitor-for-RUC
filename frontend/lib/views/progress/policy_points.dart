@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:html/parser.dart' as html;
 
 import '../../backend/auth/cas_login.dart';
+import '../../backend/auth/login_manager.dart';
+import '../../backend/auth/session_store.dart';
 import '../../backend/utils/http_session.dart';
 import '../../core/service/feature_gate_service.dart';
 import 'career_hours.dart';
@@ -12,6 +14,7 @@ typedef PolicyScores = ({int lecture, int seminar});
 
 class PolicyPoints {
   static const _origin = 'https://xwzx.ruc.edu.cn';
+  int? _epoch;
   var _session = CasLogin.newSession();
   String? _sessionAccount;
 
@@ -24,18 +27,25 @@ class PolicyPoints {
   Future<PolicyScores?> query(BuildContext context, String account) async {
     if (!_enabled) return null;
     if (account.isEmpty) throw StateError('请先登录 GradeMonitor');
-    if (_sessionAccount != account) {
+    if (_sessionAccount != account || _epoch != TeachingAuth.epoch) {
+      _epoch = TeachingAuth.epoch;
       _session.close();
       _session = CasLogin.newSession();
       _sessionAccount = account;
+      if (TeachingAuth.owns(account, SessionStore.load())) {
+        SessionStore.applyToSession(_session, CasLogin.casHost);
+      }
     }
+    final expected = TeachingAuth.epoch;
     final scores = await _fetch(account);
+    if (expected != TeachingAuth.epoch) return null;
     if (scores != null || !context.mounted || !_enabled) return scores;
-    return showDialog<PolicyScores>(
+    final result = await showDialog<PolicyScores>(
       context: context,
       barrierDismissible: false,
       builder: (_) => _PolicyLogin(points: this, account: account),
     );
+    return expected == TeachingAuth.epoch ? result : null;
   }
 
   Future<PolicyScores?> _fetch(String account) async {

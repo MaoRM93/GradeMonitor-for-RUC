@@ -127,7 +127,7 @@ void main() async {
         minimumSize: windowSize.minimum,
         center: true,
         titleBarStyle: TitleBarStyle.hidden,
-        // Windows 的透明渐变策略会覆盖原生 Acrylic，交给 runner 统一设置。
+        // Windows 不设置透明窗口背景，避免触发窗口插件的背景模糊效果。
         backgroundColor: Platform.isWindows ? null : Colors.transparent,
       ),
       // 回调中不调用 show()，等首帧渲染后再显示，避免黑屏

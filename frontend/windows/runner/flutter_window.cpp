@@ -1,48 +1,6 @@
 #include "flutter_window.h"
 
 #include <optional>
-#include <cstring>
-#include <dwmapi.h>
-
-namespace {
-constexpr UINT kRefreshBackdrop = WM_APP + 0x4A;
-
-// Let window_manager finish changing the frame before restoring the backdrop.
-void ScheduleBackdrop(HWND window) {
-  PostMessageW(window, kRefreshBackdrop, 0, 0);
-}
-
-bool ApplyAccent(HWND window) {
-  struct Accent { int state; int flags; DWORD tint; int animation; };
-  struct Data { int attribute; void* value; SIZE_T size; };
-  using Apply = BOOL(WINAPI*)(HWND, Data*);
-  auto proc = GetProcAddress(GetModuleHandleW(L"user32.dll"),
-                             "SetWindowCompositionAttribute");
-  if (!proc) return false;
-  Apply apply = nullptr;
-  static_assert(sizeof(apply) == sizeof(proc), "Unexpected pointer size");
-  std::memcpy(&apply, &proc, sizeof(apply));
-  // Use a low-opacity neutral tint. An alpha of zero disables acrylic.
-  Accent accent = {4, 0, 0x18808080, 0};
-  Data data = {19, &accent, sizeof(accent)};
-  return apply(window, &data) != FALSE;
-}
-
-void ApplySidebarBackdrop(HWND window) {
-  const MARGINS glass = {-1, -1, -1, -1};
-  DwmExtendFrameIntoClientArea(window, &glass);
-  // Apply the accent directly on the host HWND. A successful system backdrop
-  // attribute alone does not guarantee visible blur behind a Flutter child.
-  if (ApplyAccent(window)) return;
-
-  constexpr DWORD backdrop_attribute = 38;  // DWMWA_SYSTEMBACKDROP_TYPE
-  const int acrylic = 3;  // DWMSBT_TRANSIENTWINDOW
-  if (FAILED(DwmSetWindowAttribute(window, backdrop_attribute, &acrylic,
-                                   sizeof(acrylic)))) {
-    OutputDebugStringW(L"GradeMonitor: acrylic unavailable\n");
-  }
-}
-}  // namespace
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -71,7 +29,6 @@ bool FlutterWindow::OnCreate() {
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
-    ScheduleBackdrop(GetHandle());
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -94,16 +51,6 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
-  if (message == kRefreshBackdrop) {
-    ApplySidebarBackdrop(hwnd);
-    return 0;
-  }
-  if (message == WM_DWMCOMPOSITIONCHANGED || message == WM_THEMECHANGED ||
-      message == WM_SETTINGCHANGE || message == WM_STYLECHANGED ||
-      (message == WM_SHOWWINDOW && wparam)) {
-    ScheduleBackdrop(hwnd);
-  }
-
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

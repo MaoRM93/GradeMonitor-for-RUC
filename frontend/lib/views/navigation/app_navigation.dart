@@ -82,6 +82,19 @@ class _LogoColorMapper extends ColorMapper {
   }
 }
 
+/// 桌面侧栏是否启用透明玻璃表面。
+///
+/// 仅 macOS 使用原生 NSVisualEffectView 侧栏；Windows 使用不透明侧栏，
+/// 不启用 Acrylic 等窗口背景模糊。移动端始终使用紧凑布局，不经过此分支。
+bool shouldUseSidebarGlass({
+  required bool isMacOS,
+  required bool compact,
+  required String welcomePhase,
+  required bool sideNavEnabled,
+}) {
+  return isMacOS && !compact && welcomePhase == 'main' && sideNavEnabled;
+}
+
 class AppNavigation extends ConsumerStatefulWidget {
   const AppNavigation({super.key});
   @override
@@ -397,11 +410,13 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
         _welcomePhase == 'main' &&
         featureEnabled(FeatureGateService.flag1051SideNav);
 
-    final glass =
-        (Platform.isMacOS || Platform.isWindows) &&
-        !compact &&
-        _welcomePhase == 'main' &&
-        featureEnabled(FeatureGateService.flag1051SideNav);
+    // Windows 侧栏不透明：屏蔽背景模糊，macOS 保持原生透明材质。
+    final glass = shouldUseSidebarGlass(
+      isMacOS: Platform.isMacOS,
+      compact: compact,
+      welcomePhase: _welcomePhase,
+      sideNavEnabled: featureEnabled(FeatureGateService.flag1051SideNav),
+    );
     return Scaffold(
       backgroundColor: glass ? Colors.transparent : null,
       // 自绘标题栏已移除：内容直接铺满整个窗口，

@@ -13,18 +13,23 @@ import 'auth/cas_login.dart';
 import 'auth/jw_login.dart';
 import 'auth/login_manager.dart';
 import 'auth/session_store.dart';
+import 'service/activities/activity_transport.dart';
 import 'service/curriculum_service.dart';
 import 'service/developer_auth_service.dart';
 import 'service/forwarder_service.dart';
 import 'service/grade_service.dart';
 import 'service/mirror_publisher.dart';
 import 'service/monitor_service.dart';
+import 'service/new_background_scheduler.dart';
+import 'service/new_background_tasks.dart';
 import 'service/notification_service.dart';
 import 'service/rank_service.dart';
+import 'storage/app_prefs_storage.dart';
 import 'storage/cache_storage.dart';
 import 'storage/credentials_storage.dart';
 import 'storage/feature_gates_storage.dart';
 import 'storage/flags_storage.dart';
+import 'storage/notification_center.dart';
 import 'storage/remote_gates_storage.dart';
 import 'storage/settings_storage.dart';
 import 'storage/signing_keys_storage.dart';
@@ -141,6 +146,15 @@ class LocalBackend {
       }
     }
 
+    // 新业务（课表/活动监控）共用可取消调度器，与旧成绩排名循环独立。
+    try {
+      NewBackgroundTasks.install();
+      await NewMonitorScheduler.instance.start();
+      _log.info('新业务后台调度已按需启动');
+    } catch (e) {
+      _log.warning('新业务后台调度启动失败: ${e.runtimeType}');
+    }
+
     // 立即异步拉取一次远程开关，并每小时刷新一次
     unawaited(_refreshRemoteGatesOnce());
     _gateRefreshTimer?.cancel();
@@ -156,6 +170,12 @@ class LocalBackend {
     if (!_started) return;
     _gateRefreshTimer?.cancel();
     _gateRefreshTimer = null;
+    try {
+      await NewMonitorScheduler.instance.stop();
+      NewMonitorScheduler.instance.clearRunner();
+    } catch (e) {
+      _log.warning('停止新业务后台调度失败: ${e.runtimeType}');
+    }
     await MonitorService.instance.stop();
     await CurriculumService.closeTempServer();
     _purgeCaptchaSessions(forceAll: true);
@@ -206,6 +226,7 @@ class LocalBackend {
       final result = await RemoteGatesStorage.refresh();
       if (result['applied'] == true) {
         _log.info('远程功能开关已应用：rev=${result['rev']}');
+        unawaited(NewMonitorScheduler.instance.reschedule());
       }
     } catch (e) {
       _log.warning('远程功能开关拉取失败: $e');
@@ -450,6 +471,30 @@ class LocalBackend {
     }
     if (method == 'POST' && path == '/api/developer/features') {
       return LocalApiResponse(200, await _handleDeveloperSetFeatures(body));
+    }
+    if (method == 'POST' && path == '/api/features/set') {
+      return LocalApiResponse(200, await _handleLocalSetFeatures(body));
+    }
+    if (method == 'GET' && path == '/api/notifications') {
+      final limit = int.tryParse((query['limit'] ?? '30').toString()) ?? 30;
+      final type = (query['type'] ?? '').toString();
+      var events = NotificationCenter.load();
+      if (type.isNotEmpty) {
+        events = events.where((e) => e.type == type).toList();
+      }
+      return LocalApiResponse(200, <String, dynamic>{
+        'success': true,
+        'events': [for (final e in events.take(limit.clamp(1, 60))) e.toJson()],
+      });
+    }
+    if (method == 'POST' && path == '/api/notifications/read') {
+      final raw = body['ids'];
+      if (body['all'] == true) {
+        NotificationCenter.markAllRead();
+      } else if (raw is List) {
+        NotificationCenter.markRead(raw.map((e) => e.toString()));
+      }
+      return LocalApiResponse(200, <String, dynamic>{'success': true});
     }
     if (method == 'POST' && path == '/api/developer/gates/publish') {
       return LocalApiResponse(200, await _handleDeveloperPublishGates(body));
@@ -731,6 +776,11 @@ class LocalBackend {
         body['remember_me'] == true,
       );
       _log.info('教务登录成功（方式=$actual）');
+      try {
+        await NewMonitorScheduler.instance.reschedule();
+      } catch (e) {
+        _log.warning('登录后重排新业务任务失败: ${e.runtimeType}');
+      }
       return <String, dynamic>{
         'success': true,
         'message': '登录成功',
@@ -767,6 +817,14 @@ class LocalBackend {
     } catch (e) {
       _log.warning('退出登录时停止监控失败: $e');
     }
+    try {
+      await NewMonitorScheduler.instance.stop();
+    } catch (e) {
+      _log.warning('退出登录时停止新业务调度失败: ${e.runtimeType}');
+    }
+    // 清理学务会话与通知中心历史，防止切换账号后泄露上一账号的通知。
+    XwzxSessionCache.clear();
+    NotificationCenter.clear();
 
     final current = SettingsStorage.loadSettings();
     current['username'] = '';
@@ -905,6 +963,13 @@ class LocalBackend {
       await MonitorService.instance.refreshAndroidBackgroundState();
     }
 
+    // 工作模式、时间窗等变更后重排新业务后台任务。
+    try {
+      await NewMonitorScheduler.instance.reschedule();
+    } catch (e) {
+      _log.warning('设置变更后重排后台任务失败: ${e.runtimeType}');
+    }
+
     return <String, dynamic>{
       'success': true,
       'settings': SettingsStorage.publicSettings(),
@@ -912,6 +977,49 @@ class LocalBackend {
   }
 
   // ---------- Developer Features & Gates & Notices ----------
+
+  /// 设置页可调整的本地业务模块开关：仅允许 1103–1118，不涉及远程闸门。
+  static const Set<String> _localBusinessGateIds = <String>{
+    'Flag-1103', 'Flag-1104', 'Flag-1105', 'Flag-1106',
+    'Flag-1107', 'Flag-1108', 'Flag-1109', 'Flag-1110',
+    'Flag-1111', 'Flag-1112', 'Flag-1113', 'Flag-1114',
+    'Flag-1115', 'Flag-1116', 'Flag-1117', 'Flag-1118',
+  };
+
+  Future<Map<String, dynamic>> _handleLocalSetFeatures(
+    Map<String, dynamic> body,
+  ) async {
+    final rawGates = body['gates'];
+    if (rawGates is! Map) {
+      throw LocalApiException(400, '缺少功能开关数据');
+    }
+    final gates = <String, bool>{};
+    rawGates.forEach((k, v) {
+      final key = k.toString();
+      if (!_localBusinessGateIds.contains(key)) {
+        throw LocalApiException(403, '仅支持本地业务开关');
+      }
+      if (v is! bool) {
+        throw LocalApiException(400, '开关值必须为布尔值');
+      }
+      gates[key] = v;
+    });
+    if (gates.isEmpty) {
+      throw LocalApiException(400, '缺少功能开关数据');
+    }
+    final current = FeatureGatesStorage.loadGates();
+    gates.forEach((key, value) {
+      current[key] = value;
+    });
+    final saved = FeatureGatesStorage.saveGates(current);
+    _log.info('本地业务功能开关已更新: ${gates.keys.toList()}');
+    try {
+      await NewMonitorScheduler.instance.reschedule();
+    } catch (e) {
+      _log.warning('开关变更后重排后台任务失败: ${e.runtimeType}');
+    }
+    return <String, dynamic>{'success': true, 'gates': saved};
+  }
 
   Future<Map<String, dynamic>> _handleDeveloperSetFeatures(
     Map<String, dynamic> body,
@@ -937,9 +1045,11 @@ class LocalBackend {
       _rejectLockedGates(gates.keys);
       final current = FeatureGatesStorage.loadGates();
       current.addAll(gates);
+      final saved = FeatureGatesStorage.saveGates(current);
+      unawaited(NewMonitorScheduler.instance.reschedule());
       return <String, dynamic>{
         'success': true,
-        'gates': FeatureGatesStorage.saveGates(current),
+        'gates': saved,
       };
     }
 
@@ -949,9 +1059,11 @@ class LocalBackend {
       throw LocalApiException(400, '未知的功能组编号');
     }
     _rejectLockedGates(<String>[id]);
+    final saved = FeatureGatesStorage.setGate(id, value);
+    unawaited(NewMonitorScheduler.instance.reschedule());
     return <String, dynamic>{
       'success': true,
-      'gates': FeatureGatesStorage.setGate(id, value),
+      'gates': saved,
     };
   }
 
@@ -1768,6 +1880,9 @@ class LocalBackend {
       if (MonitorService.instance.isRunning) {
         await MonitorService.instance.stop();
       }
+      await NewMonitorScheduler.instance.stop();
+      XwzxSessionCache.clear();
+      NotificationCenter.clear();
       _purgeCaptchaSessions(forceAll: true);
       TeachingAuth.reset();
       SettingsStorage.forgetTemporary();
@@ -1783,6 +1898,8 @@ class LocalBackend {
       'settings.json',
       'stats.json',
       'developer_notification_records.json',
+      'notification_center.json',
+      'app_prefs.json',
     ]) {
       final f = File(CacheStorage.getDataFilePath(fname));
       if (f.existsSync()) {
@@ -1790,6 +1907,31 @@ class LocalBackend {
         cleaned.add(fname);
       }
     }
+    AppPrefsStorage.resetCache();
+
+    // 清理扩展业务缓存：课表缓存/自定义日程、活动本地缓存与订阅、预计进度覆盖。
+    void cleanDir(Directory dir, RegExp pattern) {
+      try {
+        if (!dir.existsSync()) return;
+        for (final entity in dir.listSync()) {
+          if (entity is File) {
+            final name = entity.path.split(Platform.pathSeparator).last;
+            if (pattern.hasMatch(name)) {
+              try {
+                entity.deleteSync();
+                cleaned.add(name);
+              } catch (_) {}
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    final dataDir = CacheStorage.getDataDir();
+    cleanDir(Directory('$dataDir${Platform.pathSeparator}timetable'), RegExp(r'\.json$'));
+    cleanDir(
+      Directory(dataDir),
+      RegExp(r'^(activity_[a-z0-9_]+_(cache|subscription|monitor|goal)|planning_overlay_[a-z0-9_]+)\.json$'),
+    );
     return <String, dynamic>{
       'success': true,
       'cleaned': cleaned,

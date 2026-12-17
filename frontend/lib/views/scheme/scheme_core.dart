@@ -103,9 +103,23 @@ class CoreGpaUtil {
     '不通过',
   };
 
+  static const Set<String> _passLevels = <String>{'P', 'PASS', '合格', '通过'};
+  static const Set<String> _failLevels = <String>{'F', 'FAIL', '不合格', '不通过'};
+
   /// 课程是否为 PF 制成绩（判据：等级字段 zcjname1）
   static bool isPassFail(GradeCourse course) =>
       _passFailLevels.contains(normalize(course.zcjname1).toUpperCase());
+
+  /// 仅用于 UI 展示：若课程为 PF 制（通过/不通过），返回 `'P'` 或 `'F'`；否则返回 `null`。
+  static String? passFailDisplayLabel(GradeCourse course) {
+    for (final raw in <String>[course.zcjname1, course.zcj]) {
+      final token = normalize(raw).toUpperCase();
+      if (token.isEmpty) continue;
+      if (_failLevels.contains(token)) return 'F';
+      if (_passLevels.contains(token)) return 'P';
+    }
+    return null;
+  }
 
   /// 课程是否"有效参与计算"：
   /// ① 白名单命中；② 非 PF 制；③ jd / xf 均可解析且 xf > 0

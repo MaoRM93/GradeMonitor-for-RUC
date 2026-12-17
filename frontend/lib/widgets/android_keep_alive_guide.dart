@@ -24,10 +24,14 @@ import 'toast_host.dart';
 class AndroidKeepAliveChecklist extends StatefulWidget {
   const AndroidKeepAliveChecklist({
     super.key,
+    this.showChecklist = true,
     this.showForegroundToggle = false,
     this.showTestNotificationButton = false,
     this.onStatusChanged,
   });
+
+  /// 是否展示权限与电池优化清单条目
+  final bool showChecklist;
 
   /// 是否在清单末尾显示“后台常驻保活通知”开关
   final bool showForegroundToggle;
@@ -192,24 +196,26 @@ class _AndroidKeepAliveChecklistState extends State<AndroidKeepAliveChecklist>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (var i = 0; i < items.length; i++) ...[
-          if (i > 0) const SizedBox(height: AppShape.gapInner),
-          Material(
-            color: AppShape.groupFill(cs),
-            borderRadius: AppShape.segmented(
-              first: i == 0,
-              last: i == items.length - 1,
+        if (widget.showChecklist)
+          for (var i = 0; i < items.length; i++) ...[
+            if (i > 0) const SizedBox(height: AppShape.gapInner),
+            Material(
+              color: AppShape.groupFill(cs),
+              borderRadius: AppShape.segmented(
+                first: i == 0,
+                last: i == items.length - 1,
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: items[i],
             ),
-            clipBehavior: Clip.antiAlias,
-            child: items[i],
-          ),
-        ],
+          ],
         if (widget.showTestNotificationButton &&
             featureEnabled(FeatureGateService.flag1053Notification)) ...[
-          const SizedBox(height: 12),
+          if (widget.showChecklist) const SizedBox(height: 12),
           Align(
             alignment: Alignment.centerLeft,
             child: OutlinedButton.icon(
+              key: const ValueKey('settings_send_test_notification_btn'),
               onPressed: _sendingTest ? null : _sendTestNotification,
               icon: _sendingTest
                   ? const SizedBox(

@@ -296,23 +296,41 @@ class AppTheme {
       final primary = dark
           ? (dyn.color('darkPrimary') ?? baseScheme.primary)
           : (dyn.color('lightPrimary') ?? baseScheme.primary);
-      final surface = dark
+      final rawSurface = dark
           ? Color.lerp(
               dyn.color('darkNeutral900') ?? baseScheme.surfaceContainerLow,
               dyn.color('darkNeutral800') ?? baseScheme.surfaceContainer,
               .22,
             )!
           : (dyn.color('lightNeutral0') ?? Colors.white);
-      final bg = dark
+      final surface = dark
+          ? rawSurface
+          : Color.alphaBlend(primary.withValues(alpha: .022), rawSurface);
+      final rawBg = dark
           ? Color.lerp(
               dyn.color('darkNeutral900') ?? baseScheme.surface,
               dyn.color('darkNeutral1000') ?? Colors.black,
               .45,
             )!
           : (dyn.color('lightNeutral10') ?? baseScheme.surface);
+      final bg = dark
+          ? rawBg
+          : Color.alphaBlend(primary.withValues(alpha: .035), rawBg);
       final outline = dark
           ? (dyn.color('darkNeutralVariant700') ?? baseScheme.outlineVariant)
           : (dyn.color('lightNeutralVariant200') ?? baseScheme.outlineVariant);
+      final surfaceContainerLow = Color.alphaBlend(
+        (dark ? Colors.white : primary).withValues(alpha: dark ? .04 : .035),
+        surface,
+      );
+      final surfaceContainer = Color.alphaBlend(
+        (dark ? Colors.white : primary).withValues(alpha: dark ? .07 : .055),
+        surface,
+      );
+      final surfaceContainerHigh = Color.alphaBlend(
+        (dark ? Colors.white : primary).withValues(alpha: dark ? .095 : .07),
+        surface,
+      );
       final surfaceContainerHighest = Color.alphaBlend(
         (dark ? Colors.white : primary).withValues(alpha: dark ? .12 : .085),
         surface,
@@ -364,6 +382,9 @@ class AppTheme {
             : (dyn.color('lightOnTertiaryContainer') ??
                   baseScheme.onTertiaryContainer),
         surface: surface,
+        surfaceContainerLow: surfaceContainerLow,
+        surfaceContainer: surfaceContainer,
+        surfaceContainerHigh: surfaceContainerHigh,
         surfaceContainerHighest: surfaceContainerHighest,
         outline: outline,
         outlineVariant: outline,
@@ -396,22 +417,39 @@ class AppTheme {
     }
 
     final primary = baseScheme.primary;
-    final surface = dark ? baseScheme.surfaceContainerLow : Colors.white;
+    final surface = dark
+        ? baseScheme.surfaceContainerLow
+        : Color.alphaBlend(primary.withValues(alpha: .022), Colors.white);
     final bg = dark
         ? Color.lerp(baseScheme.surfaceContainerLowest, Colors.black, .42)!
-        : Color.alphaBlend(primary.withValues(alpha: .028), baseScheme.surface);
+        : Color.alphaBlend(primary.withValues(alpha: .04), baseScheme.surface);
     final outline = dark
         ? baseScheme.outlineVariant
         : Color.alphaBlend(
             primary.withValues(alpha: .16),
             baseScheme.outlineVariant,
           );
+    final surfaceContainerLow = Color.alphaBlend(
+      (dark ? Colors.white : primary).withValues(alpha: dark ? .04 : .035),
+      surface,
+    );
+    final surfaceContainer = Color.alphaBlend(
+      (dark ? Colors.white : primary).withValues(alpha: dark ? .07 : .055),
+      surface,
+    );
+    final surfaceContainerHigh = Color.alphaBlend(
+      (dark ? Colors.white : primary).withValues(alpha: dark ? .095 : .07),
+      surface,
+    );
     final surfaceContainerHighest = Color.alphaBlend(
       (dark ? Colors.white : primary).withValues(alpha: dark ? .12 : .085),
       surface,
     );
     final scheme = baseScheme.copyWith(
       surface: surface,
+      surfaceContainerLow: surfaceContainerLow,
+      surfaceContainer: surfaceContainer,
+      surfaceContainerHigh: surfaceContainerHigh,
       surfaceContainerHighest: surfaceContainerHighest,
       outline: outline,
       outlineVariant: outline,
@@ -624,22 +662,18 @@ class AppTheme {
         shape: const StadiumBorder(),
         side: BorderSide.none,
       ),
+      bottomSheetTheme: BottomSheetThemeData(
+        modalBackgroundColor: AppShape.overlayFill(scheme),
+        modalElevation: 12,
+        shadowColor: Colors.black54,
+        surfaceTintColor: Colors.transparent,
+      ),
       popupMenuTheme: PopupMenuThemeData(
-        // 弹出列表必须是独立的表面：不能再与页面的分组底色共用同一档，
-        // 否则长列表会像直接铺在页面上一样，边界难以辨认。
+        // 浅底与阴影使弹出菜单从页面表面浮起。
         color: AppShape.overlayFill(scheme),
         elevation: 8,
-        shape: RoundedRectangleBorder(
-          borderRadius: AppShape.outer,
-          side: BorderSide(color: scheme.outline.withValues(alpha: .72)),
-        ),
-      ),
-      snackBarTheme: SnackBarThemeData(
-        backgroundColor: Color.alphaBlend(
-          scheme.onSurface.withValues(alpha: dark ? .10 : .06),
-          surfaceContainerHighest,
-        ),
-        elevation: 0,
+        shadowColor: Colors.black54,
+        surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(borderRadius: AppShape.outer),
       ),
       tooltipTheme: TooltipThemeData(
@@ -753,13 +787,11 @@ class AppShape {
     );
   }
 
-  /// 浮层底色：需要脱离页面的浮起元素靠这一档色差区分，不靠阴影。
+  /// 浮层使用浅底色，层级由阴影区分。
   static Color overlayFill(ColorScheme scheme) {
-    final dark = scheme.brightness == Brightness.dark;
-    return Color.alphaBlend(
-      scheme.onSurface.withValues(alpha: dark ? .10 : .06),
-      scheme.surfaceContainerHighest,
-    );
+    return scheme.brightness == Brightness.dark
+        ? scheme.surfaceContainerHigh
+        : scheme.surface;
   }
 }
 

@@ -108,7 +108,10 @@ class _GradesPageState extends ConsumerState<GradesPage> {
   @override
   void initState() {
     super.initState();
-    Future.microtask(() => ref.read(gradesProvider.notifier).fetchGrades());
+    Future.microtask(() {
+      ref.read(gradesProvider.notifier).fetchGrades();
+      ref.read(rankProvider.notifier).fetchRank();
+    });
   }
 
   @override
@@ -611,6 +614,14 @@ class _GradesPageState extends ConsumerState<GradesPage> {
           )
         : const SizedBox.shrink();
 
+    // 成绩单顶端紧凑概览：GPA / 班级排名 / 专业排名 / 修读课程。
+    // 查询次数已移入仪表板监控详情；全局指标与学期/核心绩筛选分区展示。
+    final rankData = ref.watch(rankProvider).asData?.value;
+    final compactHeaderWidget = Padding(
+      padding: EdgeInsets.fromLTRB(hPad, 0, hPad, compact ? 8 : 12),
+      child: _buildQuickOverview(rankData, compact: compact),
+    );
+
     List<GradeCourse> filterAndSort(List<GradeCourse> grades) {
       final list = hideUnknown
           ? grades.where((g) => g.kcname != '未知课程').toList()
@@ -686,6 +697,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
           child: CustomScrollView(
             slivers: [
               SliverToBoxAdapter(child: headerWidget),
+              SliverToBoxAdapter(child: compactHeaderWidget),
               SliverToBoxAdapter(child: bannerWidget),
               SliverToBoxAdapter(child: toolbarWidget),
               if (semesterStats.isNotEmpty)
@@ -775,6 +787,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
         child: Column(
           children: [
             headerWidget,
+            compactHeaderWidget,
             bannerWidget,
             toolbarWidget,
             if (semesterStats.isNotEmpty) statsWidget,
@@ -1090,12 +1103,17 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
-                      Text(
-                        c.avgGpa,
-                        style: _gpaStyle(c.avgGpa, cs).copyWith(
-                          fontSize: 17,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
+                      Builder(
+                        builder: (context) {
+                          final gpaText = _gpaDisplay(c);
+                          return Text(
+                            gpaText,
+                            style: _gpaStyle(gpaText, cs).copyWith(
+                              fontSize: 17,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          );
+                        },
                       ),
                       const SizedBox(height: 2),
                       Text(
@@ -1718,14 +1736,93 @@ class _GradesPageState extends ConsumerState<GradesPage> {
         DataCell(Center(child: Text(course.jd.isEmpty ? '-' : course.jd))),
         DataCell(
           Center(
-            child: Text(course.avgGpa, style: _gpaStyle(course.avgGpa, cs)),
+            child: Builder(
+              builder: (context) {
+                final gpaText = _gpaDisplay(course);
+                return Text(gpaText, style: _gpaStyle(gpaText, cs));
+              },
+            ),
           ),
         ),
       ],
     );
   }
 
+  Widget _buildQuickOverview(RankData? rankData, {required bool compact}) {
+    Widget card(String label, String value, IconData icon, Color color) {
+      return _QuickMetricCard(
+        icon: icon,
+        color: color,
+        label: label,
+        value: value,
+      );
+    }
+
+    final gpa = card('GPA', rankData?.pjxfjd ?? 'N/A', Icons.school_rounded, const Color(0xFF8B5CF6));
+    final classRank = card('班级排名', rankData?.bjpm ?? 'N/A', Icons.groups_rounded, const Color(0xFFF59E0B));
+    final majorRank = card('专业排名', rankData?.pm ?? 'N/A', Icons.emoji_events_rounded, const Color(0xFF6366F1));
+    final courses = card('修读课程', rankData?.countnum ?? 'N/A', Icons.menu_book_rounded, const Color(0xFF10B981));
+
+    return LayoutBuilder(
+      key: const ValueKey('grades-compact-overview'),
+      builder: (context, constraints) {
+        final twoColumns = compact || constraints.maxWidth < 560;
+        if (!twoColumns) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: gpa),
+              const SizedBox(width: 8),
+              Expanded(child: classRank),
+              const SizedBox(width: 8),
+              Expanded(child: majorRank),
+              const SizedBox(width: 8),
+              Expanded(child: courses),
+            ],
+          );
+        }
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: gpa),
+                const SizedBox(width: 8),
+                Expanded(child: classRank),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: majorRank),
+                const SizedBox(width: 8),
+                Expanded(child: courses),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  String _gpaDisplay(GradeCourse course) =>
+      CoreGpaUtil.passFailDisplayLabel(course) ?? course.avgGpa;
+
   TextStyle _gpaStyle(String gpa, ColorScheme cs) {
+    if (gpa == 'P') {
+      return const TextStyle(
+        fontWeight: FontWeight.w700,
+        color: Color(0xFF10B981),
+      );
+    }
+    if (gpa == 'F') {
+      return const TextStyle(
+        fontWeight: FontWeight.w700,
+        color: Color(0xFFEF4444),
+      );
+    }
     final v = double.tryParse(gpa);
     Color c = cs.onSurface;
     if (v != null) {
@@ -1775,4 +1872,77 @@ class _SemesterStat {
     required this.passFailCourses,
     required this.gpa,
   });
+}
+
+/// 成绩单顶端紧凑指标卡：高度 76–96，数字 28–36，图标与标签克制展示。
+class _QuickMetricCard extends StatelessWidget {
+  const _QuickMetricCard({
+    required this.icon,
+    required this.color,
+    required this.label,
+    required this.value,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final compact = isCompactLayout(context);
+    return Container(
+      key: ValueKey('grades-quick-metric-$label'),
+      constraints: BoxConstraints(minHeight: compact ? 76 : 86),
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 8 : 14,
+        vertical: compact ? 8 : 10,
+      ),
+      decoration: BoxDecoration(
+        color: AppShape.groupFill(cs),
+        borderRadius: BorderRadius.circular(compact ? 14 : 18),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: compact ? 15 : 17, color: color),
+              SizedBox(width: compact ? 4 : 6),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: compact ? 11.5 : 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurface.withValues(alpha: .62),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: compact ? 28 : 34,
+                fontWeight: FontWeight.w800,
+                height: 1.1,
+                color: cs.onSurface,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

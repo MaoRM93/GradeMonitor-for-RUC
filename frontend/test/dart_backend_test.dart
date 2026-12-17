@@ -127,9 +127,9 @@ void main() {
   });
 
   group('FeatureGates & RemoteGates Ed25519', () {
-    test('loads all 71 feature gates and respects default-off Flag-1026', () {
+    test('loads all 81 feature gates and respects default-off Flag-1026', () {
       final gates = FeatureGatesStorage.loadGates();
-      expect(gates.length, 71);
+      expect(gates.length, 81);
       expect(gates['Flag-1001'], isTrue);
       expect(gates['Flag-1005'], isTrue);
       expect(gates['Flag-1026'], isFalse);
@@ -348,7 +348,7 @@ void main() {
 
       final featuresResp = await api.getFeatures();
       expect(featuresResp.statusCode, 200);
-      expect(((featuresResp.data as Map)['features'] as List).length, 71);
+      expect(((featuresResp.data as Map)['features'] as List).length, 81);
 
       // 校验 interval_seconds 边界拒绝 400
       await expectLater(

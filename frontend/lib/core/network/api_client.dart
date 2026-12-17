@@ -286,6 +286,24 @@ class ApiClient {
   /// 这边是产品功能的下线闸门。该端点不需要开发者解锁。
   Future<Response> getFeatures() => dio.get(ApiPath.features);
 
+  /// 本地通知中心历史（仅进程内后端，不含网络请求）。
+  Future<Response> getNotificationHistory({String? type, int limit = 30}) =>
+      dio.get(ApiPath.notifications, queryParameters: {
+        if (type != null && type.isNotEmpty) 'type': type,
+        'limit': limit,
+      });
+
+  /// 标记通知已读；[all] 为 true 时全部标记。
+  Future<Response> markNotificationsRead({List<String>? ids, bool all = false}) =>
+      dio.post(ApiPath.notificationsRead, data: {
+        if (ids != null) 'ids': ids,
+        'all': all,
+      });
+
+  /// 设置本地业务功能组开关（仅限 1103–1112，无需开发者解锁）。
+  Future<Response> setLocalFeatureGates(Map<String, bool> gates) =>
+      dio.post(ApiPath.featuresSetLocal, data: {'gates': gates});
+
   /// 写入功能组开关；[gates] 非空时走批量覆盖，否则按单条写。
   Future<Response> setFeatureGate(String id, bool value) =>
       dio.post(ApiPath.developerFeatures, data: {'id': id, 'value': value});

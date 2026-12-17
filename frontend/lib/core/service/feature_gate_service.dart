@@ -3,6 +3,11 @@ import 'package:flutter/foundation.dart';
 import '../logger/app_logger.dart';
 import '../network/api_client.dart';
 
+/// 功能组状态的可监听代理：后端的 [FeatureGateService.states] 变化时
+/// 驱动 Riverpod 页面重绘（不改变门禁语义，只复用同一数据源）。
+final ValueNotifier<Map<String, bool>> featureGateStatesProvider =
+    FeatureGateService.instance.states;
+
 /// 功能组开关（Flag-1xxx）的客户端缓存。
 ///
 /// 与开发者选项里的调谐开关（1.x / 2.x，见 `developer_options.dart`）是两套：
@@ -106,6 +111,23 @@ class FeatureGateService {
   static const String flag1100CareerHours = 'Flag-1100';
   static const String flag1101PolicyPoints = 'Flag-1101';
   static const String flag1102ProgressCourseGuide = 'Flag-1102';
+
+  static const String flag1103Timetable = 'Flag-1103';
+  static const String flag1104TimetableMonitor = 'Flag-1104';
+  static const String flag1105Activities = 'Flag-1105';
+  static const String flag1106ActivitiesNativeEnroll = 'Flag-1106';
+  static const String flag1107ActivitiesMonitor = 'Flag-1107';
+  static const String flag1108ActivityPoints = 'Flag-1108';
+  static const String flag1109QrRecognition = 'Flag-1109';
+  static const String flag1110NativeCheckin = 'Flag-1110';
+  static const String flag1111ConflictDetection = 'Flag-1111';
+  static const String flag1112ForecastPlanning = 'Flag-1112';
+  static const String flag1113LiveCameraScan = 'Flag-1113';
+  static const String flag1114PolicyActivityPoints = 'Flag-1114';
+  static const String flag1115CustomScheduleWeeks = 'Flag-1115';
+  static const String flag1116HideVacationSemesters = 'Flag-1116';
+  static const String flag1117CompactDayCardTime = 'Flag-1117';
+  static const String flag1118MonitorDevNotice = 'Flag-1118';
 
   static const localProgressFlags = {flag1100CareerHours, flag1101PolicyPoints};
 

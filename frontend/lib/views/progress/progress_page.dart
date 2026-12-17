@@ -4,11 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../backend/service/curriculum_service.dart';
+import '../../backend/service/planning/planning_snapshot.dart';
 import '../../core/network/api_client.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../core/service/platform_info.dart';
 import '../../core/theme/app_theme.dart';
 import '../../providers/grades_provider.dart';
+import '../../providers/planning_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../widgets/feature_gate.dart';
 import '../../widgets/beta_badge.dart';
@@ -17,6 +19,7 @@ import '../../widgets/glass_card.dart';
 import '../../widgets/note_banner.dart';
 import '../../widgets/toast_host.dart';
 import '../scheme/scheme_page.dart' show kCurriculumGrades;
+import '../academic_planning/forecast_planning_panel.dart';
 import 'career_hours.dart';
 import 'major_picker.dart';
 import 'progress_core.dart';
@@ -28,7 +31,11 @@ import 'progress_store.dart';
 /// 三层数据：成绩单（kcname/xf/kclbname/zcj）、本地解释（类别覆盖 + 实践项勾选
 /// + 自定义组合）、培养方案（assets/curricula/curriculum_plan.json，离线构建产物）。
 class ProgressPage extends ConsumerStatefulWidget {
-  const ProgressPage({super.key});
+  const ProgressPage({super.key, this.embedded = false});
+
+  /// 嵌入 [AcademicPlanningPage] 时去掉本页标题、Scaffold/SafeArea 与外层留白。
+  /// 默认 false：独立构造仍是一个完整页面。
+  final bool embedded;
 
   @override
   ConsumerState<ProgressPage> createState() => _ProgressPageState();
@@ -37,33 +44,7 @@ class ProgressPage extends ConsumerStatefulWidget {
 class _ProgressPageState extends ConsumerState<ProgressPage> {
   static const String _feedbackUrl = 'https://v.wjx.cn/vm/ObkWPDK.aspx#';
 
-  final _policyPoints = PolicyPoints();
   final _career = CareerHours();
-  ({String account, PolicyScores scores})? _policyResult;
-  bool _queryingPolicy = false;
-
-  Future<void> _queryPolicy() async {
-    if (!featureEnabled(FeatureGateService.flag1101PolicyPoints)) return;
-    final account = ref.read(settingsProvider).username.trim();
-    setState(() => _queryingPolicy = true);
-    try {
-      final scores = await _policyPoints.query(context, account);
-      if (mounted &&
-          scores != null &&
-          ref.read(settingsProvider).username.trim() == account &&
-          featureEnabled(FeatureGateService.flag1101PolicyPoints)) {
-        setState(() => _policyResult = (account: account, scores: scores));
-      }
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('积分查询失败，请稍后重试。')));
-      }
-    } finally {
-      if (mounted) setState(() => _queryingPolicy = false);
-    }
-  }
 
   ({String account, num hours})? _careerResult;
   num? get _careerHours {
@@ -187,7 +168,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
 
   @override
   void dispose() {
-    _policyPoints.close();
     _saveTimer?.cancel();
     _noteCtrl.dispose();
     for (final c in _fitCtrl) {
@@ -522,31 +502,29 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     final compact = isCompactLayout(context);
     final hPad = compact ? 16.0 : 28.0;
 
-    return Scaffold(
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(hPad, compact ? 30 : 44, hPad, 32),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!widget.embedded) ...[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Text(
-                    '修读进度',
-                    style: TextStyle(
-                      fontSize: compact ? 26 : 28,
-                      fontWeight: FontWeight.w700,
-                      color: cs.onSurface,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  FeatureGate(
-                    flag: FeatureGateService.flag1056ProgressBetaBadge,
-                    child: const BetaBadge(fontSize: 12),
-                  ),
-                ],
+              Text(
+                '修读进度',
+                style: TextStyle(
+                  fontSize: compact ? 26 : 28,
+                  fontWeight: FontWeight.w700,
+                  color: cs.onSurface,
+                ),
               ),
+              const SizedBox(width: 10),
+              FeatureGate(
+                flag: FeatureGateService.flag1056ProgressBetaBadge,
+                child: const BetaBadge(fontSize: 12),
+              ),
+            ],
+          ),
+        ],
               // 培养方案 PDF 与选课指南入口：分别由 Flag-1024 与 Flag-1102 独立控制。
               _buildTopActions(),
               const SizedBox(height: 14),
@@ -591,8 +569,20 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                     ],
                   ),
                 ),
-            ],
-          ),
+      ],
+    );
+
+    // 嵌入模式：去掉 Scaffold/SafeArea 与外层 padding，由父页统一提供滚动。
+    // 注意：外部仍由同一个 State 持有，切标签不会丢表单/滚动状态。
+    if (widget.embedded) {
+      return content;
+    }
+
+    return Scaffold(
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(hPad, compact ? 30 : 44, hPad, 32),
+          child: content,
         ),
       ),
     );
@@ -794,11 +784,25 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       FeatureGateService.flag1098ExemptionNote,
     );
 
+    final forecastEnabled = featureEnabled(
+      FeatureGateService.flag1112ForecastPlanning,
+    );
+    final estimate = forecastEnabled
+        ? computePlanningEstimate(
+            official: result,
+            courses: ref.watch(planningOverlayProvider).courses,
+          )
+        : null;
+
     return <Widget>[
-      _buildOverall(cs, result),
+      _buildOverall(cs, result, estimate: estimate),
       const SizedBox(height: AppShape.gapGroup),
+      if (forecastEnabled) ...[
+        ForecastPlanningPanel(major: major, result: result),
+        const SizedBox(height: AppShape.gapGroup),
+      ],
       for (final module in result.modules) ...[
-        _buildModule(cs, module),
+        _buildModule(cs, module, estimate: estimate),
         const SizedBox(height: AppShape.gapGroup),
       ],
       if (result.unmatched.isNotEmpty && unmatchedEnabled) ...[
@@ -867,8 +871,16 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     });
   }
 
-  Widget _buildOverall(ColorScheme cs, ProgressResult result) {
+  Widget _buildOverall(
+    ColorScheme cs,
+    ProgressResult result, {
+    PlanningEstimate? estimate,
+  }) {
     final compact = isCompactLayout(context);
+    final expectedRatio =
+        (estimate != null && estimate.expectedAdditionalCredits > 0)
+            ? estimate.expectedRatio
+            : null;
     final pct = Text(
       '${(result.ratio * 100).toStringAsFixed(1)}%',
       style: TextStyle(
@@ -914,7 +926,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                _bar(cs, result.ratio),
+                _bar(cs, result.ratio, expectedRatio: expectedRatio),
                 if (result.unmatched.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   Row(
@@ -978,7 +990,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      _bar(cs, result.ratio),
+                      _bar(cs, result.ratio, expectedRatio: expectedRatio),
                       if (result.unmatched.isNotEmpty) ...[
                         const SizedBox(height: 10),
                         Row(
@@ -1031,10 +1043,20 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   /// 首段是模块名与进度条，其余每段是一个子项；段与段之间只留
   /// [_segmentGap] 的底色缝隙，圆角按位置自适应（首段上大下小、中间段四角
   /// 全小、末段上小下大），整串读起来是一个整体而不是若干张悬浮卡片。
-  Widget _buildModule(ColorScheme cs, ModuleProgress module) {
+  Widget _buildModule(
+    ColorScheme cs,
+    ModuleProgress module, {
+    PlanningEstimate? estimate,
+  }) {
     final count = module.items.length + 1;
     BorderRadius shapeAt(int i) =>
         AppShape.segmented(first: i == 0, last: i == count - 1);
+    double moduleExpectedAdd = 0;
+    if (estimate != null && estimate.expectedByItem.isNotEmpty) {
+      for (final it in module.items) {
+        moduleExpectedAdd += estimate.expectedByItem[it.key] ?? 0;
+      }
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1045,8 +1067,13 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
             shape: shapeAt(i),
             // 分段的圆角要同时交给 InkWell，否则 hover 的水波纹是直角。
             child: i == 0
-                ? _moduleHeader(cs, module)
-                : _buildItem(cs, module.items[i - 1], shape: shapeAt(i)),
+                ? _moduleHeader(cs, module, expectedAdd: moduleExpectedAdd)
+                : _buildItem(
+                    cs,
+                    module.items[i - 1],
+                    shape: shapeAt(i),
+                    expectedAdd: estimate?.expectedByItem[module.items[i - 1].key] ?? 0,
+                  ),
           ),
         ],
       ],
@@ -1069,8 +1096,15 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     );
   }
 
-  Widget _moduleHeader(ColorScheme cs, ModuleProgress module) {
+  Widget _moduleHeader(
+    ColorScheme cs,
+    ModuleProgress module, {
+    double expectedAdd = 0,
+  }) {
     final compact = isCompactLayout(context);
+    final moduleExpectedRatio = (expectedAdd > 0 && module.required > 0)
+        ? ((module.earned + expectedAdd) / module.required).clamp(0.0, 1.0)
+        : null;
     return Padding(
       padding: EdgeInsets.fromLTRB(
         compact ? 16 : 20,
@@ -1105,7 +1139,9 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                 ],
               ),
               Text(
-                '已修 ${_fmt(module.earned)} 分，要求修读 ${_fmt(module.required)} 分',
+                expectedAdd > 0
+                    ? '已修 ${_fmt(module.earned)} 分，要求修读 ${_fmt(module.required)} 分  预计 +${_fmt(expectedAdd)} 分'
+                    : '已修 ${_fmt(module.earned)} 分，要求修读 ${_fmt(module.required)} 分',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w500,
@@ -1115,20 +1151,26 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
             ],
           ),
           const SizedBox(height: 8),
-          _bar(cs, module.ratio),
+          _bar(cs, module.ratio, expectedRatio: moduleExpectedRatio),
         ],
       ),
     );
   }
 
-  Widget _buildItem(ColorScheme cs, ItemProgress item, {BorderRadius? shape}) {
+  Widget _buildItem(
+    ColorScheme cs,
+    ItemProgress item, {
+    BorderRadius? shape,
+    double expectedAdd = 0,
+  }) {
     if (!_isCareerItem(item) && !item.isSituationAndPolicy) {
-      return _buildItemContent(cs, item, shape: shape);
+      return _buildItemContent(cs, item, shape: shape, expectedAdd: expectedAdd);
     }
     ref.watch(settingsProvider.select((settings) => settings.username));
     return ValueListenableBuilder(
       valueListenable: FeatureGateService.instance.states,
-      builder: (context, _, _) => _buildItemContent(cs, item, shape: shape),
+      builder: (context, _, _) =>
+          _buildItemContent(cs, item, shape: shape, expectedAdd: expectedAdd),
     );
   }
 
@@ -1136,6 +1178,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     ColorScheme cs,
     ItemProgress item, {
     BorderRadius? shape,
+    double expectedAdd = 0,
   }) {
     final career =
         _isCareerItem(item) &&
@@ -1210,7 +1253,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                       ),
                     ),
                     const SizedBox(height: 4),
-                    _itemBar(cs, item),
+                    _itemBar(cs, item, expectedAdd: expectedAdd),
                   ],
                 ),
               ),
@@ -1245,7 +1288,9 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
                         Text(
-                          _itemLabel(item),
+                          expectedAdd > 0
+                              ? '${_itemLabel(item)}  预计 +${_fmt(expectedAdd)} 分'
+                              : _itemLabel(item),
                           textAlign: TextAlign.right,
                           softWrap: true,
                           style: TextStyle(
@@ -1256,7 +1301,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                           ),
                         ),
                         const SizedBox(height: 4),
-                        _itemBar(cs, item),
+                        _itemBar(cs, item, expectedAdd: expectedAdd),
                       ],
                     ),
                   ),
@@ -1313,53 +1358,52 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
 
   Widget _situationPoints(ColorScheme cs, ItemProgress item) {
     final online = featureEnabled(FeatureGateService.flag1101PolicyPoints);
-    final account = ref.read(settingsProvider).username.trim();
-    final result = _policyResult;
-    final scores = result?.account == account ? result?.scores : null;
+    final account = PolicyPoints.resolveAccount(ref.read(settingsProvider).username);
     final style = _courseDetailStyle(cs);
-    return Padding(
-      padding: const EdgeInsets.only(left: 24, top: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    return ValueListenableBuilder<int>(
+      valueListenable: PolicyPoints.revision,
+      builder: (context, _, _) {
+        final result = PolicyPoints.cachedFor(account);
+        final scores = result?.account == account ? result?.scores : null;
+        return Padding(
+          padding: const EdgeInsets.only(left: 24, top: 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Wrap(
-                  spacing: 24,
-                  runSpacing: 8,
-                  children: [
-                    _situationScore('形势与政策讲座', online, scores?.lecture, style),
-                    _situationScore('形势与政策研讨', online, scores?.seminar, style),
-                  ],
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Wrap(
+                      spacing: 24,
+                      runSpacing: 8,
+                      children: [
+                        _situationScore('形势与政策讲座', online, scores?.lecture, style),
+                        _situationScore('形势与政策研讨', online, scores?.seminar, style),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Checkbox(
+                    value: item.situationLectureDone && item.situationSeminarDone,
+                    semanticLabel: '我已手动确认',
+                    onChanged: (value) => _confirmSituation(item, value ?? false),
+                  ),
+                  const Text('我已手动确认', style: TextStyle(fontSize: 12)),
+                ],
               ),
-              const SizedBox(width: 12),
-              Checkbox(
-                value: item.situationLectureDone && item.situationSeminarDone,
-                semanticLabel: '我已手动确认',
-                onChanged: (value) => _confirmSituation(item, value ?? false),
-              ),
-              const Text('我已手动确认', style: TextStyle(fontSize: 12)),
-              if (online) ...[
-                const SizedBox(width: 8),
-                TextButton(
-                  onPressed: _queryingPolicy ? null : _queryPolicy,
-                  child: const Text('查询', style: TextStyle(fontSize: 12)),
+              if (online)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    '由于美育讲座被混在其中且系统未做属性上的区分，此处展示的数据可能有误。建议您手动核对每个讲座的明细。',
+                    textAlign: TextAlign.left,
+                    style: style,
+                  ),
                 ),
-              ],
             ],
           ),
-          if (online)
-            Padding(
-              padding: const EdgeInsets.only(left: 12, top: 4),
-              child: Text(
-                '由于美育讲座被混在其中且系统未做属性上的区分，此处展示的数据可能有误。建议您手动核对每个讲座的明细。',
-                style: style,
-              ),
-            ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -2352,8 +2396,16 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   /// 必须显式给 `width: double.infinity`：`CustomPaint` 没有 child 时自身宽度
   /// 是 `Size.zero`，放进 `crossAxisAlignment.start` 的 Column 会被压成 0 宽，
   /// 看上去就像进度条消失了。
-  Widget _bar(ColorScheme cs, double ratio, {double height = 6}) {
+  Widget _bar(
+    ColorScheme cs,
+    double ratio, {
+    double height = 6,
+    double? expectedRatio,
+  }) {
     final value = ratio.isNaN ? 0.0 : ratio.clamp(0.0, 1.0);
+    final exp = expectedRatio == null || expectedRatio.isNaN
+        ? 0.0
+        : expectedRatio.clamp(0.0, 1.0);
     return SizedBox(
       width: double.infinity,
       height: height,
@@ -2364,6 +2416,8 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
           fill: value >= 1
               ? AppTheme.success.withValues(alpha: .78)
               : cs.primary.withValues(alpha: .82),
+          expectedRatio: exp,
+          expectedFill: cs.primary.withValues(alpha: .42),
           showRest: _restEnabled,
         ),
       ),
@@ -2372,8 +2426,11 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
 
   /// 子项级小进度条：220 宽、4 高，紧跟在“已修 x 分，要求修读 y 分”下方，
   /// 右端与所有子项在同一列收尾；比总进度条细一档，不抢注意力。
-  Widget _itemBar(ColorScheme cs, ItemProgress item) {
+  Widget _itemBar(ColorScheme cs, ItemProgress item, {double expectedAdd = 0}) {
     final value = item.ratio.isNaN ? 0.0 : item.ratio.clamp(0.0, 1.0);
+    final exp = (expectedAdd > 0 && item.required > 0)
+        ? ((item.earned + expectedAdd) / item.required).clamp(0.0, 1.0)
+        : 0.0;
     // 低饱和：完成用柔和的绿，未完成用主色降透明度，避免子项比标题更亮。
     final fill = item.satisfied
         ? AppTheme.success.withValues(alpha: .62)
@@ -2385,6 +2442,8 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
         painter: _PillBarPainter(
           ratio: value,
           fill: fill,
+          expectedRatio: exp,
+          expectedFill: cs.primary.withValues(alpha: .36),
           showRest: _restEnabled,
         ),
       ),
@@ -2450,11 +2509,15 @@ class _PillBarPainter extends CustomPainter {
   const _PillBarPainter({
     required this.ratio,
     required this.fill,
+    this.expectedRatio = 0.0,
+    this.expectedFill,
     this.showRest = true,
   });
 
   final double ratio;
   final Color fill;
+  final double expectedRatio;
+  final Color? expectedFill;
 
   /// Flag-1099：未完成段是否绘制。
   final bool showRest;
@@ -2467,6 +2530,7 @@ class _PillBarPainter extends CustomPainter {
     final h = size.height;
     if (h <= 0 || size.width <= 0) return;
     final value = ratio.isNaN ? 0.0 : ratio.clamp(0.0, 1.0);
+    final exp = expectedRatio.isNaN ? 0.0 : expectedRatio.clamp(0.0, 1.0);
     final r = h / 2;
 
     // 轨道铺满整个宽度，两段之间保留一个按高度换算的固定间隙。
@@ -2490,6 +2554,35 @@ class _PillBarPainter extends CustomPainter {
       );
     }
 
+    // 预计段（在修课程浅色区分，绝不计入已获段）。
+    final hasForecast = !full && exp > value && expectedFill != null;
+    if (hasForecast) {
+      final expTotalW = exp >= 1 ? size.width : usable * exp;
+      final expStart = doneW > .5 ? doneW + gap : 0.0;
+      final expW = (expTotalW - expStart).clamp(0.0, size.width - expStart);
+      if (expW > .5) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(expStart, 0, expW, h),
+            Radius.circular(expW < h ? expW / 2 : r),
+          ),
+          Paint()..color = expectedFill!,
+        );
+      }
+      final afterExp = expStart + expW + gap;
+      final tailW = (size.width - afterExp).clamp(0.0, size.width);
+      if (showRest && tailW > .5) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(afterExp, 0, tailW, h),
+            Radius.circular(tailW < h ? tailW / 2 : r),
+          ),
+          Paint()..color = fill.withValues(alpha: .16),
+        );
+      }
+      return;
+    }
+
     // 未完成段：同一主色的低透明度版本，满进度时不画。
     if (showRest && restW > .5) {
       canvas.drawRRect(
@@ -2504,7 +2597,11 @@ class _PillBarPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_PillBarPainter old) =>
-      old.ratio != ratio || old.fill != fill || old.showRest != showRest;
+      old.ratio != ratio ||
+      old.fill != fill ||
+      old.expectedRatio != expectedRatio ||
+      old.expectedFill != expectedFill ||
+      old.showRest != showRest;
 }
 
 /// 鼠标进入时才把 hover 状态传给子树的包装：用于“课程行 hover 出动作”。

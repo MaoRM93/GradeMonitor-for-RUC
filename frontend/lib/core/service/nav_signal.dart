@@ -2,10 +2,25 @@ import 'package:flutter/foundation.dart';
 
 /// 跨页面导航请求（例：仪表板“查看完整成绩 →”跳转到成绩单页）。
 /// AppNavigation 监听 [navRequest]，收到后切换当前目的地。
-enum AppNavTarget { dashboard, grades, scheme, settings }
+enum AppNavTarget {
+  dashboard,
+  grades,
+  scheme,
+  planning,
+  planningProgress,
+  activities,
+  forwarders,
+  settings,
+}
 
 /// 当前待处理的导航请求；AppNavigation 消费后会置回 null。
 final ValueNotifier<AppNavTarget?> navRequest = ValueNotifier<AppNavTarget?>(
+  null,
+);
+
+/// 学业规划页内部子标签请求：'progress' 或 'scheme'。
+/// 跨页导航指向学业规划的某一子页时，由 [AppNavigation] 写入，规划页消费后置空。
+final ValueNotifier<String?> academicPlanningTabRequest = ValueNotifier<String?>(
   null,
 );
 
@@ -16,4 +31,11 @@ final ValueNotifier<bool> developerOptionsEnabled = ValueNotifier<bool>(false);
 void requestNav(AppNavTarget target) {
   navRequest.value = null;
   navRequest.value = target;
+}
+
+/// 请求打开学业规划的指定子页（'progress' / 'scheme'）。
+void requestAcademicPlanningTab(String tab) {
+  academicPlanningTabRequest.value = null;
+  academicPlanningTabRequest.value = tab;
+  requestNav(tab == 'scheme' ? AppNavTarget.scheme : AppNavTarget.planningProgress);
 }

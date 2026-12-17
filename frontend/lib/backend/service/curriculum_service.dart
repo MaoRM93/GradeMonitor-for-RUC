@@ -13,6 +13,7 @@ import 'package:grademonitor/core/service/android_platform_service.dart';
 import 'package:grademonitor/core/service/platform_info.dart';
 import 'package:grademonitor/core/service/update_service.dart';
 import 'package:path/path.dart' as p;
+import 'package:url_launcher/url_launcher.dart';
 
 import '../storage/cache_storage.dart';
 import '../storage/flags_storage.dart';
@@ -32,16 +33,16 @@ class CurriculumException implements Exception {
 class _OpenTokenEntry {
   final String grade;
   final DateTime expiresAt;
-  final String? curriculaDir;
+  final Uint8List pdfBytes;
 
   const _OpenTokenEntry({
     required this.grade,
     required this.expiresAt,
-    this.curriculaDir,
+    required this.pdfBytes,
   });
 }
 
-/// 按已登录账号年级解密并在本机浏览器展示培养方案。
+/// 按已登录账号年级解密并在本机浏览器展示培养方案。浏览器可在短期令牌有效期内重复读取。
 ///
 /// 年级来源有两套：
 /// - 账号匹配（[gradeForCurrentUser]）：用户名前 4 位即年级，403 语义保持不变；
@@ -63,7 +64,6 @@ class CurriculumService {
   static const Duration _remoteConnectTimeout = Duration(seconds: 15);
   static const Duration _remoteReceiveTimeout = Duration(seconds: 120);
   static const Duration _tokenTtl = Duration(seconds: 300);
-  static const Duration _postServeCloseDelay = Duration(seconds: 5);
 
   @visibleForTesting
   static List<String> Function(String grade)? remoteUrlsOverride;
@@ -78,7 +78,7 @@ class CurriculumService {
       <String, _OpenTokenEntry>{};
   static HttpServer? _tempServer;
   static Timer? _cleanupTimer;
-  static Timer? _postServeCloseTimer;
+  static Future<HttpServer>? _bindingServer;
 
   /// 解析当前登录账号对应的年级（用户名前 4 位）。
   static String gradeForCurrentUser() {
@@ -359,7 +359,7 @@ class CurriculumService {
     }
   }
 
-  /// 打开培养方案：启动本地临时一次性 HTTP 服务并用系统浏览器打开。
+  /// 打开培养方案：通过临时本地 HTTP 服务交给默认浏览器显示。
   ///
   /// - `grade == null`：按当前登录账号的年级；
   /// - `grade` 显式给出：仅当该年级的培养方案确实存在时放行，否则抛 403。
@@ -377,9 +377,9 @@ class CurriculumService {
       }
     }
 
+    final pdfBytes = await decrypt(target, curriculaDir: curriculaDir);
     if (Platform.isAndroid &&
         (curriculaDir == null || curriculaDir.trim().isEmpty)) {
-      final pdfBytes = await decrypt(target);
       final opened = await AndroidPlatformService.instance.openPdfBytes(
         fileName: 'curriculum_$target.pdf',
         bytes: pdfBytes,
@@ -392,28 +392,40 @@ class CurriculumService {
     final token = _generateUrlSafeToken(32);
     final server = await _ensureTempServer();
 
-    _postServeCloseTimer?.cancel();
-    _postServeCloseTimer = null;
-
     _openTokens[token] = _OpenTokenEntry(
       grade: target,
       expiresAt: DateTime.now().add(_tokenTtl),
-      curriculaDir: curriculaDir,
+      pdfBytes: pdfBytes,
     );
     _scheduleCleanupTimer();
 
-    final url =
-        'http://127.0.0.1:${server.port}/api/curriculum/view/$target?access=$token';
-    await _launchBrowser(url);
+    final url = Uri(
+      scheme: 'http',
+      host: InternetAddress.loopbackIPv4.address,
+      port: server.port,
+      pathSegments: ['api', 'curriculum', 'view', target],
+      queryParameters: {'access': token},
+    );
+    var opened = false;
+    try {
+      opened = isDesktopPlatform
+          ? await launchUrl(url, mode: LaunchMode.externalApplication)
+          : await openExternalUrl(url.toString());
+    } catch (e) {
+      _logger.warning('启动培养方案查看器失败: ${e.runtimeType}');
+    }
+    if (!opened) {
+      _openTokens.remove(token);
+      _scheduleCleanupTimer();
+      throw const CurriculumException(500, '无法启动默认浏览器');
+    }
     return target;
   }
 
-  /// 关闭临时 PDF 服务并清理所有一次性令牌。
+  /// 关闭临时 PDF 服务并清理所有短期访问令牌。
   static Future<void> closeTempServer() async {
     _cleanupTimer?.cancel();
     _cleanupTimer = null;
-    _postServeCloseTimer?.cancel();
-    _postServeCloseTimer = null;
     _openTokens.clear();
 
     final server = _tempServer;
@@ -433,10 +445,27 @@ class CurriculumService {
     final existing = _tempServer;
     if (existing != null) return existing;
 
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    _tempServer = server;
-    unawaited(_serveLoop(server));
-    return server;
+    final binding = _bindingServer;
+    if (binding != null) return binding;
+
+    final pending = _bindTempServer();
+    _bindingServer = pending;
+    try {
+      return await pending;
+    } finally {
+      _bindingServer = null;
+    }
+  }
+
+  static Future<HttpServer> _bindTempServer() async {
+    try {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      _tempServer = server;
+      unawaited(_serveLoop(server));
+      return server;
+    } on SocketException {
+      throw const CurriculumException(500, '无法启动本地培养方案查看服务');
+    }
   }
 
   static Future<void> _serveLoop(HttpServer server) async {
@@ -462,7 +491,7 @@ class CurriculumService {
       final grade = Uri.decodeComponent(path.substring(prefix.length)).trim();
       final access = request.uri.queryParameters['access'] ?? '';
 
-      final entry = _openTokens.remove(access);
+      final entry = _openTokens[access];
       if (entry == null ||
           entry.grade != grade ||
           DateTime.now().isAfter(entry.expiresAt)) {
@@ -493,25 +522,21 @@ class CurriculumService {
         }
       }
 
-      final pdfBytes = await decrypt(grade, curriculaDir: entry.curriculaDir);
-      request.response.statusCode = HttpStatus.ok;
-      request.response.headers.set(HttpHeaders.contentTypeHeader, 'application/pdf');
-      request.response.headers.set('Content-Disposition', 'inline');
-      request.response.headers.set('Cache-Control', 'no-store');
-      request.response.contentLength = pdfBytes.length;
-      request.response.add(pdfBytes);
-      await request.response.flush();
-      await request.response.close();
-
-      // 一次性响应完成后延迟关闭临时 server，避免截断浏览器读取
-      if (_openTokens.isEmpty) {
-        _postServeCloseTimer?.cancel();
-        _postServeCloseTimer = Timer(_postServeCloseDelay, () {
-          if (_openTokens.isEmpty) {
-            unawaited(closeTempServer());
-          }
-        });
+      final response = request.response;
+      if (request.method != 'GET' && request.method != 'HEAD') {
+        response.statusCode = HttpStatus.methodNotAllowed;
+        response.headers.set('Allow', 'GET, HEAD');
+        await response.close();
+        return;
       }
+
+      final pdfBytes = entry.pdfBytes;
+      response.headers.contentType = ContentType('application', 'pdf');
+      response.headers.set('Content-Disposition', 'inline');
+      response.headers.set('Cache-Control', 'no-store');
+      response.contentLength = pdfBytes.length;
+      if (request.method == 'GET') response.add(pdfBytes);
+      await response.close();
     } on CurriculumException catch (e) {
       try {
         request.response.statusCode = e.statusCode;
@@ -530,22 +555,17 @@ class CurriculumService {
 
   static void _scheduleCleanupTimer() {
     _cleanupTimer?.cancel();
-    _cleanupTimer = Timer(_tokenTtl, () {
-      final now = DateTime.now();
-      _openTokens.removeWhere((_, entry) => now.isAfter(entry.expiresAt));
-      if (_openTokens.isEmpty) {
-        unawaited(closeTempServer());
-      } else {
-        _scheduleCleanupTimer();
-      }
-    });
-  }
-
-  static Future<void> _launchBrowser(String url) async {
-    final ok = await openExternalUrl(url);
-    if (!ok) {
-      _logger.warning('拉起系统浏览器失败: $url');
+    final now = DateTime.now();
+    _openTokens.removeWhere((_, entry) => !entry.expiresAt.isAfter(now));
+    if (_openTokens.isEmpty) {
+      unawaited(closeTempServer());
+      return;
     }
+
+    final nextExpiry = _openTokens.values
+        .map((entry) => entry.expiresAt)
+        .reduce((a, b) => a.isBefore(b) ? a : b);
+    _cleanupTimer = Timer(nextExpiry.difference(now), _scheduleCleanupTimer);
   }
 
   static String _generateUrlSafeToken(int byteLength) {

@@ -7,6 +7,7 @@ import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../../backend/storage/app_prefs_storage.dart';
 import '../../backend/storage/feature_gates_storage.dart';
 import '../../backend/storage/telemetry_channel.dart';
 import '../../core/constants/api_path.dart';
@@ -85,6 +86,9 @@ class UpdateCheckResult {
   /// 本次检查命中的更新源标识（如“国内源”或“国际源（GitHub）”）
   final String source;
 
+  /// 是否为预发行版本（prerelease）
+  final bool isPrerelease;
+
   /// 当前已安装版本对应的更新日志（若匹配到当前版本则优先展示，否则在最新版场景下回退至 [releaseNotes]）
   final String currentReleaseNotes;
 
@@ -100,6 +104,7 @@ class UpdateCheckResult {
     this.error,
     this.manifests = const [],
     this.source = '',
+    this.isPrerelease = false,
     this.currentReleaseNotes = '',
     this.currentNotesVersion = '',
   });
@@ -246,10 +251,32 @@ class UpdateService {
   List<Map<String, dynamic>>? _releaseCache;
   DateTime? _releaseCacheAt;
   Future<List<Map<String, dynamic>>?>? _releaseListInFlight;
+  List<Map<String, dynamic>>? _cnbReleaseCache;
+  DateTime? _cnbReleaseCacheAt;
+  Future<List<Map<String, dynamic>>?>? _cnbReleaseListInFlight;
   String? _androidMirrorUrlCache;
   DateTime? _androidMirrorUrlCacheAt;
 
+  /// 是否在检查更新时纳入 GitHub 与 CNB 的 prerelease 版本。
+  static bool get checkBetaUpdatesEnabled => AppPrefsStorage.readBool(
+    AppPrefsStorage.updateCheckBetaUpdates,
+    fallback: false,
+  );
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>?> Function()? primaryLatestLoaderOverride;
+
+  @visibleForTesting
+  static Future<List<Map<String, dynamic>>?> Function()?
+  githubReleasesLoaderOverride;
+
+  @visibleForTesting
+  static Future<List<Map<String, dynamic>>?> Function()?
+  cnbReleasesLoaderOverride;
+
   Future<List<Map<String, dynamic>>?> _fetchReleaseList({bool force = false}) {
+    final override = githubReleasesLoaderOverride;
+    if (override != null) return override();
     final cached = _releaseCache;
     final fetchedAt = _releaseCacheAt;
     if (!force &&
@@ -457,7 +484,11 @@ class UpdateService {
 
   /// 检查更新。手动调用方需处理 ok=false 时的用户提示。
   /// [silent] 为 true 时不打日志（启动时的静默检查）。
-  Future<UpdateCheckResult> checkForUpdate({bool silent = false}) async {
+  /// [includePrerelease] 为空时读取 [checkBetaUpdatesEnabled]。
+  Future<UpdateCheckResult> checkForUpdate({
+    bool silent = false,
+    bool? includePrerelease,
+  }) async {
     // Flag-1060：检查更新可被远程静默下线（返回不可用，不打断调用方）
     if (!FeatureGateService.instance.isEnabled(
       FeatureGateService.flag1060CheckUpdate,
@@ -467,6 +498,7 @@ class UpdateService {
     if (_checking) {
       return const UpdateCheckResult(ok: false, error: '正在检查中，请稍候');
     }
+    final allowBeta = includePrerelease ?? checkBetaUpdatesEnabled;
     _checking = true;
     try {
       if (_currentVersion.isEmpty) {
@@ -479,47 +511,96 @@ class UpdateService {
       // 首次尝试 + 最多 3 次重试
       for (int attempt = 0; attempt <= _maxRetries; attempt++) {
         try {
-          // 1) 国内主源（优先）：读取扩展更新元数据通道
           var source = '';
           List<Map<String, dynamic>>? fetchedReleases;
-          Map<String, dynamic>? data = await _fetchPrimaryLatestUpdate();
-          if (data != null) {
-            source = '国内源';
-          }
+          Map<String, dynamic>? data;
 
-          // 2) 国际兜底源：国内主源未配置、不可达或验签未通过时回退到 GitHub Releases
-          if (data == null) {
-            final releases = await _fetchReleaseList(force: !silent);
-            if (releases == null) throw Exception('GitHub Release 列表读取失败');
-            if (releases.isEmpty) {
-              return const UpdateCheckResult(ok: false, error: '仓库暂未发布任何版本');
+          if (allowBeta) {
+            final results = await Future.wait<Object?>([
+              _fetchPrimaryLatestUpdate().catchError((_) => null),
+              _fetchCnbReleaseList(force: !silent).catchError((_) => null),
+              _fetchReleaseList(force: !silent).catchError((_) => null),
+            ]);
+            final primary = results[0] as Map<String, dynamic>?;
+            final cnbList = results[1] as List<Map<String, dynamic>>?;
+            final ghList = results[2] as List<Map<String, dynamic>>?;
+            if (primary == null && cnbList == null && ghList == null) {
+              throw Exception('GitHub 与 CNB Release 列表均读取失败');
             }
-            fetchedReleases = releases;
-            // 模拟 /releases/latest：仅取最新正式应用发布，永不把控制配置、
-            // 红蓝屏或广播 Release 当作安装包更新。
-            for (final item in releases) {
-              final tag = (item['tag_name'] ?? '').toString();
-              final isPre = item['prerelease'] == true || item['draft'] == true;
-              if (!isPre &&
-                  !isKillSwitchTag(tag) &&
-                  !isNoticeSeriesTag(tag) &&
-                  !isGateConfigTag(tag) &&
-                  !isCurriculaAssetTag(tag)) {
-                data = item;
-                source = '国际源（GitHub）';
-                break;
+            final mergedReleases = <Map<String, dynamic>>[
+              ...?cnbList,
+              ...?ghList,
+            ];
+            if (mergedReleases.isNotEmpty) {
+              fetchedReleases = mergedReleases;
+            }
+            final picked = _pickBestReleaseCandidate(
+              primary: primary,
+              cnbReleases: cnbList,
+              githubReleases: ghList,
+              allowPrerelease: true,
+            );
+            if (picked != null) {
+              data = picked.data;
+              source = picked.source;
+            }
+          } else {
+            // 1) 国内主源（优先）：读取扩展更新元数据通道
+            data = await _fetchPrimaryLatestUpdate();
+            if (data != null) {
+              source = '国内源';
+            }
+
+            // 2) 国际兜底源（及 CNB 正式版兜底）：国内主源未配置或不可达时回退
+            if (data == null) {
+              final releases = await _fetchReleaseList(force: !silent);
+              List<Map<String, dynamic>>? cnbList;
+              if (releases == null) {
+                cnbList = await _fetchCnbReleaseList(force: !silent);
+              }
+              if (releases == null && cnbList == null) {
+                throw Exception('GitHub Release 列表读取失败');
+              }
+              final activeList = releases ?? cnbList!;
+              if (activeList.isEmpty) {
+                return const UpdateCheckResult(ok: false, error: '仓库暂未发布任何版本');
+              }
+              fetchedReleases = activeList;
+              final fallbackSource =
+                  releases != null ? '国际源（GitHub）' : '国内源（CNB）';
+              // 仅取最新正式应用发布，永不把控制配置、红蓝屏或广播 Release 当作安装包更新。
+              for (final item in activeList) {
+                final tag = (item['tag_name'] ?? '').toString();
+                final isPre =
+                    item['prerelease'] == true ||
+                    item['is_prerelease'] == true ||
+                    item['draft'] == true ||
+                    item['is_draft'] == true;
+                if (!isPre && _isAppReleaseTag(tag)) {
+                  data = item;
+                  source = fallbackSource;
+                  break;
+                }
               }
             }
           }
           if (data == null) {
-            return const UpdateCheckResult(ok: false, error: '未找到正式应用版本');
+            return UpdateCheckResult(
+              ok: false,
+              error: allowBeta ? '未找到可用应用版本' : '未找到正式应用版本',
+            );
           }
 
           final tag = data['tag_name'] as String? ?? '';
           if (tag.isEmpty) {
             return const UpdateCheckResult(ok: false, error: '未获取到版本号');
           }
-          final latestVersion = _normalizeVersion(tag);
+          final itemIsPre =
+              data['prerelease'] == true || data['is_prerelease'] == true;
+          final latestVersion = _displayVersionForTag(
+            tag,
+            isPrerelease: itemIsPre,
+          );
           final releaseNotes = (data['body'] as String? ?? '').trim();
           final assets = <ReleaseAsset>[
             for (final raw in (data['assets'] as List<Object?>? ?? const []))
@@ -537,7 +618,7 @@ class UpdateService {
                       fallbacks.add(explicitFallback);
                     }
                     // 国内源资产自动补充 GitHub Release 同名资产作为国际兜底下载地址
-                    if (source == '国内源' &&
+                    if ((source == '国内源' || source == '国内源（CNB）') &&
                         assetName.isNotEmpty &&
                         !primaryUrl.contains('github.com')) {
                       final ghUrl =
@@ -619,9 +700,10 @@ class UpdateService {
           var currentReleaseNotes = '';
           var currentNotesVersion = '';
           final normCurrent = _normalizeVersion(_currentVersion);
-          if (normCurrent.isNotEmpty && normCurrent == latestVersion) {
+          if (normCurrent.isNotEmpty &&
+              _normalizeVersion(latestVersion) == normCurrent) {
             currentReleaseNotes = releaseNotes;
-            currentNotesVersion = latestVersion;
+            currentNotesVersion = normCurrent;
           } else if (normCurrent.isNotEmpty && fetchedReleases != null) {
             for (final item in fetchedReleases) {
               final itemTag = (item['tag_name'] ?? '').toString();
@@ -634,7 +716,7 @@ class UpdateService {
           }
           if (currentReleaseNotes.isEmpty && !hasUpdate && releaseNotes.isNotEmpty) {
             currentReleaseNotes = releaseNotes;
-            currentNotesVersion = latestVersion;
+            currentNotesVersion = _normalizeVersion(latestVersion);
           }
 
           final result = UpdateCheckResult(
@@ -645,6 +727,7 @@ class UpdateService {
             assets: assets,
             manifests: manifests,
             source: source,
+            isPrerelease: itemIsPre,
             currentReleaseNotes: currentReleaseNotes,
             currentNotesVersion: currentNotesVersion,
           );
@@ -780,19 +863,32 @@ class UpdateService {
     return future.whenComplete(() => _noticeInFlight = null);
   }
 
+  @visibleForTesting
+  void setCurrentVersionForTesting(String version) {
+    _currentVersion = version;
+  }
+
+  /// 确保已解析当前应用版本号（无异常安全读取）。
+  Future<String> ensureCurrentVersion() async {
+    if (_currentVersion.isNotEmpty) return _currentVersion;
+    try {
+      _currentVersion = await _resolveCurrentVersion();
+    } catch (_) {}
+    return _currentVersion;
+  }
+
   /// 拉取并轻校验主通道更新元数据。
   ///
   /// 仅当 `tag_name` 非空、属于正式版本号、且附带的任何签名清单均能通过内置公钥校验时返回；
   /// 否则返回 null 让调用方回退到 GitHub Releases。
   Future<Map<String, dynamic>?> _fetchPrimaryLatestUpdate() async {
-    final latest = await TelemetryChannel.fetchLatestManifest();
+    final override = primaryLatestLoaderOverride;
+    final latest = override != null
+        ? await override()
+        : await TelemetryChannel.fetchLatestManifest();
     if (latest == null) return null;
     final tag = (latest['tag_name'] ?? '').toString().trim();
-    if (tag.isEmpty ||
-        isKillSwitchTag(tag) ||
-        isNoticeSeriesTag(tag) ||
-        isGateConfigTag(tag) ||
-        isCurriculaAssetTag(tag)) {
+    if (tag.isEmpty || !_isAppReleaseTag(tag)) {
       return null;
     }
     final body = (latest['body'] ?? '').toString();
@@ -815,6 +911,276 @@ class UpdateService {
       }
     }
     return latest;
+  }
+
+  static bool _isAppReleaseTag(String tag) {
+    final clean = tag.trim();
+    if (clean.isEmpty) return false;
+    if (isKillSwitchTag(clean) ||
+        isNoticeSeriesTag(clean) ||
+        isGateConfigTag(clean) ||
+        isCurriculaAssetTag(clean)) {
+      return false;
+    }
+    final norm = _normalizeVersion(clean);
+    return norm.isNotEmpty && RegExp(r'^\d').hasMatch(norm);
+  }
+
+  static bool _hasPrereleaseSuffix(String tag) {
+    var clean = tag.trim();
+    if (clean.startsWith('v') || clean.startsWith('V')) {
+      clean = clean.substring(1);
+    }
+    return clean.contains('-');
+  }
+
+  static String _displayVersionForTag(String tag, {bool isPrerelease = false}) {
+    var clean = tag.trim();
+    if (clean.startsWith('v') || clean.startsWith('V')) {
+      clean = clean.substring(1);
+    }
+    if ((isPrerelease || _hasPrereleaseSuffix(clean)) && clean.contains('-')) {
+      final plus = clean.indexOf('+');
+      return plus >= 0 ? clean.substring(0, plus) : clean;
+    }
+    return _normalizeVersion(clean);
+  }
+
+  static int _compareReleaseCandidates({
+    required String aTag,
+    required bool aPre,
+    required String bTag,
+    required bool bPre,
+  }) {
+    final aSegs = _parseSegments(aTag);
+    final bSegs = _parseSegments(bTag);
+    final len = aSegs.length > bSegs.length ? aSegs.length : bSegs.length;
+    for (int i = 0; i < len; i++) {
+      final av = i < aSegs.length ? aSegs[i] : 0;
+      final bv = i < bSegs.length ? bSegs[i] : 0;
+      if (av != bv) return av.compareTo(bv);
+    }
+    final aIsPre = aPre || _hasPrereleaseSuffix(aTag);
+    final bIsPre = bPre || _hasPrereleaseSuffix(bTag);
+    if (aIsPre != bIsPre) {
+      return aIsPre ? -1 : 1;
+    }
+    if (!aIsPre) return 0;
+    return _prereleaseSuffix(aTag).compareTo(_prereleaseSuffix(bTag));
+  }
+
+  static String _prereleaseSuffix(String tag) {
+    final clean = _displayVersionForTag(tag, isPrerelease: true);
+    final dash = clean.indexOf('-');
+    return dash >= 0 ? clean.substring(dash + 1).toLowerCase() : '';
+  }
+
+  static ({Map<String, dynamic> data, String source})?
+  _pickBestReleaseCandidate({
+    Map<String, dynamic>? primary,
+    List<Map<String, dynamic>>? cnbReleases,
+    List<Map<String, dynamic>>? githubReleases,
+    required bool allowPrerelease,
+  }) {
+    final candidates = <({Map<String, dynamic> data, String source, int rank})>[];
+
+    void addList(
+      List<Map<String, dynamic>>? list,
+      String source,
+      int rank,
+    ) {
+      if (list == null) return;
+      for (final item in list) {
+        final tag = (item['tag_name'] ?? '').toString().trim();
+        final isDraft = item['draft'] == true || item['is_draft'] == true;
+        final isPre =
+            item['prerelease'] == true || item['is_prerelease'] == true;
+        if (isDraft || (!allowPrerelease && isPre) || !_isAppReleaseTag(tag)) {
+          continue;
+        }
+        candidates.add((data: item, source: source, rank: rank));
+      }
+    }
+
+    if (primary != null) {
+      final tag = (primary['tag_name'] ?? '').toString().trim();
+      final isPre =
+          primary['prerelease'] == true || primary['is_prerelease'] == true;
+      if ((allowPrerelease || !isPre) && _isAppReleaseTag(tag)) {
+        candidates.add((data: primary, source: '国内源', rank: 2));
+      }
+    }
+    addList(cnbReleases, '国内源（CNB）', 1);
+    addList(githubReleases, '国际源（GitHub）', 0);
+
+    if (candidates.isEmpty) return null;
+    var best = candidates.first;
+    for (final c in candidates.skip(1)) {
+      final cmp = _compareReleaseCandidates(
+        aTag: (c.data['tag_name'] ?? '').toString(),
+        aPre: c.data['prerelease'] == true || c.data['is_prerelease'] == true,
+        bTag: (best.data['tag_name'] ?? '').toString(),
+        bPre:
+            best.data['prerelease'] == true ||
+            best.data['is_prerelease'] == true,
+      );
+      if (cmp > 0 || (cmp == 0 && c.rank > best.rank)) {
+        best = c;
+      }
+    }
+    return (data: best.data, source: best.source);
+  }
+
+  /// 从 CNB Releases 页面 HTML（`__NEXT_DATA__`）解析 Release 列表，含 `is_prerelease` 标记与附件。
+  @visibleForTesting
+  static List<Map<String, dynamic>> parseReleasesFromCnbHtml(String html) {
+    final match = RegExp(
+      r'''<script[^>]*id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)</script>''',
+      caseSensitive: false,
+    ).firstMatch(html);
+    if (match == null) return const [];
+    final rawJson = match.group(1)?.trim() ?? '';
+    if (rawJson.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(rawJson);
+      final rawList = _findCnbReleaseList(decoded);
+      if (rawList == null) return const [];
+      final normalized = <Map<String, dynamic>>[];
+      for (final raw in rawList) {
+        if (raw is! Map) continue;
+        final item = raw.map((k, v) => MapEntry(k.toString(), v));
+        final tagRef = (item['tag_ref'] ?? item['tag_name'] ?? '')
+            .toString()
+            .trim();
+        final tag = tagRef.startsWith('refs/tags/')
+            ? tagRef.substring('refs/tags/'.length).trim()
+            : (tagRef.isNotEmpty
+                  ? tagRef
+                  : (item['title'] ?? item['name'] ?? '').toString().trim());
+        if (tag.isEmpty) continue;
+        final rawAssets = item['assets'];
+        final assets = <Map<String, dynamic>>[];
+        if (rawAssets is List) {
+          for (final asset in rawAssets) {
+            if (asset is! Map) continue;
+            final name = (asset['name'] ?? '').toString().trim();
+            final path = (asset['path'] ?? '').toString().trim();
+            final directUrl = (asset['browser_download_url'] ?? '')
+                .toString()
+                .trim();
+            final url = directUrl.isNotEmpty
+                ? directUrl
+                : (path.isNotEmpty
+                      ? (path.startsWith('http') ? path : '$cnbMirrorOrigin$path')
+                      : buildCnbMirrorDownloadUrl(tag, name));
+            if (name.isEmpty && url.isEmpty) continue;
+            final hashValue = (asset['hash_value'] ?? '').toString().trim();
+            final size = asset['size_in_byte'] is int
+                ? asset['size_in_byte'] as int
+                : (asset['size'] is int ? asset['size'] as int : 0);
+            assets.add(<String, dynamic>{
+              'name': name,
+              'browser_download_url': url,
+              'size': size,
+              'digest': hashValue.isNotEmpty ? 'sha256:$hashValue' : '',
+            });
+          }
+        }
+        normalized.add(<String, dynamic>{
+          'tag_name': tag,
+          'name': (item['title'] ?? item['name'] ?? tag).toString(),
+          'body': (item['body'] ?? '').toString(),
+          'prerelease':
+              item['is_prerelease'] == true || item['prerelease'] == true,
+          'draft': item['is_draft'] == true || item['draft'] == true,
+          'published_at': (item['published_at'] ?? '').toString(),
+          'assets': assets,
+        });
+      }
+      return normalized;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static List<dynamic>? _findCnbReleaseList(dynamic node) {
+    if (node is Map) {
+      // 优先命中 releases.list.data.releases
+      final releases = node['releases'];
+      if (releases is List &&
+          releases.isNotEmpty &&
+          releases.first is Map &&
+          (releases.first as Map).containsKey('is_prerelease')) {
+        return releases;
+      }
+      for (final value in node.values) {
+        final found = _findCnbReleaseList(value);
+        if (found != null) return found;
+      }
+    } else if (node is List) {
+      if (node.isNotEmpty &&
+          node.first is Map &&
+          (node.first as Map).containsKey('is_prerelease')) {
+        return node;
+      }
+      for (final item in node) {
+        final found = _findCnbReleaseList(item);
+        if (found != null) return found;
+      }
+    }
+    return null;
+  }
+
+  Future<List<Map<String, dynamic>>?> _fetchCnbReleaseList({
+    bool force = false,
+  }) {
+    final override = cnbReleasesLoaderOverride;
+    if (override != null) return override();
+    final cached = _cnbReleaseCache;
+    final fetchedAt = _cnbReleaseCacheAt;
+    if (!force &&
+        cached != null &&
+        fetchedAt != null &&
+        DateTime.now().difference(fetchedAt) < _releaseCacheTtl) {
+      return Future<List<Map<String, dynamic>>?>.value(cached);
+    }
+    final running = _cnbReleaseListInFlight;
+    if (running != null) return running;
+    final future = _loadCnbReleaseList();
+    _cnbReleaseListInFlight = future;
+    return future.whenComplete(() => _cnbReleaseListInFlight = null);
+  }
+
+  Future<List<Map<String, dynamic>>?> _loadCnbReleaseList() async {
+    try {
+      final response = await _dio.get<String>(
+        cnbMirrorReleasesUrl,
+        options: Options(
+          responseType: ResponseType.plain,
+          receiveTimeout: const Duration(seconds: 12),
+          sendTimeout: const Duration(seconds: 12),
+          headers: const <String, String>{
+            'Accept':
+                'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'User-Agent':
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+                'AppleWebKit/537.36 (KHTML, like Gecko) '
+                'Chrome/131.0.0.0 Safari/537.36',
+          },
+        ),
+      );
+      if (response.statusCode != 200 || response.data == null) {
+        return _cnbReleaseCache;
+      }
+      final parsed = parseReleasesFromCnbHtml(response.data!);
+      if (parsed.isEmpty) return _cnbReleaseCache;
+      _cnbReleaseCache = parsed;
+      _cnbReleaseCacheAt = DateTime.now();
+      return parsed;
+    } catch (e) {
+      _log.warning('CNB Release 列表读取失败: $e');
+      return _cnbReleaseCache;
+    }
   }
 
   @visibleForTesting

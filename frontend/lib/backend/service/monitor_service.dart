@@ -611,8 +611,8 @@ class MonitorService {
   static int _parseInterval(dynamic raw) {
     if (raw is int) return raw;
     if (raw is num) return raw.toInt();
-    if (raw is String) return int.tryParse(raw.trim()) ?? 300;
-    return 300;
+    if (raw is String) return int.tryParse(raw.trim()) ?? 600;
+    return 600;
   }
 
   static int? _parseTimeOfDaySeconds(String raw) {

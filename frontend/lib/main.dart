@@ -7,6 +7,8 @@ import 'package:screen_retriever/screen_retriever.dart';
 import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 import 'backend/service/monitor_service.dart';
+import 'backend/service/new_background_scheduler.dart';
+import 'backend/service/new_background_tasks.dart';
 import 'backend/service/notification_service.dart';
 import 'backend/storage/cache_storage.dart';
 import 'backend/storage/credentials_storage.dart';
@@ -68,6 +70,14 @@ Future<void> androidBackgroundMain() async {
     };
 
     ok = await MonitorService.instance.runOnceForBackground();
+    // 新业务（课表/活动监控）在无头后台同样按开关独立执行一轮，失败不影响成绩检测结果。
+    try {
+      if (NewMonitorScheduler.instance.eligible) {
+        await NewBackgroundTasks.runOnce();
+      }
+    } catch (e) {
+      log.warning('后台新业务任务执行失败: ${e.runtimeType}');
+    }
     await AndroidPlatformService.instance.flushSecureWrites();
     log.info('=== Android WorkManager 后台单次检测结束 (ok=$ok) ===');
   } catch (e, stack) {

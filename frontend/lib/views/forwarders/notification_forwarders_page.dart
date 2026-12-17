@@ -11,11 +11,14 @@ import '../../core/theme/app_theme.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../widgets/feature_gate.dart';
 import '../../widgets/expressive_switch.dart';
+import '../../widgets/secondary_app_bar.dart';
 import '../../widgets/toast_host.dart';
 
 /// 收件凭据只保留在本机后端；本页在当前应用会话内保留已保存草稿。
 class NotificationForwardersPage extends StatefulWidget {
-  const NotificationForwardersPage({super.key});
+  const NotificationForwardersPage({super.key, this.showBackButton = false});
+
+  final bool showBackButton;
 
   @override
   State<NotificationForwardersPage> createState() =>
@@ -389,23 +392,29 @@ class _NotificationForwardersPageState
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) return const Center(child: CircularProgressIndicator());
+
     final cs = Theme.of(context).colorScheme;
+    final showBackButton = widget.showBackButton;
     return Scaffold(
-      body: SafeArea(
+      appBar: showBackButton
+          ? const SecondaryAppBar(title: '通知转发')
+          : null,
+      extendBodyBehindAppBar: showBackButton,
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(28, 44, 28, 40),
+          padding: EdgeInsets.fromLTRB(28, showBackButton ? 12 : 44, 28, 40),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                '通知转发',
-                style: TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.w700,
+              if (!showBackButton) ...[
+                const Text(
+                  '通知转发',
+                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
                 ),
-              ),
-              const SizedBox(height: 20),
+                const SizedBox(height: 20),
+              ],
               _buildAndroidPromoCard(cs),
               FeatureGate(
                 flag: FeatureGateService.flag1030Bark,

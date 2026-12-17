@@ -1,4 +1,6 @@
+import '../../widgets/secondary_app_bar.dart';
 import '../../backend/auth/login_manager.dart' show TeachingAuth, AuthState;
+import '../../backend/storage/app_prefs_storage.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -8,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import '../../core/network/api_client.dart';
 import '../../core/service/platform_info.dart';
 import '../../core/theme/app_theme.dart';
@@ -28,6 +31,7 @@ import '../../widgets/toast_host.dart';
 import '../../core/service/nav_signal.dart';
 import '../../core/service/ui_prefs_service.dart';
 import '../navigation/developer_login_dialog.dart';
+import '../forwarders/notification_forwarders_page.dart';
 import 'developer_options.dart';
 
 /// 系统设置页面（所有开关即时生效）
@@ -78,7 +82,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   // 监控设置
   bool _autoMonitor = false;
   bool _rankMonitor = false;
-  double _intervalValue = 300;
+  double _intervalValue = 600;
   bool _safeMode = true;
   TimeOfDay _startTime = const TimeOfDay(hour: 8, minute: 0);
   TimeOfDay _endTime = const TimeOfDay(hour: 23, minute: 0);
@@ -91,6 +95,23 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   bool _prevShowMenubarIcon = true;
   bool _loaded = false;
   bool _checkingAuth = false;
+
+  // 功能模块开关（本地业务功能，独立于开发者远程闸门）
+  bool _classicOverview = false;
+  bool _showVacationSemesters = false;
+  bool _checkBetaUpdates = false;
+  Map<String, bool> _moduleGates = const <String, bool>{};
+  bool _savingModuleGate = false;
+
+  final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
+  final ValueNotifier<int> _subPageRev = ValueNotifier<int>(0);
+  bool _canPopHome = true;
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _subPageRev.value++;
+  }
 
   Future<void> _checkAuth() async {
     final expected = TeachingAuth.epoch;
@@ -145,7 +166,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 
   void _onFeatureGatesChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final gates = FeatureGateService.instance;
+    setState(() {
+      _moduleGates = {
+        for (final id in _moduleGateIds) id: gates.isEnabled(id),
+      };
+    });
   }
 
   void _onDeveloperEnabled() {
@@ -182,6 +209,22 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   Future<void> _loadSettings() async {
     await ref.read(settingsProvider.notifier).fetchSettings();
     if (!mounted) return;
+    final gates = FeatureGateService.instance;
+    _moduleGates = {
+      for (final id in _moduleGateIds) id: gates.isEnabled(id),
+    };
+    _classicOverview = AppPrefsStorage.readBool(
+      AppPrefsStorage.classicOverview,
+      fallback: false,
+    );
+    _showVacationSemesters = AppPrefsStorage.readBool(
+      AppPrefsStorage.timetableShowVacationSemesters,
+      fallback: false,
+    );
+    _checkBetaUpdates = AppPrefsStorage.readBool(
+      AppPrefsStorage.updateCheckBetaUpdates,
+      fallback: false,
+    );
     final s = ref.read(settingsProvider);
     _usernameCtrl.text = s.username;
     // 后端不再回传密码（安全存储），输入框留空；
@@ -197,9 +240,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _autoMonitor = s.autoMonitorEnabled;
     _rankMonitor = s.rankMonitorEnabled;
     _safeMode = s.randomIntervalEnabled;
-    // 设置里可能存有超出滑块范围（300–3600）的值（如测试期间写入的 10 秒），
+    // 设置里可能存有超出滑块范围（600–3600）的值（如开发者选项写入的 60 秒），
     // Slider 要求 value 处于 [min, max]，加载时收敛到合法区间
-    _intervalValue = s.intervalSeconds.toDouble().clamp(300.0, 3600.0);
+    _intervalValue = s.intervalSeconds.toDouble().clamp(600.0, 3600.0);
     final start = _parseTime(s.startTime);
     final end = _parseTime(s.endTime);
     _startTime = start;
@@ -217,6 +260,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     // 开发者状态可能触发钥匙串或 GitHub 身份复核，不能阻塞账号/监控设置的
     // 首帧，否则已经登录的用户会短暂看到“未登录”表单。
     unawaited(_restoreDeveloperVisibility());
+    if (UpdateService().currentVersion.isEmpty) {
+      unawaited(
+        UpdateService().ensureCurrentVersion().then((v) {
+          if (mounted && v.isNotEmpty) setState(() {});
+        }),
+      );
+    }
 
     // 登录入口列表与验证码：失败不阻塞设置页
     if (_checkingAuth) unawaited(_checkAuth());
@@ -472,101 +522,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 
   // ── 账号区 ──
-
-  /// 已登录：只显示学号与“退出登录”，不再展示密码输入框
-  Widget _buildAccountRow(ColorScheme colorScheme) {
-    final compact = isCompactLayout(context);
-    return Row(
-      children: [
-        CircleAvatar(
-          radius: 22,
-          backgroundColor: colorScheme.primary.withValues(alpha: .12),
-          child: Icon(
-            Icons.person_rounded,
-            size: 24,
-            color: colorScheme.primary,
-          ),
-        ),
-        const SizedBox(width: 14),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '学号',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: colorScheme.onSurface.withValues(alpha: .5),
-                ),
-              ),
-              const SizedBox(height: 2),
-              SelectableText(
-                _usernameCtrl.text.isEmpty ? '未绑定' : _usernameCtrl.text,
-                maxLines: 1,
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: .5,
-                  color: colorScheme.onSurface,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 12),
-        // Flag-1084：退出登录入口可被远程静默下线
-        if (featureEnabled(FeatureGateService.flag1084Logout))
-          if (compact)
-            IconButton.outlined(
-              onPressed: _isLoggingOut ? null : _logout,
-              tooltip: _isLoggingOut ? '退出中...' : '退出登录',
-              style: IconButton.styleFrom(
-                foregroundColor: colorScheme.error,
-                side: BorderSide(
-                  color: colorScheme.error.withValues(alpha: .45),
-                ),
-                fixedSize: const Size(42, 42),
-              ),
-              icon: _isLoggingOut
-                  ? SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: colorScheme.error,
-                      ),
-                    )
-                  : const Icon(Icons.logout_rounded, size: 19),
-            )
-          else
-            OutlinedButton.icon(
-              onPressed: _isLoggingOut ? null : _logout,
-              style: OutlinedButton.styleFrom(
-                foregroundColor: colorScheme.error,
-                side: BorderSide(
-                  color: colorScheme.error.withValues(alpha: .45),
-                ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 12,
-                ),
-              ),
-              icon: _isLoggingOut
-                  ? SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: colorScheme.error,
-                      ),
-                    )
-                  : const Icon(Icons.logout_rounded, size: 18),
-              label: Text(_isLoggingOut ? '退出中...' : '退出登录'),
-            ),
-      ],
-    );
-  }
 
   /// 未登录（刚退出登录、或凭据缺失）：显示登录表单
   Widget _buildLoginForm(ColorScheme colorScheme) {
@@ -905,6 +860,71 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     }
   }
 
+  // ---- 功能模块开关（本地业务能力） ----
+  static const List<String> _moduleGateIds = <String>[
+    'Flag-1103', // 课表
+    'Flag-1104', // 课表监控
+    'Flag-1105', // 讲座报名
+    'Flag-1107', // 讲座订阅提醒
+    'Flag-1108', // 活动积分
+    'Flag-1109', // 签到码识别
+    'Flag-1111', // 冲突检测
+    'Flag-1112', // 预计进度
+  ];
+
+  Future<void> _onModuleGateChanged(String id, bool value) async {
+    if (_savingModuleGate) return;
+    setState(() {
+      _savingModuleGate = true;
+      _moduleGates = <String, bool>{..._moduleGates, id: value};
+    });
+    try {
+      await ref.read(apiClientProvider).setLocalFeatureGates({id: value});
+      FeatureGateService.instance.applyLocal({id: value});
+      if (id == 'Flag-1104' || id == 'Flag-1107') {
+        ToastHost().show('紧锣密鼓开发中，敬请期待！');
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _moduleGates = <String, bool>{..._moduleGates, id: !value};
+        });
+        ToastHost().show('设置未能保存，请稍后重试');
+      }
+    } finally {
+      if (mounted) setState(() => _savingModuleGate = false);
+    }
+  }
+
+  void _onClassicOverviewChanged(bool value) {
+    AppPrefsStorage.write(AppPrefsStorage.classicOverview, value);
+    setState(() => _classicOverview = value);
+  }
+
+  void _onShowVacationSemestersChanged(bool value) {
+    AppPrefsStorage.write(AppPrefsStorage.timetableShowVacationSemesters, value);
+    setState(() => _showVacationSemesters = value);
+  }
+
+  void _onCheckBetaUpdatesChanged(bool value) {
+    AppPrefsStorage.write(AppPrefsStorage.updateCheckBetaUpdates, value);
+    setState(() => _checkBetaUpdates = value);
+  }
+
+  String _shortLoginModeLabel(String mode) => switch (mode) {
+    'cas' => 'CAS',
+    'jw' => '教务',
+    'vruc' => '传统',
+    _ => mode.toUpperCase(),
+  };
+
+  String _fullLoginModeLabel(String mode) => switch (mode) {
+    'cas' => 'CAS 统一身份验证',
+    'jw' => '教务系统',
+    'vruc' => '传统登录',
+    _ => mode,
+  };
+
   void _onHideUnknownChanged(bool v) {
     _hideUnknownCourses = v;
     setState(() {});
@@ -1101,6 +1121,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     TeachingAuth.state.removeListener(_onAuth);
     developerOptionsEnabled.removeListener(_onDeveloperEnabled);
     FeatureGateService.instance.states.removeListener(_onFeatureGatesChanged);
+    _subPageRev.dispose();
     _usernameCtrl.dispose();
     _passwordCtrl.dispose();
     _captchaCtrl.dispose();
@@ -1137,10 +1158,146 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     if (picked != null) await _onEndTimeChanged(picked);
   }
 
+  void _syncCanPopHome() {
+    final canPop = !(_navKey.currentState?.canPop() ?? false);
+    if (canPop != _canPopHome && mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() => _canPopHome = !(_navKey.currentState?.canPop() ?? false));
+      });
+    }
+  }
+
+  void _openSubPage({
+    required String title,
+    required Widget Function(BuildContext context) builder,
+  }) {
+    _navKey.currentState?.push(
+      MaterialPageRoute<void>(
+        builder: (ctx) => _SettingsSubPageScaffold(
+          title: title,
+          revision: _subPageRev,
+          contentBuilder: builder,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    return PopScope(
+      canPop: _canPopHome,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _navKey.currentState?.maybePop();
+      },
+      child: HeroControllerScope.none(
+        child: Navigator(
+          key: _navKey,
+          observers: [_SettingsNavObserver(_syncCanPopHome)],
+          onGenerateRoute: (_) => MaterialPageRoute<void>(
+            builder: _buildSettingsHome,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAboutHeroBanner(BuildContext context, bool compact) {
+    final canCheck = featureEnabled(FeatureGateService.flag1060CheckUpdate);
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return ClipRRect(
+      key: const ValueKey('settings_about_banner'),
+      borderRadius: BorderRadius.circular(24),
+      child: SizedBox(
+        width: double.infinity,
+        height: compact ? 236 : 216,
+        child: Material(
+          color: const Color(0xFFC7DAF4),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned.fill(
+                child: SvgPicture.asset(
+                  'assets/background.svg',
+                  fit: BoxFit.fill,
+                ),
+              ),
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 16, 24, 52),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SvgPicture.asset(
+                        'assets/grade_monitor_logo.svg',
+                        width: compact ? 188 : 220,
+                        height: compact ? 28 : 34,
+                        fit: BoxFit.contain,
+                        colorFilter: const ColorFilter.mode(
+                          Color(0xFF0E2340),
+                          BlendMode.srcIn,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        _versionDisplay,
+                        key: const ValueKey('settings_about_version'),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.4,
+                          color: Color(0xFF1A365D),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (canCheck)
+                Positioned(
+                  left: 16,
+                  right: 16,
+                  bottom: 16,
+                  child: Center(
+                    child: FilledButton(
+                      key: const ValueKey('settings_about_check_update_btn'),
+                      onPressed: _updateStatus == _UpdateStatus.checking
+                          ? null
+                          : _checkUpdate,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: colorScheme.primary,
+                        foregroundColor: colorScheme.onPrimary,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 10,
+                        ),
+                        minimumSize: const Size(0, 36),
+                      ),
+                      child: Text(
+                        _updateStatus == _UpdateStatus.checking
+                            ? '检查中…'
+                            : '检查更新',
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSettingsHome(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
     final compact = isCompactLayout(context);
     final hPad = compact ? 16.0 : 28.0;
 
@@ -1159,569 +1316,92 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   color: colorScheme.onSurface,
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 18),
+
+              // ---- ① 顶部版本与检查更新横幅 ----
+              _buildAboutHeroBanner(context, compact),
+              const SizedBox(height: 18),
 
               if (_authMessage.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
                   child: Text(_authMessage),
                 ),
-              // ---- ① 账号（无分组标题：头像与学号本身已足够说明）----
-              _SettingsGroup(
-                padding: const EdgeInsets.all(20),
-                child: !_loaded || (_checkingAuth && !_loggedIn)
-                    ? const SizedBox(
-                        height: 84,
-                        child: Center(
-                          child: SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        ),
-                      )
-                    : _loggedIn
-                    ? _buildAccountRow(colorScheme)
-                    : _buildLoginForm(colorScheme),
-              ),
-              const SizedBox(height: 24),
 
-              // ---- ② 工作模式 ----
-              _SectionTitle(title: '工作模式', icon: Icons.workspaces_rounded),
-              const SizedBox(height: 12),
+              // ---- ② Android 17 分组入口：账号与登录、自动检测、显示设置、通用、高级 ----
               _SegmentedSettingsGroup(
                 children: [
-                  for (final mode in const [
-                    (
-                      'full',
-                      '完整模式',
-                      '程序将按照您的设置，为您开放查询、推送、分析自己学业状况的所有功能，使用不受限制。',
+                  _SettingsCategoryTile(
+                    key: const ValueKey('settings_category_account'),
+                    icon: Icons.person_rounded,
+                    iconBg: colorScheme.primaryContainer,
+                    iconFg: colorScheme.onPrimaryContainer,
+                    title: '账号与登录',
+                    subtitle: '学号，登录方式，退出登录',
+                    onTap: () => _openSubPage(
+                      title: '账号与登录',
+                      builder: _buildAccountSubPage,
                     ),
-                    ('view', '仅查看与管理', '为不需要随时关注的用户提供仅手动查询与分析的功能，自动查询与推送将被禁用。'),
-                  ])
-                    _WorkModeTile(
-                      title: mode.$2,
-                      subtitle: mode.$3,
-                      selected: _workMode == mode.$1,
-                      onTap: () => _onWorkModeChanged(mode.$1),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 24),
-
-              // ---- ③ 监控与保活（仅查看模式整体隐藏；独立 Key 避免反复切换模式时
-              // 后续“显示效果”等分区的 Element / RenderObject 被错误复用）----
-              if (!_viewOnly)
-                Column(
-                  key: const ValueKey('settings_section_full_only'),
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _SectionTitle(title: '监控内容', icon: Icons.timer_rounded),
-                    const SizedBox(height: 12),
-                    _SegmentedSettingsGroup(
-                      children: [
-                        _SettingsToggleItem(
-                          title: '成绩自动监控',
-                          value: _autoMonitor,
-                          onChanged: _onAutoMonitorChanged,
-                        ),
-                        _SettingsToggleItem(
-                          title: '排名自动监控',
-                          value: _rankMonitor,
-                          onChanged: _onRankMonitorChanged,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 24),
-
-                    // ---- ④ 监控时间 ----
-                    _SectionTitle(title: '监控时间', icon: Icons.schedule_rounded),
-                    const SizedBox(height: 12),
-                    _SettingsGroup(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // 提示语放在开始/结束时间之上
-                          NoteBanner.info(
-                            persistKey: 'settings_monitor_time_tip',
-                            title: '提示',
-                            text:
-                                '通常，教师会在8:00至20:00之间录入并发布成绩。'
-                                '为避免给服务器造成过大负载，程序仅允许您最低设置 300 秒查询一次。',
-                          ),
-                          const SizedBox(height: 14),
-                          // 两个时间项：各自一张浅色圆角卡（标题在左上、大号时间在下、
-                          // 右下角一个展开箭头），中间用“至”连接，全程不画分割线
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _TimeFieldCard(
-                                  title: '开始时间',
-                                  value: _startTime.format(context),
-                                  onTap: _pickStartTime,
-                                ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                ),
-                                child: Text(
-                                  '至',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: colorScheme.onSurface.withValues(
-                                      alpha: .45,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              Expanded(
-                                child: _TimeFieldCard(
-                                  title: '结束时间',
-                                  value: _endTime.format(context),
-                                  onTap: _pickEndTime,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 18),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 16),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '轮询间隔: ${_intervalValue.toInt()} 秒',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: colorScheme.onSurface.withValues(
-                                      alpha: .5,
-                                    ),
-                                  ),
-                                ),
-                                Slider(
-                                  value: _intervalValue,
-                                  min: 300,
-                                  max: 3600,
-                                  divisions: 33,
-                                  label: '${_intervalValue.toInt()}秒',
-                                  onChanged: _onIntervalChanged,
-                                  onChangeEnd: _onIntervalChangeEnd,
-                                ),
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Text(
-                                      '300s',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        color: colorScheme.onSurface.withValues(
-                                          alpha: .3,
-                                        ),
-                                      ),
-                                    ),
-                                    Text(
-                                      '3600s',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        color: colorScheme.onSurface.withValues(
-                                          alpha: .3,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          _SettingsToggleItem(
-                            title: '安全模式',
-                            subtitle: '在设定轮询间隔的 ±100 秒范围内随机取值查询，开启以降低账号被风控的风险。',
-                            value: _safeMode,
-                            onChanged: _onSafeModeChanged,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-
-                    // ---- ⑤ 通知设置（仅查看模式整体隐藏）----
-                    _SectionTitle(
-                      title: '通知设置',
-                      icon: Icons.notifications_rounded,
-                    ),
-                    const SizedBox(height: 12),
-                    _SegmentedSettingsGroup(
-                      children: ['详细', '简洁'].map((mode) {
-                        return InkWell(
-                          onTap: () => _onNotifyModeChanged(mode),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 12,
-                            ),
-                            child: Row(
-                              children: [
-                                Radio<String>(
-                                  value: mode,
-                                  groupValue: _notifyMode,
-                                  onChanged: (value) =>
-                                      _onNotifyModeChanged(value ?? '详细'),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    mode == '详细'
-                                        ? '完整模式：显示课程名称、成绩与位次'
-                                        : '简洁模式：仅显示有成绩或位次更新',
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 24),
-
-                    // ---- Android 专用：后台运行与通知权限引导 ----
-                    if (Platform.isAndroid &&
-                        (featureEnabled(
-                              FeatureGateService.flag1090AutoGrades,
-                            ) ||
-                            featureEnabled(
-                              FeatureGateService.flag1091AutoRank,
-                            ) ||
-                            featureEnabled(
-                              FeatureGateService.flag1053Notification,
-                            ))) ...[
-                      _SectionTitle(
-                        title: '后台保活与通知权限',
-                        icon: Icons.battery_saver_outlined,
-                      ),
-                      const SizedBox(height: 12),
-                      const AndroidKeepAliveChecklist(
-                        showForegroundToggle: true,
-                        showTestNotificationButton: true,
-                      ),
-                      const SizedBox(height: 24),
-                    ],
-                  ],
-                ),
-
-              // ---- ⑥ 显示效果（独立稳定 Key，确保模式反复切换后始终可见）----
-              Column(
-                key: const ValueKey('settings_section_display'),
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _SectionTitle(title: '显示效果', icon: Icons.tune_rounded),
-                  const SizedBox(height: 12),
-                  _SegmentedSettingsGroup(
-                    children: [
-                      AnimatedBuilder(
-                        key: const ValueKey('settings_display_theme_preset'),
-                        animation: ThemeController.instance,
-                        builder: (context, _) {
-                          final controller = ThemeController.instance;
-                          return Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  '主题色',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: colorScheme.onSurface,
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                Wrap(
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  spacing: 12,
-                                  runSpacing: 12,
-                                  children: [
-                                    for (final preset
-                                        in AppTheme.availablePresets)
-                                      Builder(
-                                        builder: (context) {
-                                          final preview = AppTheme.previewColor(
-                                            preset,
-                                          );
-                                          final selected =
-                                              controller.preset == preset;
-                                          return InkWell(
-                                            borderRadius: AppShape.inner,
-                                            onTap: () =>
-                                                controller.setPreset(preset),
-                                            child: SizedBox(
-                                              width: 52,
-                                              child: Padding(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      vertical: 2,
-                                                    ),
-                                                child: Column(
-                                                  mainAxisSize:
-                                                      MainAxisSize.min,
-                                                  children: [
-                                                    SizedBox(
-                                                      height: 30,
-                                                      child: Center(
-                                                        child: AnimatedContainer(
-                                                          duration:
-                                                              const Duration(
-                                                                milliseconds:
-                                                                    220,
-                                                              ),
-                                                          width: selected
-                                                              ? 30
-                                                              : 22,
-                                                          height: selected
-                                                              ? 30
-                                                              : 22,
-                                                          decoration:
-                                                              BoxDecoration(
-                                                                color: preview,
-                                                                shape: BoxShape
-                                                                    .circle,
-                                                              ),
-                                                          child:
-                                                              preset ==
-                                                                  ThemePreset
-                                                                      .dynamic
-                                                              ? Icon(
-                                                                  Icons
-                                                                      .auto_awesome_rounded,
-                                                                  size: selected
-                                                                      ? 15
-                                                                      : 12,
-                                                                  color:
-                                                                      preview
-                                                                              .computeLuminance() >
-                                                                          .45
-                                                                      ? Colors
-                                                                            .black
-                                                                      : Colors
-                                                                            .white,
-                                                                )
-                                                              : null,
-                                                        ),
-                                                      ),
-                                                    ),
-                                                    const SizedBox(height: 5),
-                                                    Text(
-                                                      preset.label,
-                                                      maxLines: 1,
-                                                      softWrap: false,
-                                                      overflow:
-                                                          TextOverflow.visible,
-                                                      textAlign:
-                                                          TextAlign.center,
-                                                      style: TextStyle(
-                                                        fontSize: 10.5,
-                                                        fontWeight: selected
-                                                            ? FontWeight.w700
-                                                            : FontWeight.w500,
-                                                        color: selected
-                                                            ? colorScheme
-                                                                  .primary
-                                                            : colorScheme
-                                                                  .onSurface
-                                                                  .withValues(
-                                                                    alpha: .62,
-                                                                  ),
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
-                                            ),
-                                          );
-                                        },
-                                      ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                      AnimatedBuilder(
-                        key: const ValueKey('settings_display_theme_mode'),
-                        animation: ThemeController.instance,
-                        builder: (context, _) {
-                          final controller = ThemeController.instance;
-                          return Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  '深色模式',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: colorScheme.onSurface,
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
-                                Wrap(
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  children: [
-                                    _modeChip('启用', ThemeMode.dark, controller),
-                                    _modeChip(
-                                      '关闭',
-                                      ThemeMode.light,
-                                      controller,
-                                    ),
-                                    _modeChip(
-                                      '跟随系统',
-                                      ThemeMode.system,
-                                      controller,
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                    ],
                   ),
-                  const SizedBox(height: 24),
+                  _SettingsCategoryTile(
+                    key: const ValueKey('settings_category_monitor'),
+                    icon: Icons.radar_rounded,
+                    iconBg: colorScheme.secondaryContainer,
+                    iconFg: colorScheme.onSecondaryContainer,
+                    title: '自动检测',
+                    subtitle: '监控内容、监控时间、轮询间隔',
+                    onTap: () => _openSubPage(
+                      title: '自动检测',
+                      builder: _buildAutoDetectSubPage,
+                    ),
+                  ),
+                  _SettingsCategoryTile(
+                    key: const ValueKey('settings_category_display'),
+                    icon: Icons.palette_rounded,
+                    iconBg: colorScheme.tertiaryContainer,
+                    iconFg: colorScheme.onTertiaryContainer,
+                    title: '显示设置',
+                    subtitle: '显示效果、功能模块',
+                    onTap: () => _openSubPage(
+                      title: '显示设置',
+                      builder: _buildDisplaySubPage,
+                    ),
+                  ),
+                  _SettingsCategoryTile(
+                    key: const ValueKey('settings_category_general'),
+                    icon: Icons.tune_rounded,
+                    iconBg: dark
+                        ? const Color(0xFF19443D)
+                        : const Color(0xFFD7F0EB),
+                    iconFg: dark
+                        ? const Color(0xFF9EE0D5)
+                        : const Color(0xFF0E5A4F),
+                    title: '通用',
+                    subtitle: '模式、通知、权限',
+                    onTap: () => _openSubPage(
+                      title: '通用',
+                      builder: _buildGeneralSubPage,
+                    ),
+                  ),
+                  _SettingsCategoryTile(
+                    key: const ValueKey('settings_category_advanced'),
+                    icon: Icons.settings_rounded,
+                    iconBg: dark
+                        ? const Color(0xFF33275E)
+                        : const Color(0xFFE7E0FF),
+                    iconFg: dark
+                        ? const Color(0xFFD2C4FF)
+                        : const Color(0xFF4B3799),
+                    title: '高级',
+                    subtitle: '功能开关、检测匹配',
+                    onTap: () => _openSubPage(
+                      title: '高级',
+                      builder: _buildAdvancedSubPage,
+                    ),
+                  ),
                 ],
               ),
-
-              if (isDesktopPlatform ||
-                  featureEnabled(FeatureGateService.flag1016HideUnknown)) ...[
-                _SectionTitle(title: '通用设置', icon: Icons.settings_outlined),
-                const SizedBox(height: 12),
-                _SegmentedSettingsGroup(
-                  children: [
-                    if (isDesktopPlatform &&
-                        featureEnabled(FeatureGateService.flag1055AutoStart))
-                      _SettingsToggleItem(
-                        title: '开机自启动',
-                        value: _autoStart,
-                        onChanged: _onAutoStartChanged,
-                      ),
-                    if (isDesktopPlatform &&
-                        featureEnabled(FeatureGateService.flag1052Tray))
-                      _SettingsToggleItem(
-                        title: '菜单栏图标',
-                        value: _showMenubarIcon,
-                        onChanged: _onMenubarIconChanged,
-                      ),
-                    if (featureEnabled(FeatureGateService.flag1016HideUnknown))
-                      _SettingsToggleItem(
-                        title: '隐藏未知课程',
-                        value: _hideUnknownCourses,
-                        onChanged: _onHideUnknownChanged,
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 24),
-              ],
-
-              // ---- ⑥ 检查更新 ----
-              FeatureGate(
-                flag: FeatureGateService.flag1060CheckUpdate,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _SectionTitle(
-                      title: '检查更新',
-                      icon: Icons.system_update_alt_rounded,
-                    ),
-                    const SizedBox(height: 12),
-                    _SettingsGroup(
-                      padding: const EdgeInsets.all(20),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.cloud_download_rounded,
-                            color: colorScheme.primary,
-                          ),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  '当前版本：$_versionDisplay',
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w500,
-                                    height: 1.3,
-                                    color: colorScheme.onSurface,
-                                  ),
-                                ),
-                                if (_updateStatus != _UpdateStatus.idle) ...[
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    _updateMessage,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color:
-                                          _updateStatus ==
-                                              _UpdateStatus.checking
-                                          ? colorScheme.onSurface.withValues(
-                                              alpha: .45,
-                                            )
-                                          : _updateStatus ==
-                                                _UpdateStatus.failed
-                                          ? AppTheme.error
-                                          : AppTheme.success,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          OutlinedButton.icon(
-                            onPressed: _updateStatus == _UpdateStatus.checking
-                                ? null
-                                : _checkUpdate,
-                            icon: _updateStatus == _UpdateStatus.checking
-                                ? const SizedBox(
-                                    width: 14,
-                                    height: 14,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Icon(Icons.refresh_rounded, size: 16),
-                            label: Text(
-                              _updateStatus == _UpdateStatus.checking
-                                  ? '检查中…'
-                                  : '立即检查',
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              // 开发者区是设置页的末段管理内容，与检查更新和版权信息都留出
+              // 开发者区是设置页的末段管理内容，与分组和版权信息都留出
               // 更明确的呼吸空间，避免大标题紧贴上一行版本信息。
               if (_developerEnabled) ...[
                 const SizedBox(height: 40),
@@ -1771,6 +1451,1251 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  // ==================== 子页面内容 ====================
+
+  Widget _buildAccountSubPage(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    if (!_loaded || (_checkingAuth && !_loggedIn)) {
+      return const _SettingsGroup(
+        padding: EdgeInsets.all(20),
+        child: SizedBox(
+          height: 84,
+          child: Center(
+            child: SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          ),
+        ),
+      );
+    }
+    if (!_loggedIn) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_authMessage.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(_authMessage),
+            ),
+          _SettingsGroup(
+            padding: const EdgeInsets.all(20),
+            child: _buildLoginForm(colorScheme),
+          ),
+        ],
+      );
+    }
+
+    final availableModes = _loginModes.isNotEmpty
+        ? _loginModes
+        : const <LoginMode>[
+            LoginMode(
+              id: 'cas',
+              name: 'CAS 统一身份验证',
+              description: '支持统一单点登录，学务中心等服务免二次验证',
+              needsCaptcha: true,
+              recommended: true,
+            ),
+            LoginMode(
+              id: 'jw',
+              name: '教务系统',
+              description: '直连教务系统账号认证',
+              needsCaptcha: false,
+              recommended: false,
+            ),
+            LoginMode(
+              id: 'vruc',
+              name: '传统登录',
+              description: '通过旧版统一入口授权',
+              needsCaptcha: false,
+              recommended: false,
+            ),
+          ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _SectionTitle(title: '当前账号', icon: Icons.badge_rounded),
+        const SizedBox(height: 12),
+        _SettingsGroup(
+          padding: const EdgeInsets.all(20),
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 22,
+                backgroundColor: colorScheme.primary.withValues(alpha: .12),
+                child: Icon(
+                  Icons.person_rounded,
+                  size: 24,
+                  color: colorScheme.primary,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '学号',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colorScheme.onSurface.withValues(alpha: .5),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    SelectableText(
+                      _usernameCtrl.text.isEmpty ? '未绑定' : _usernameCtrl.text,
+                      key: const ValueKey('settings_account_student_id'),
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: .5,
+                        color: colorScheme.onSurface,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: colorScheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  _shortLoginModeLabel(_loginMode),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.onPrimaryContainer,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
+        _SectionTitle(title: '登录渠道与切换', icon: Icons.swap_horiz_rounded),
+        const SizedBox(height: 12),
+        _SegmentedSettingsGroup(
+          children: [
+            for (final mode in availableModes)
+              InkWell(
+                key: ValueKey('settings_account_channel_${mode.id}'),
+                onTap: mode.id == _loginMode
+                    ? null
+                    : () => _showSwitchChannelDialog(mode),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 14,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _fullLoginModeLabel(mode.id),
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: colorScheme.onSurface,
+                              ),
+                            ),
+                            if (mode.description.isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                mode.description,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      if (mode.id == _loginMode)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colorScheme.primary.withValues(alpha: .14),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '当前渠道',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: colorScheme.primary,
+                            ),
+                          ),
+                        )
+                      else
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '切换',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                                color: colorScheme.primary,
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 18,
+                              color: colorScheme.primary,
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+        if (featureEnabled(FeatureGateService.flag1084Logout)) ...[
+          const SizedBox(height: 24),
+          _SegmentedSettingsGroup(
+            children: [
+              InkWell(
+                key: const ValueKey('settings_account_logout'),
+                onTap: _isLoggingOut ? null : _logout,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 15,
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (_isLoggingOut)
+                        SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: colorScheme.error,
+                          ),
+                        )
+                      else
+                        Icon(
+                          Icons.logout_rounded,
+                          size: 18,
+                          color: colorScheme.error,
+                        ),
+                      const SizedBox(width: 8),
+                      Text(
+                        _isLoggingOut ? '退出中...' : '退出登录',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: colorScheme.error,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _showSwitchChannelDialog(LoginMode target) async {
+    final passCtrl = TextEditingController();
+    final capCtrl = TextEditingController();
+    var hidePass = true;
+    var switching = false;
+    var needsCaptcha = target.needsCaptcha;
+    var capLoading = false;
+    var capId = '';
+    var capImage = '';
+    var errText = '';
+
+    Future<void> loadCaptcha(StateSetter setDialogState) async {
+      setDialogState(() {
+        capLoading = true;
+        errText = '';
+      });
+      final result = await ref
+          .read(settingsProvider.notifier)
+          .fetchLoginCaptcha(target.id);
+      if (!mounted) return;
+      setDialogState(() {
+        capLoading = false;
+        if (result != null) {
+          capId = result.$1;
+          capImage = result.$2;
+        }
+      });
+    }
+
+    var initialized = false;
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            if (!initialized) {
+              initialized = true;
+              if (needsCaptcha) {
+                Future.microtask(() => loadCaptcha(setDialogState));
+              }
+            }
+            final scheme = Theme.of(ctx).colorScheme;
+            return AlertDialog(
+              title: Text('切换至${_shortLoginModeLabel(target.id)}登录'),
+              content: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 400),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      '将以学号 ${_usernameCtrl.text.isEmpty ? "当前账号" : _usernameCtrl.text} 通过「${_fullLoginModeLabel(target.id)}」重新建立会话。',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: passCtrl,
+                      obscureText: hidePass,
+                      decoration: InputDecoration(
+                        labelText: '教务密码',
+                        hintText: '请输入密码完成渠道验证',
+                        prefixIcon: const Icon(Icons.key_rounded, size: 18),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            hidePass
+                                ? Icons.visibility_off_rounded
+                                : Icons.visibility_rounded,
+                            size: 18,
+                          ),
+                          onPressed: () =>
+                              setDialogState(() => hidePass = !hidePass),
+                        ),
+                      ),
+                    ),
+                    if (needsCaptcha) ...[
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: capCtrl,
+                              decoration: const InputDecoration(
+                                labelText: '验证码',
+                                hintText: '请输入验证码',
+                                prefixIcon: Icon(
+                                  Icons.verified_rounded,
+                                  size: 18,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          InkWell(
+                            borderRadius: AppShape.inner,
+                            onTap: capLoading
+                                ? null
+                                : () => loadCaptcha(setDialogState),
+                            child: Container(
+                              width: 108,
+                              height: 44,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                borderRadius: AppShape.inner,
+                                color: Colors.white,
+                              ),
+                              child: capLoading
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : capImage.isEmpty
+                                  ? Text(
+                                      '点击获取',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: scheme.onSurface.withValues(
+                                          alpha: .55,
+                                        ),
+                                      ),
+                                    )
+                                  : Image.memory(
+                                      base64Decode(
+                                        capImage.contains(',')
+                                            ? capImage.split(',').last
+                                            : capImage,
+                                      ),
+                                      width: 100,
+                                      height: 40,
+                                      fit: BoxFit.contain,
+                                    ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    if (errText.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        errText,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppTheme.error,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: switching ? null : () => Navigator.of(ctx).pop(),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  onPressed: switching
+                      ? null
+                      : () async {
+                          final pass = passCtrl.text;
+                          if (pass.isEmpty) {
+                            setDialogState(() => errText = '请输入教务密码');
+                            return;
+                          }
+                          setDialogState(() {
+                            switching = true;
+                            errText = '';
+                          });
+                          final result = await ref
+                              .read(settingsProvider.notifier)
+                              .login(
+                                _usernameCtrl.text.trim(),
+                                pass,
+                                mode: target.id,
+                                captcha: capCtrl.text.trim(),
+                                captchaId: capId,
+                                rememberMe: _rememberMe,
+                              );
+                          if (!ctx.mounted) return;
+                          if (result.success) {
+                            if (mounted) {
+                              setState(() {
+                                _loginMode = target.id;
+                                _hasSavedPassword = _rememberMe;
+                              });
+                              ToastHost().show(
+                                '已切换至${_shortLoginModeLabel(target.id)}渠道',
+                              );
+                            }
+                            Navigator.of(ctx).pop();
+                            return;
+                          }
+                          setDialogState(() {
+                            switching = false;
+                            errText = result.message;
+                            if (result.captchaRequired && !needsCaptcha) {
+                              needsCaptcha = true;
+                            }
+                          });
+                          if (needsCaptcha) {
+                            unawaited(loadCaptcha(setDialogState));
+                          }
+                        },
+                  child: Text(switching ? '切换中…' : '确认切换'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      passCtrl.dispose();
+      capCtrl.dispose();
+    }
+  }
+
+  Widget _buildGeneralSubPage(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _SectionTitle(title: '工作模式', icon: Icons.workspaces_rounded),
+        const SizedBox(height: 12),
+        _SegmentedSettingsGroup(
+          children: [
+            for (final mode in const [
+              (
+                'full',
+                '完整模式',
+                '程序将按照您的设置，为您开放查询、推送、分析自己学业状况的所有功能，使用不受限制。',
+              ),
+              ('view', '仅查看与管理', '为不需要随时关注的用户提供仅手动查询与分析的功能，自动查询与推送将被禁用。'),
+            ])
+              _WorkModeTile(
+                title: mode.$2,
+                subtitle: mode.$3,
+                selected: _workMode == mode.$1,
+                onTap: () => _onWorkModeChanged(mode.$1),
+              ),
+          ],
+        ),
+        if (!_viewOnly) ...[
+          const SizedBox(height: 24),
+          _SectionTitle(title: '通知设置', icon: Icons.notifications_rounded),
+          const SizedBox(height: 12),
+          _SegmentedSettingsGroup(
+            children: ['详细', '简洁'].map((mode) {
+              return InkWell(
+                onTap: () => _onNotifyModeChanged(mode),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    children: [
+                      Radio<String>(
+                        value: mode,
+                        groupValue: _notifyMode,
+                        onChanged: (value) =>
+                            _onNotifyModeChanged(value ?? '详细'),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          mode == '详细'
+                              ? '完整模式：显示课程名称、成绩与位次'
+                              : '简洁模式：仅显示有成绩或位次更新',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+          if (isCompactLayout(context) &&
+              featureEnabled(FeatureGateService.flag1051SideNav)) ...[
+            const SizedBox(height: 12),
+            _SegmentedSettingsGroup(
+              children: [
+                InkWell(
+                  key: const ValueKey('settings_notification_forwarders_entry'),
+                  onTap: () {
+                    Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const NotificationForwardersPage(
+                          showBackButton: true,
+                        ),
+                      ),
+                    );
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 13,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.send_to_mobile_rounded,
+                          size: 20,
+                          color: colorScheme.onSurface.withValues(alpha: .72),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Text(
+                            '通知转发',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 20,
+                          color: colorScheme.onSurface.withValues(alpha: .45),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (Platform.isAndroid &&
+              featureEnabled(FeatureGateService.flag1053Notification)) ...[
+            const SizedBox(height: 12),
+            const AndroidKeepAliveChecklist(
+              showChecklist: false,
+              showTestNotificationButton: true,
+            ),
+          ],
+        ],
+        if (isDesktopPlatform ||
+            featureEnabled(FeatureGateService.flag1016HideUnknown)) ...[
+          const SizedBox(height: 24),
+          _SectionTitle(title: '通用设置', icon: Icons.settings_outlined),
+          const SizedBox(height: 12),
+          _SegmentedSettingsGroup(
+            children: [
+              if (isDesktopPlatform &&
+                  featureEnabled(FeatureGateService.flag1055AutoStart))
+                _SettingsToggleItem(
+                  title: '开机自启动',
+                  value: _autoStart,
+                  onChanged: _onAutoStartChanged,
+                ),
+              if (isDesktopPlatform &&
+                  featureEnabled(FeatureGateService.flag1052Tray))
+                _SettingsToggleItem(
+                  title: '菜单栏图标',
+                  value: _showMenubarIcon,
+                  onChanged: _onMenubarIconChanged,
+                ),
+              if (featureEnabled(FeatureGateService.flag1016HideUnknown))
+                _SettingsToggleItem(
+                  title: '隐藏未知课程',
+                  value: _hideUnknownCourses,
+                  onChanged: _onHideUnknownChanged,
+                ),
+            ],
+          ),
+        ],
+        if (featureEnabled(FeatureGateService.flag1060CheckUpdate)) ...[
+          const SizedBox(height: 24),
+          _SectionTitle(
+            title: '检查更新',
+            icon: Icons.system_update_alt_rounded,
+          ),
+          const SizedBox(height: 12),
+          _SegmentedSettingsGroup(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(18),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.cloud_download_rounded,
+                      color: colorScheme.primary,
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '当前版本：$_versionDisplay',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                              height: 1.3,
+                              color: colorScheme.onSurface,
+                            ),
+                          ),
+                          if (_updateStatus != _UpdateStatus.idle) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              _updateMessage,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: _updateStatus == _UpdateStatus.checking
+                                    ? colorScheme.onSurface.withValues(
+                                        alpha: .45,
+                                      )
+                                    : _updateStatus == _UpdateStatus.failed
+                                    ? AppTheme.error
+                                    : AppTheme.success,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    OutlinedButton.icon(
+                      onPressed: _updateStatus == _UpdateStatus.checking
+                          ? null
+                          : _checkUpdate,
+                      icon: _updateStatus == _UpdateStatus.checking
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh_rounded, size: 16),
+                      label: Text(
+                        _updateStatus == _UpdateStatus.checking
+                            ? '检查中…'
+                            : '立即检查',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              _SettingsToggleItem(
+                key: const ValueKey('settings_check_beta_updates'),
+                title: '检查 Beta 版更新',
+                subtitle: '开启后同时识别 GitHub 与 CNB 的 prerelease 预发布版本',
+                value: _checkBetaUpdates,
+                onChanged: _onCheckBetaUpdatesChanged,
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildAutoDetectSubPage(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    if (_viewOnly) {
+      return const Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          NoteBanner.info(
+            persistKey: 'settings_auto_detect_view_only',
+            dismissible: false,
+            title: '仅查看与管理模式',
+            text: '当前处于仅查看与管理模式，自动检测已禁用；如需开启请前往“设置 > 通用”切换为完整模式。',
+          ),
+        ],
+      );
+    }
+    return Column(
+      key: const ValueKey('settings_section_full_only'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _SectionTitle(title: '监控内容', icon: Icons.timer_rounded),
+        const SizedBox(height: 12),
+        _SegmentedSettingsGroup(
+          children: [
+            _SettingsToggleItem(
+              title: '成绩自动监控',
+              value: _autoMonitor,
+              onChanged: _onAutoMonitorChanged,
+            ),
+            _SettingsToggleItem(
+              title: '排名自动监控',
+              value: _rankMonitor,
+              onChanged: _onRankMonitorChanged,
+            ),
+          ],
+        ),
+        const SizedBox(height: 24),
+        _SectionTitle(title: '监控时间', icon: Icons.schedule_rounded),
+        const SizedBox(height: 12),
+        _SettingsGroup(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              NoteBanner.info(
+                persistKey: 'settings_monitor_time_tip',
+                title: '提示',
+                text:
+                    '通常，教师会在8:00至20:00之间录入并发布成绩。'
+                    '为避免给服务器造成过大负载，程序仅允许您最低设置 600 秒查询一次。',
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: _TimeFieldCard(
+                      title: '开始时间',
+                      value: _startTime.format(context),
+                      onTap: _pickStartTime,
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Text(
+                      '至',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: colorScheme.onSurface.withValues(alpha: .45),
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: _TimeFieldCard(
+                      title: '结束时间',
+                      value: _endTime.format(context),
+                      onTap: _pickEndTime,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '轮询间隔: ${_intervalValue.toInt()} 秒',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: colorScheme.onSurface.withValues(alpha: .5),
+                      ),
+                    ),
+                    Slider(
+                      value: _intervalValue,
+                      min: 600,
+                      max: 3600,
+                      divisions: 30,
+                      label: '${_intervalValue.toInt()}秒',
+                      onChanged: _onIntervalChanged,
+                      onChangeEnd: _onIntervalChangeEnd,
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          '600s',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: colorScheme.onSurface.withValues(alpha: .3),
+                          ),
+                        ),
+                        Text(
+                          '3600s',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: colorScheme.onSurface.withValues(alpha: .3),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 4),
+              _SettingsToggleItem(
+                title: '安全模式',
+                subtitle: '在设定轮询间隔的 ±100 秒范围内随机取值查询，开启以降低账号被风控的风险。',
+                value: _safeMode,
+                onChanged: _onSafeModeChanged,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDisplaySubPage(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Column(
+      key: const ValueKey('settings_section_display'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _SectionTitle(title: '显示效果', icon: Icons.tune_rounded),
+        const SizedBox(height: 12),
+        _SegmentedSettingsGroup(
+          children: [
+            AnimatedBuilder(
+              key: const ValueKey('settings_display_theme_preset'),
+              animation: ThemeController.instance,
+              builder: (context, _) {
+                final controller = ThemeController.instance;
+                return Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '主题色',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 12,
+                        runSpacing: 12,
+                        children: [
+                          for (final preset in AppTheme.availablePresets)
+                            Builder(
+                              builder: (context) {
+                                final preview = AppTheme.previewColor(preset);
+                                final selected = controller.preset == preset;
+                                return InkWell(
+                                  borderRadius: AppShape.inner,
+                                  onTap: () => controller.setPreset(preset),
+                                  child: SizedBox(
+                                    width: 52,
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 2,
+                                      ),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          SizedBox(
+                                            height: 30,
+                                            child: Center(
+                                              child: AnimatedContainer(
+                                                duration: const Duration(
+                                                  milliseconds: 220,
+                                                ),
+                                                width: selected ? 30 : 22,
+                                                height: selected ? 30 : 22,
+                                                decoration: BoxDecoration(
+                                                  color: preview,
+                                                  shape: BoxShape.circle,
+                                                ),
+                                                child:
+                                                    preset == ThemePreset.dynamic
+                                                    ? Icon(
+                                                        Icons.auto_awesome_rounded,
+                                                        size: selected ? 15 : 12,
+                                                        color:
+                                                            preview
+                                                                    .computeLuminance() >
+                                                                .45
+                                                            ? Colors.black
+                                                            : Colors.white,
+                                                      )
+                                                    : null,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(height: 5),
+                                          Text(
+                                            preset.label,
+                                            maxLines: 1,
+                                            softWrap: false,
+                                            overflow: TextOverflow.visible,
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: selected
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                              color: selected
+                                                  ? colorScheme.primary
+                                                  : colorScheme.onSurface
+                                                        .withValues(alpha: .62),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+            AnimatedBuilder(
+              key: const ValueKey('settings_display_theme_mode'),
+              animation: ThemeController.instance,
+              builder: (context, _) {
+                final controller = ThemeController.instance;
+                return Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '深色模式',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          _modeChip('启用', ThemeMode.dark, controller),
+                          _modeChip('关闭', ThemeMode.light, controller),
+                          _modeChip('跟随系统', ThemeMode.system, controller),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 24),
+        ..._buildModuleGatesSection(),
+      ],
+    );
+  }
+
+  Widget _buildAdvancedSubPage(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ..._buildModuleGatesSection(),
+        const SizedBox(height: 12),
+        _SegmentedSettingsGroup(
+          children: [
+            _SettingsToggleItem(
+              title: '经典概览',
+              subtitle: '首页优先显示成绩统计卡片',
+              value: _classicOverview,
+              onChanged: _onClassicOverviewChanged,
+            ),
+            if (featureEnabled(FeatureGateService.flag1116HideVacationSemesters))
+              _SettingsToggleItem(
+                key: const ValueKey('settings_show_vacation_semesters'),
+                title: '显示寒暑假学期',
+                subtitle: '开启后在选择学期列表中保留含“寒假/暑假”的空学期',
+                value: _showVacationSemesters,
+                onChanged: _onShowVacationSemestersChanged,
+              ),
+          ],
+        ),
+        if (Platform.isAndroid &&
+            (featureEnabled(FeatureGateService.flag1090AutoGrades) ||
+                featureEnabled(FeatureGateService.flag1091AutoRank) ||
+                featureEnabled(FeatureGateService.flag1053Notification))) ...[
+          const SizedBox(height: 24),
+          _SectionTitle(
+            title: '后台保活与通知权限',
+            icon: Icons.battery_saver_outlined,
+          ),
+          const SizedBox(height: 12),
+          const AndroidKeepAliveChecklist(
+            showForegroundToggle: true,
+            showTestNotificationButton: false,
+          ),
+        ],
+      ],
+    );
+  }
+
+  List<Widget> _buildModuleGatesSection() {
+    return [
+      _SectionTitle(title: '功能模块', icon: Icons.widgets_rounded),
+      const SizedBox(height: 12),
+      _SegmentedSettingsGroup(
+        children: [
+          _SettingsToggleItem(
+            title: '课表',
+            subtitle: '在首页展示课表，关闭后回到经典概览',
+            value: _moduleGates['Flag-1103'] ?? true,
+            onChanged: (v) => _onModuleGateChanged('Flag-1103', v),
+          ),
+          _SettingsToggleItem(
+            title: '课表变动监控',
+            subtitle: '后台检查调停课与课表变化',
+            value: _moduleGates['Flag-1104'] ?? false,
+            onChanged: (v) => _onModuleGateChanged('Flag-1104', v),
+          ),
+          _SettingsToggleItem(
+            title: '学务中心',
+            subtitle: '发现讲座与活动、我的活动',
+            value: _moduleGates['Flag-1105'] ?? true,
+            onChanged: (v) => _onModuleGateChanged('Flag-1105', v),
+          ),
+          _SettingsToggleItem(
+            title: '讲座订阅提醒',
+            subtitle: '开放报名、余位与截止提醒',
+            value: _moduleGates['Flag-1107'] ?? false,
+            onChanged: (v) => _onModuleGateChanged('Flag-1107', v),
+          ),
+          _SettingsToggleItem(
+            title: '活动积分',
+            subtitle: '形势与政策讲座分与研讨分查询',
+            value: _moduleGates['Flag-1108'] ?? true,
+            onChanged: (v) => _onModuleGateChanged('Flag-1108', v),
+          ),
+          _SettingsToggleItem(
+            title: '签到码识别',
+            subtitle: '识别官方活动签到二维码，仅提供本地解读',
+            value: _moduleGates['Flag-1109'] ?? true,
+            onChanged: (v) => _onModuleGateChanged('Flag-1109', v),
+          ),
+          _SettingsToggleItem(
+            title: '日程冲突检测',
+            subtitle: '报名前提示与课表及已报名活动的时间冲突',
+            value: _moduleGates['Flag-1111'] ?? true,
+            onChanged: (v) => _onModuleGateChanged('Flag-1111', v),
+          ),
+          _SettingsToggleItem(
+            title: '预计进度规划',
+            subtitle: '在修课程与模拟成绩独立计入预计，不改动已获学分',
+            value: _moduleGates['Flag-1112'] ?? true,
+            onChanged: (v) => _onModuleGateChanged('Flag-1112', v),
+          ),
+        ],
+      ),
+    ];
+  }
+}
+
+class _SettingsNavObserver extends NavigatorObserver {
+  _SettingsNavObserver(this.onChanged);
+  final VoidCallback onChanged;
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) => onChanged();
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) => onChanged();
+}
+
+/// Android 17 风格设置分类行：圆形图标底 + 标题副标题 + 右侧箭头。
+class _SettingsCategoryTile extends StatelessWidget {
+  const _SettingsCategoryTile({
+    super.key,
+    required this.icon,
+    required this.iconBg,
+    required this.iconFg,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final Color iconBg;
+  final Color iconFg;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: iconBg,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, size: 20, color: iconFg),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w600,
+                      color: colorScheme.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 20,
+              color: colorScheme.onSurfaceVariant.withValues(alpha: .65),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 设置子页面外壳：移动端用标准 AppBar，桌面端使用圆底返回按钮与标题。
+class _SettingsSubPageScaffold extends StatelessWidget {
+  const _SettingsSubPageScaffold({
+    required this.title,
+    required this.revision,
+    required this.contentBuilder,
+  });
+
+  final String title;
+  final ValueListenable<int> revision;
+  final Widget Function(BuildContext context) contentBuilder;
+
+  @override
+  Widget build(BuildContext context) {
+    final hPad = isCompactLayout(context) ? 16.0 : 28.0;
+    return Scaffold(
+      appBar: SecondaryAppBar(title: title),
+      extendBodyBehindAppBar: true,
+      body: ValueListenableBuilder<int>(
+        valueListenable: revision,
+        builder: (context, _, _) {
+          final safe = MediaQuery.paddingOf(context);
+          return SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(hPad, safe.top + 12, hPad, safe.bottom + 32),
+            child: contentBuilder(context),
+          );
+        },
       ),
     );
   }
@@ -2759,6 +3684,7 @@ class _WorkModeTile extends StatelessWidget {
 
 class _SettingsToggleItem extends StatelessWidget {
   const _SettingsToggleItem({
+    super.key,
     required this.title,
     required this.value,
     required this.onChanged,

@@ -4,12 +4,14 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:grademonitor/backend/storage/app_prefs_storage.dart';
 import 'package:grademonitor/core/service/feature_gate_service.dart';
 import 'package:grademonitor/core/network/api_client.dart';
 import 'package:grademonitor/core/service/ui_prefs_service.dart';
 import 'package:grademonitor/core/theme/app_theme.dart';
 import 'package:grademonitor/providers/grades_provider.dart';
 import 'package:grademonitor/providers/settings_provider.dart';
+import 'package:grademonitor/views/progress/policy_points.dart';
 import 'package:grademonitor/views/progress/progress_core.dart';
 import 'package:grademonitor/views/progress/progress_page.dart';
 import 'package:grademonitor/views/progress/progress_store.dart';
@@ -58,6 +60,26 @@ void main() {
       for (final major in plan.years[year]!) {
         expect(major.total, greaterThan(0));
       }
+    }
+  });
+
+  test('普通金融学与中法学院金融学独立核算', () {
+    final plan = _plan();
+    Map<String, double> credits(String year, String name) {
+      final module = _major(plan, year, name).modules.singleWhere(
+        (m) => m.name == '专业模块',
+      );
+      return {for (final item in module.items) item.name: item.credits};
+    }
+
+    expect(credits('2025', '金融学'), {
+      '部类共同课': 31, '部类基础课': 6, '专业核心课': 16, '专业选修课': 15,
+    });
+    expect(credits('2026', '金融学')['部类共同课'], 29);
+    for (final year in ['2025', '2026']) {
+      expect(credits(year, '金融学（中法学院）')['专业基础课'], 24);
+      expect(credits(year, '会计学')['部类共同课'], 12);
+      expect(credits(year, '数学与应用数学')['部类基础课'], 4);
     }
   });
 
@@ -511,5 +533,24 @@ void main() {
     });
     await tester.pump();
     expect(find.text('积分待查询，要求获得80积分'), findsNWidgets(2));
+    // 已去除查询按钮，仅保留手动确认
+    expect(find.widgetWithText(TextButton, '查询'), findsNothing);
+    expect(find.text('我已手动确认'), findsOneWidget);
+
+    // 活动积分查到结果后自动同步填入形势与政策
+    final prevPrefs = AppPrefsStorage.debugFilePath;
+    final tmp = Directory.systemTemp.createTempSync('pp_sync_test_');
+    AppPrefsStorage.debugFilePath = '${tmp.path}/prefs.json';
+    AppPrefsStorage.reload();
+    addTearDown(() {
+      PolicyPoints.setCacheForTesting('2024200000', null);
+      AppPrefsStorage.debugFilePath = prevPrefs;
+      AppPrefsStorage.reload();
+      if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+    });
+    PolicyPoints.setCacheForTesting('2024200000', (lecture: 48, seminar: 36));
+    await tester.pump();
+    expect(find.text('已获得48积分，要求获得80积分'), findsOneWidget);
+    expect(find.text('已获得36积分，要求获得80积分'), findsOneWidget);
   });
 }

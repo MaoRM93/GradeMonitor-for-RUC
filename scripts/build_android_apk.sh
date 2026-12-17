@@ -54,7 +54,8 @@ versionBuild=${BUILD}
 EOF
 
 VERSION_NAME="${MAJOR}.${MINOR}.${PATCH}.${BUILD}"
-echo "==> 开始构建 GradeMonitor Android Release APK: v${VERSION_NAME} (versionCode=${BUILD})"
+VERSION_CODE=$((10#$MAJOR * 1000000 + 10#$MINOR * 10000 + 10#$PATCH * 100 + 10#$BUILD))
+echo "==> 开始构建 GradeMonitor Android Release APK: v${VERSION_NAME} (versionCode=${VERSION_CODE})"
 
 DART_DEFINE_ARGS=()
 CHANNEL_FILE="$ROOT_DIR/.local/channel.json"
@@ -115,4 +116,4 @@ echo "    版本: ${VERSION_NAME} (code ${BUILD})"
 echo "    大小: ${SIZE}"
 echo "    SHA-256: ${SHA256}"
 
-echo "==> 版本已与桌面端 pubspec.yaml 对齐: ${VERSION_NAME} (versionCode=${BUILD})"
+echo "==> 版本已与桌面端 pubspec.yaml 对齐: ${VERSION_NAME} (versionCode=${VERSION_CODE})"

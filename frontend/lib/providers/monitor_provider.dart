@@ -30,7 +30,7 @@ class MonitorStatus {
     this.lastQueryAt,
     this.autoMonitorEnabled = false,
     this.rankMonitorEnabled = false,
-    this.intervalSeconds = 300,
+    this.intervalSeconds = 600,
     this.startTime = '08:00',
     this.endTime = '23:00',
   });
@@ -42,7 +42,7 @@ class MonitorStatus {
       lastQueryAt: json['last_query_at'],
       autoMonitorEnabled: json['auto_monitor_enabled'] ?? false,
       rankMonitorEnabled: json['rank_monitor_enabled'] ?? false,
-      intervalSeconds: json['interval_seconds'] ?? 300,
+      intervalSeconds: json['interval_seconds'] ?? 600,
       startTime: json['start_time'] ?? '08:00',
       endTime: json['end_time'] ?? '23:00',
     );

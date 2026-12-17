@@ -27,6 +27,8 @@ class ApiPath {
   static const String monitorRestart = '/api/monitor/restart';
 
   // Notification
+  static const String notifications = '/api/notifications';
+  static const String notificationsRead = '/api/notifications/read';
   static const String notificationTest = '/api/notification/test';
   static const String notificationPreview = '/api/notification/preview';
   static const String notificationForwarders = '/api/notification/forwarders';
@@ -36,6 +38,7 @@ class ApiPath {
   static const String developerFlags = '/api/developer/flags';
   static const String curriculumOpen = '/api/curriculum/open';
   static const String features = '/api/features';
+  static const String featuresSetLocal = '/api/features/set';
   static const String developerFeatures = '/api/developer/features';
   static const String developerGatesPublish = '/api/developer/gates/publish';
   static const String developerMirrorToken = '/api/developer/mirror-token';

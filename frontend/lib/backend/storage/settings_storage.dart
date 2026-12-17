@@ -45,7 +45,7 @@ class SettingsStorage {
     'notify_mode': '详细',
     'start_time': '08:00',
     'end_time': '23:00',
-    'interval_seconds': 300,
+    'interval_seconds': 600,
     'auto_start': false,
     'auto_monitor_enabled': false,
     'rank_monitor_enabled': false,

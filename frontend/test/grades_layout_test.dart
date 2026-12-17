@@ -75,15 +75,7 @@ void main() {
     expect(tables[0].width, closeTo(tables[1].width, 0.01));
 
     final statsCard = _rectOf(
-      find
-          .byWidgetPredicate(
-            (w) =>
-                w is Container &&
-                w.padding is EdgeInsets &&
-                (w.padding! as EdgeInsets).left == 14,
-          )
-          .evaluate()
-          .first,
+      find.byKey(const ValueKey('grades-compact-overview')).evaluate().first,
     );
 
     // 表格容器有 1px 边框，故表格比统计卡左右各内缩 1px 即为精确对齐
@@ -115,15 +107,7 @@ void main() {
       expect(tables.length, 2);
       expect(tables[0].width, closeTo(tables[1].width, 0.01));
       final statsCard = _rectOf(
-        find
-            .byWidgetPredicate(
-              (x) =>
-                  x is Container &&
-                  x.padding is EdgeInsets &&
-                  (x.padding! as EdgeInsets).left == 14,
-            )
-            .evaluate()
-            .first,
+        find.byKey(const ValueKey('grades-compact-overview')).evaluate().first,
       );
       expect(tables[0].left, closeTo(statsCard.left + 1, 1.01));
       expect(tables[0].right, closeTo(statsCard.right - 1, 1.01));
@@ -153,5 +137,53 @@ void main() {
     expect(tables[0].width, closeTo(tables[1].width, 0.01));
     // 列宽被压到下限后仍超宽，此时允许横向滚动
     expect(tables[0].width, greaterThan(760 - 28 * 2 - 2 - 1));
+  });
+
+  testWidgets('PF 制课程不显示 1.0 绩点，显示绿色 P 与红色 F（不改原始字段）', (tester) async {
+    final pfCourses = <GradeCourse>[
+      const GradeCourse(
+        kth: 'pf-pass',
+        kcname: '军事技能训练',
+        xf: '2.0',
+        jd: '2.0',
+        zcj: '通过',
+        zcjname1: 'P',
+        xnxq: '2025-2026学年秋季学期',
+      ),
+      const GradeCourse(
+        kth: 'pf-fail',
+        kcname: '游泳达标测试',
+        xf: '1.5',
+        jd: '0.0',
+        zcj: '不通过',
+        zcjname1: 'F',
+        xnxq: '2025-2026学年秋季学期',
+      ),
+    ];
+
+    for (final size in const [Size(390, 844), Size(1440, 900)]) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            gradesProvider.overrideWith((ref) => _FakeGrades(pfCourses)),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const Scaffold(body: GradesPage()),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('1.0'), findsNothing);
+      final pText = tester.widget<Text>(find.text('P').first);
+      final fText = tester.widget<Text>(find.text('F').first);
+      expect(pText.style?.color, const Color(0xFF10B981));
+      expect(fText.style?.color, const Color(0xFFEF4444));
+    }
+    expect(pfCourses.first.jd, '2.0');
   });
 }

@@ -132,7 +132,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
   // ---- 监控设置页 ----
   bool _autoMonitor = false;
   bool _rankMonitor = false;
-  double _intervalValue = 300;
+  double _intervalValue = 600;
   TimeOfDay _startTime = const TimeOfDay(hour: 8, minute: 0);
   TimeOfDay _endTime = const TimeOfDay(hour: 23, minute: 0);
 
@@ -1747,7 +1747,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          '每 ${_intervalValue.round()} 秒查询一次，最短 300 秒，避免对学校服务器造成过大负担',
+                          '每 ${_intervalValue.round()} 秒查询一次，最短 600 秒，避免对学校服务器造成过大负担',
                           style: TextStyle(
                             fontSize: 12,
                             color: cs.onSurface.withValues(alpha: .45),
@@ -1759,9 +1759,9 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                           height: 40,
                           child: Slider(
                             value: _intervalValue,
-                            min: 300,
+                            min: 600,
                             max: 3600,
-                            divisions: 66,
+                            divisions: 60,
                             label: '${_intervalValue.round()} 秒',
                             onChanged: (v) =>
                                 setState(() => _intervalValue = v),

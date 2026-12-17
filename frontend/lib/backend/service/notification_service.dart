@@ -5,6 +5,7 @@ import 'package:grademonitor/core/logger/app_logger.dart';
 
 import '../storage/cache_storage.dart';
 import '../storage/feature_gates_storage.dart';
+import '../storage/notification_center.dart';
 import '../storage/settings_storage.dart';
 import 'forwarder_service.dart';
 
@@ -143,7 +144,7 @@ class BackendNotificationService {
     bool autoMonitorEnabled, {
     String startTime = '08:00',
     String endTime = '22:00',
-    int interval = 300,
+    int interval = 600,
   }) {
     // Flag-1095：启动通知可远程关闭
     if (!FeatureGatesStorage.gateEnabled('Flag-1095')) {
@@ -334,6 +335,13 @@ class BackendNotificationService {
           title: title,
           message: message,
           extra: extra,
+        );
+        final kind = (extra?['kind'] ?? 'grades').toString();
+        NotificationCenter.add(
+          type: kind == 'rank' ? 'rank' : 'grades',
+          title: title,
+          message: message,
+          payload: extra ?? const <String, dynamic>{},
         );
       } catch (e) {
         _logger.debug('记录最近通知失败: $e');

@@ -12,6 +12,7 @@ import 'package:grademonitor/providers/grades_provider.dart';
 import 'package:grademonitor/providers/monitor_provider.dart';
 import 'package:grademonitor/providers/settings_provider.dart';
 import 'package:grademonitor/views/dashboard/dashboard_page.dart';
+import 'package:grademonitor/views/timetable/timetable_section.dart';
 
 /// 不真正建连：真实 WebSocketService 在测试环境连不上后端，
 /// 失败后会用 Timer 反复排重连，留下 pending timer 让测试报错。
@@ -169,6 +170,10 @@ BorderRadius _radiusOf(WidgetTester tester, Rect target) {
 }
 
 void main() {
+  // 新版本默认首页为课表；本文件回归经典概览（五张 Bento 统计卡）。
+  setUp(() => DashboardPage.debugForceClassicOverview = true);
+  tearDown(() => DashboardPage.debugForceClassicOverview = null);
+
   testWidgets('第一行三等分、第二行二等分、两行左右边界对齐', (tester) async {
     await _pumpDashboard(tester, const Size(1100, 1400));
 
@@ -336,5 +341,75 @@ void main() {
     expect(_radiusOf(tester, rows[0][0]).topLeft.x, AppShape.cornerHero);
     expect(tester.takeException(), isNull);
     expect(expected, isNotNull);
+  });
+
+  testWidgets('桌面端保留只读“查询x次”且移除“最近成功”；移动端单行图标按钮且移除“查询x次”和纯白底色', (tester) async {
+    await _pumpDashboard(tester, const Size(1100, 1400));
+    expect(find.text('尚未完成查询'), findsNothing);
+    expect(find.textContaining('最近成功'), findsNothing);
+    expect(find.text('查询 128 次'), findsOneWidget);
+    expect(find.text('立即查询'), findsOneWidget);
+    expect(find.text('启动成绩监控'), findsOneWidget);
+    expect(find.byTooltip('监控详情'), findsNothing);
+    await tester.tap(find.text('查询 128 次'));
+    await tester.pump();
+    expect(find.text('打开设置'), findsNothing);
+
+    await _pumpDashboard(tester, const Size(390, 844));
+    expect(find.text('尚未完成查询'), findsNothing);
+    expect(find.textContaining('最近成功'), findsNothing);
+    expect(find.text('查询 128 次'), findsNothing);
+    expect(find.text('立即查询'), findsNothing);
+    expect(find.text('启动成绩监控'), findsNothing);
+    final statusRect = tester.getRect(find.text('成绩监控已停止'));
+    final queryIcon = find.byTooltip('立即查询');
+    final monitorIcon = find.byTooltip('启动成绩监控');
+    expect(queryIcon, findsOneWidget);
+    expect(monitorIcon, findsOneWidget);
+    expect((tester.getCenter(queryIcon).dy - statusRect.center.dy).abs(), lessThan(8));
+    expect((tester.getCenter(monitorIcon).dy - statusRect.center.dy).abs(), lessThan(8));
+
+    // 动态取色下课表嵌入容器不使用纯白底色。
+    DashboardPage.debugForceClassicOverview = false;
+    AppTheme.setDynamicPalette(
+      DynamicColorPalette(
+        source: 'monet',
+        seed: const Color(0xFF4F6D36),
+        colors: const {
+          'lightPrimary': 0xFF4F6D36,
+          'lightSecondary': 0xFF5D6352,
+          'lightTertiary': 0xFF3A6662,
+        },
+      ),
+    );
+    addTearDown(() => AppTheme.setDynamicPalette(null));
+    final dynamicLight = AppTheme.lightThemeFor(ThemePreset.dynamic);
+    expect(dynamicLight.colorScheme.surface, isNot(const Color(0xFFFFFFFF)));
+    expect(AppShape.groupFill(dynamicLight.colorScheme), isNot(Colors.white));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          apiClientProvider.overrideWithValue(ApiClient()..dio.httpClientAdapter = _StubAdapter()),
+          webSocketProvider.overrideWithValue(_SilentWebSocketService()),
+          monitorProvider.overrideWith((ref) => _FakeMonitor(const MonitorStatus(totalQueries: 128))),
+          rankProvider.overrideWith((ref) => _FakeRank(_rank)),
+          gradesProvider.overrideWith((ref) => _FakeGrades()),
+          settingsProvider.overrideWith((ref) => _FakeSettings()),
+        ],
+        child: MaterialApp(theme: dynamicLight, home: const DashboardPage()),
+      ),
+    );
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final ttMaterial = tester.widget<Material>(
+      find.descendant(
+        of: find.byType(TimetableSection),
+        matching: find.byType(Material),
+      ).first,
+    );
+    expect(ttMaterial.color, isNot(Colors.white));
+    expect(tester.takeException(), isNull);
   });
 }

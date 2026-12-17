@@ -6,6 +6,8 @@ import 'package:html/parser.dart' as html;
 import '../../backend/auth/cas_login.dart';
 import '../../backend/auth/login_manager.dart';
 import '../../backend/auth/session_store.dart';
+import '../../backend/service/activities/activity_transport.dart';
+import '../../backend/storage/app_prefs_storage.dart';
 import '../../backend/utils/http_session.dart';
 import '../../core/service/feature_gate_service.dart';
 import 'career_hours.dart';
@@ -14,6 +16,72 @@ typedef PolicyScores = ({int lecture, int seminar});
 
 class PolicyPoints {
   static const _origin = 'https://xwzx.ruc.edu.cn';
+  static final PolicyPoints shared = PolicyPoints();
+
+  static ({String account, PolicyScores scores, int epoch})? _sharedCache;
+
+  /// 当活动积分查询写入或清理时通知修读进度等页面实时刷新。
+  static final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
+  /// 返回已缓存的形势与政策积分（内存优先，缺失时回落至本地持久化缓存）。
+  static ({String account, PolicyScores scores})? cachedFor(String account) {
+    final trimmed = account.trim();
+    if (trimmed.isEmpty) return null;
+    final c = _sharedCache;
+    if (c != null && c.epoch == TeachingAuth.epoch && c.account == trimmed) {
+      return (account: c.account, scores: c.scores);
+    }
+    try {
+      final raw = AppPrefsStorage.readMap(AppPrefsStorage.policyPointsCache)[trimmed];
+      if (raw is Map) {
+        final lecture = raw['lecture'];
+        final seminar = raw['seminar'];
+        if (lecture is num && seminar is num) {
+          final scores = (lecture: lecture.toInt(), seminar: seminar.toInt());
+          _sharedCache = (
+            account: trimmed,
+            scores: scores,
+            epoch: TeachingAuth.epoch,
+          );
+          return (account: trimmed, scores: scores);
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static void _storeCache(String account, PolicyScores scores) {
+    final trimmed = account.trim();
+    if (trimmed.isEmpty) return;
+    _sharedCache = (account: trimmed, scores: scores, epoch: TeachingAuth.epoch);
+    try {
+      final all = AppPrefsStorage.readMap(AppPrefsStorage.policyPointsCache);
+      all[trimmed] = <String, int>{
+        'lecture': scores.lecture,
+        'seminar': scores.seminar,
+      };
+      AppPrefsStorage.write(AppPrefsStorage.policyPointsCache, all);
+    } catch (_) {}
+    revision.value++;
+  }
+
+  @visibleForTesting
+  static void setCacheForTesting(String account, PolicyScores? scores) {
+    final trimmed = account.trim();
+    if (trimmed.isEmpty) return;
+    if (scores == null) {
+      _sharedCache = null;
+      try {
+        final all = AppPrefsStorage.readMap(AppPrefsStorage.policyPointsCache);
+        all.remove(trimmed);
+        AppPrefsStorage.write(AppPrefsStorage.policyPointsCache, all);
+      } catch (_) {}
+      revision.value++;
+      return;
+    }
+    _storeCache(trimmed, scores);
+  }
+
   int? _epoch;
   var _session = CasLogin.newSession();
   String? _sessionAccount;
@@ -24,28 +92,105 @@ class PolicyPoints {
 
   void close() => _session.close();
 
-  Future<PolicyScores?> query(BuildContext context, String account) async {
+  void _hydrateSession(String account) {
+    final cached = XwzxSessionCache.loadFor(account);
+    if (cached.isNotEmpty) {
+      _session.importCookies(cached);
+    }
+    final payload = SessionStore.load();
+    if (payload == null) return;
+    final storedAccount = (payload['username'] ?? '').toString().trim();
+    if (storedAccount.isNotEmpty && storedAccount != account) return;
+    final storedCookies = payload['cookies'];
+    if (storedCookies is List && storedCookies.isNotEmpty) {
+      _session.importCookies([
+        for (final item in storedCookies.whereType<Map>())
+          if (item['domain'] == CasLogin.casHost ||
+              item['domain'] == '.cas.ruc.edu.cn')
+            StoredCookie.fromJson(Map<String, dynamic>.from(item)),
+      ]);
+    }
+    if (!CasLogin.hasCastgc(_session)) {
+      SessionStore.applyToSession(_session, CasLogin.casHost);
+    }
+  }
+
+  /// 解析当前已登录学号；优先使用入参，其次回落至 SessionStore 已存学号。
+  static String resolveAccount(String account) {
+    final trimmed = account.trim();
+    if (trimmed.isNotEmpty) return trimmed;
+    return (SessionStore.load()?['username'] ?? '').toString().trim();
+  }
+
+  Future<PolicyScores?> query(
+    BuildContext context,
+    String account, {
+    bool allowPrompt = true,
+  }) async {
     if (!_enabled) return null;
-    if (account.isEmpty) throw StateError('请先登录 GradeMonitor');
-    if (_sessionAccount != account || _epoch != TeachingAuth.epoch) {
+    final resolved = resolveAccount(account);
+    if (resolved.isEmpty) {
+      if (!allowPrompt) return null;
+      throw StateError('请先登录 GradeMonitor');
+    }
+    if (_sessionAccount != resolved || _epoch != TeachingAuth.epoch) {
       _epoch = TeachingAuth.epoch;
       _session.close();
       _session = CasLogin.newSession();
-      _sessionAccount = account;
-      if (TeachingAuth.owns(account, SessionStore.load())) {
-        SessionStore.applyToSession(_session, CasLogin.casHost);
-      }
+      _sessionAccount = resolved;
+      _hydrateSession(resolved);
+    } else if (!CasLogin.hasCastgc(_session) &&
+        XwzxSessionCache.loadFor(resolved).isEmpty) {
+      _hydrateSession(resolved);
     }
     final expected = TeachingAuth.epoch;
-    final scores = await _fetch(account);
+
+    // 1. 优先复用已建立的学务中心会话直接查询。
+    var scores = await _fetch(resolved);
     if (expected != TeachingAuth.epoch) return null;
-    if (scores != null || !context.mounted || !_enabled) return scores;
+    if (scores != null) {
+      XwzxSessionCache.saveFor(resolved, _session.exportCookies());
+      _storeCache(resolved, scores);
+      return scores;
+    }
+
+    // 2. 利用已保存的 CAS (CASTGC) 静默换取学务中心会话，无需重复弹窗登录。
+    if (CasLogin.hasCastgc(_session)) {
+      try {
+        var page = await _open(Uri.parse('$_origin/campus'));
+        var uri = Uri.parse(page.url);
+        if (uri.origin == _origin && uri.path.toLowerCase().contains('login')) {
+          page = await _open(Uri.parse('$_origin/Login?url=/campus'));
+          uri = Uri.parse(page.url);
+        }
+        if (expected != TeachingAuth.epoch) return null;
+        if (uri.origin == _origin && !uri.path.toLowerCase().contains('login')) {
+          XwzxSessionCache.saveFor(resolved, _session.exportCookies());
+          scores = await _fetch(resolved);
+          if (expected != TeachingAuth.epoch) return null;
+          if (scores != null) {
+            XwzxSessionCache.saveFor(resolved, _session.exportCookies());
+            _storeCache(resolved, scores);
+            return scores;
+          }
+        }
+      } catch (_) {
+        // 静默 SSO 失败时继续判断是否需要交互登录。
+      }
+    }
+
+    if (!allowPrompt || !context.mounted || !_enabled) return null;
     final result = await showDialog<PolicyScores>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => _PolicyLogin(points: this, account: account),
+      builder: (_) => _PolicyLogin(points: this, account: resolved),
     );
-    return expected == TeachingAuth.epoch ? result : null;
+    if (expected == TeachingAuth.epoch && result != null) {
+      XwzxSessionCache.saveFor(resolved, _session.exportCookies());
+      _storeCache(resolved, result);
+      return result;
+    }
+    return null;
   }
 
   Future<PolicyScores?> _fetch(String account) async {
@@ -72,9 +217,8 @@ class PolicyPoints {
       if (names is! List || values is! List) return null;
       int? read(String name) {
         final index = names.indexOf(name);
-        return index >= 0 && index < values.length
-            ? int.tryParse(values[index].toString())
-            : null;
+        if (index < 0 || index >= values.length) return null;
+        return num.tryParse(values[index].toString())?.round();
       }
 
       final lecture = read('形势与政策讲座参与分');
@@ -87,7 +231,10 @@ class PolicyPoints {
   }
 
   Future<HttpSessionResponse> _open(Uri url) async {
-    for (var hop = 0; hop < 16; hop++) {
+    for (var hop = 0; hop < 20; hop++) {
+      if (url.scheme == 'http' && url.host == activityOfficialHost) {
+        url = url.replace(scheme: 'https');
+      }
       if (!_enabled ||
           (url.origin != _origin && url.origin != CasLogin.casBase)) {
         throw StateError('学务中心登录跳转地址异常');

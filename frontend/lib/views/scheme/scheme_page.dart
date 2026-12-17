@@ -29,7 +29,11 @@ const List<String> kCurriculumGrades = <String>['2024', '2025', '2026'];
 ///   默认只读；双击可自定义，自定义后可一键恢复自动值
 /// - 学术科研能力 / 素质拓展为文本框输入，上限各 4.0
 class SchemePage extends ConsumerStatefulWidget {
-  const SchemePage({super.key});
+  const SchemePage({super.key, this.embedded = false});
+
+  /// 嵌入 [AcademicPlanningPage] 时去掉本页标题、Scaffold/SafeArea 与外层留白。
+  /// 默认 false：独立构造仍是一个完整页面。
+  final bool embedded;
 
   @override
   ConsumerState<SchemePage> createState() => _SchemePageState();
@@ -87,11 +91,15 @@ class _SchemePageState extends ConsumerState<SchemePage> {
         ToastHost().show(
           isMobilePlatform
               ? '已打开培养方案，如未弹出请确认已安装 PDF 查看器。'
-              : '已在浏览器中打开培养方案；如无法打开，请检查网络条件后重试。',
+              : '已在浏览器中打开培养方案。',
         );
       }
     } catch (e) {
-      if (mounted) ToastHost().show('打开失败：请检查网络条件后重试。');
+      if (mounted) {
+        ToastHost().show(
+          ApiClient().errorMessage(e, fallback: '无法打开培养方案'),
+        );
+      }
     } finally {
       if (mounted) setState(() => _openingCurriculum = false);
     }
@@ -109,11 +117,15 @@ class _SchemePageState extends ConsumerState<SchemePage> {
         ToastHost().show(
           isMobilePlatform
               ? '已打开 $grade 级培养方案，如未弹出请确认已安装 PDF 查看器。'
-              : '已在浏览器中打开 $grade 级培养方案；如无法打开，请检查网络条件后重试。',
+              : '已在浏览器中打开 $grade 级培养方案。',
         );
       }
     } catch (e) {
-      if (mounted) ToastHost().show('打开失败：请检查网络条件后重试。');
+      if (mounted) {
+        ToastHost().show(
+          ApiClient().errorMessage(e, fallback: '无法打开培养方案'),
+        );
+      }
     } finally {
       if (mounted) setState(() => _openingCurriculum = false);
     }
@@ -136,8 +148,14 @@ class _SchemePageState extends ConsumerState<SchemePage> {
   void initState() {
     super.initState();
     FeatureGateService.instance.states.addListener(_onFeatureGatesChanged);
-    // 首次加载：从已缓存的成绩数据同步核心绩自动值
-    WidgetsBinding.instance.addPostFrameCallback((_) => _syncCore());
+    // 首次加载：若成绩尚未就绪则主动拉取一次，随后同步核心绩自动值。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (ref.read(gradesProvider).asData?.value == null) {
+        ref.read(gradesProvider.notifier).fetchGrades();
+      }
+      _syncCore();
+    });
     _loadFlags();
   }
 
@@ -256,22 +274,20 @@ class _SchemePageState extends ConsumerState<SchemePage> {
     final compact = isCompactLayout(context);
     final hPad = compact ? 16.0 : 28.0;
 
-    return Scaffold(
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(hPad, compact ? 30 : 44, hPad, 32),
-          child: Column(
+    final content = Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                '方案计算',
-                style: TextStyle(
-                  fontSize: compact ? 26 : 28,
-                  fontWeight: FontWeight.w700,
-                  color: colorScheme.onSurface,
+              if (!widget.embedded) ...[
+                Text(
+                  '方案计算',
+                  style: TextStyle(
+                    fontSize: compact ? 26 : 28,
+                    fontWeight: FontWeight.w700,
+                    color: colorScheme.onSurface,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 10),
+                const SizedBox(height: 10),
+              ],
               // 开关 1.1 关闭：保持历史单按钮与禁用逻辑（账号年级不匹配即禁用）；
               // 开关开启：每个已部署年级一个入口，全部可点。
               // Flag-1024：整个培养方案入口可被远程静默下线。
@@ -339,7 +355,20 @@ class _SchemePageState extends ConsumerState<SchemePage> {
                 child: _dimBlock(_buildResultCard(colorScheme)),
               ),
             ],
-          ),
+          );
+
+    if (widget.embedded) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: content,
+      );
+    }
+
+    return Scaffold(
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(hPad, compact ? 30 : 44, hPad, 32),
+          child: content,
         ),
       ),
     );

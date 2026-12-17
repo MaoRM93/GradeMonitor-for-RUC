@@ -61,11 +61,15 @@ class PlanMajor {
     required this.name,
     required this.total,
     required this.modules,
+    this.courseCategories = const <String, String>{},
   });
 
   final String name;
   final double total;
   final List<PlanModule> modules;
+
+  /// 课程体系表内的「归一化课程名 -> 模块/子项 key」精准映射。
+  final Map<String, String> courseCategories;
 }
 
 class CurriculumPlan {
@@ -93,7 +97,9 @@ class CurriculumPlan {
     if (decoded is Map && decoded['years'] is Map) {
       for (final entry in (decoded['years'] as Map).entries) {
         final majors = <PlanMajor>[];
-        final list = entry.value is Map ? (entry.value as Map)['majors'] : null;
+        final yearMap = entry.value is Map ? entry.value as Map : null;
+        final catalogs = _parseCatalogs(yearMap?['catalogs']);
+        final list = yearMap?['majors'];
         if (list is List) {
           for (final m in list) {
             if (m is! Map) continue;
@@ -125,11 +131,24 @@ class CurriculumPlan {
                 );
               }
             }
+            final baseMajor = PlanMajor(
+              name: (m['name'] ?? '').toString(),
+              total: _toDouble(m['total']),
+              modules: modules,
+            );
+            final courseCategories = _resolveCourseCategories(
+              major: baseMajor,
+              catalogs: catalogs,
+              catalogIndex: m['catalog'],
+              rawScoped: m['scoped'],
+              rawCourses: m['courses'],
+            );
             majors.add(
               PlanMajor(
-                name: (m['name'] ?? '').toString(),
-                total: _toDouble(m['total']),
-                modules: modules,
+                name: baseMajor.name,
+                total: baseMajor.total,
+                modules: baseMajor.modules,
+                courseCategories: courseCategories,
               ),
             );
           }
@@ -149,6 +168,120 @@ class CurriculumPlan {
 double _toDouble(Object? raw) {
   if (raw is num) return raw.toDouble();
   return double.tryParse('${raw ?? ''}') ?? 0;
+}
+
+/// 课程名宽容归一：去全/半角空白、统一全角括号、转大写，供精确姓名匹配使用。
+String normalizeCourseTitle(String raw) {
+  var s = raw.replaceAll('\u3000', ' ').replaceAll(RegExp(r'\s+'), '');
+  s = s.replaceAll('(', '（').replaceAll(')', '）');
+  return s.toUpperCase();
+}
+
+const Map<String, List<String>> _catalogAliases = <String, List<String>>{
+  '思想政治理论课': <String>['思想政治理论课', '思政课'],
+  '公共外语课': <String>['公共外语课', '公共外语'],
+  '公共数学课': <String>['公共数学课', '公共数学'],
+  '公共体育课': <String>['公共体育课', '公共体育'],
+  '人工智能与数据技术平台课': <String>['人工智能与数据技术平台课', '数据与信息技术平台课'],
+  '职业生涯教育': <String>['职业生涯教育', '职业生涯规划'],
+  '毕业论文（设计）': <String>['毕业论文（设计）', '毕业论文'],
+  '个性化选修课': <String>['个性化选修课', '专业选修课'],
+  '专业选修课': <String>['专业选修课', '个性化选修课'],
+  '专业特色创新训练': <String>['专业特色创新训练', '专业特色创新训练（创研进阶课）', '专业特色创新训练（创研课）'],
+  '通识课': <String>['通识课', '通识课程群', '通识课课程群', '科学与人文素养课'],
+  '科学与人文素养课': <String>['科学与人文素养课', '通识课', '通识课程群'],
+};
+
+List<Map<String, String>> _parseCatalogs(Object? raw) {
+  if (raw is! List) return const <Map<String, String>>[];
+  return raw.map((entry) {
+    if (entry is! Map) return const <String, String>{};
+    final out = <String, String>{};
+    for (final kv in entry.entries) {
+      final courseNorm = normalizeCourseTitle(kv.key.toString());
+      final cat = kv.value.toString().trim();
+      if (courseNorm.isNotEmpty && cat.isNotEmpty) {
+        out[courseNorm] = cat;
+      }
+    }
+    return out;
+  }).toList(growable: false);
+}
+
+Map<String, String> _resolveCourseCategories({
+  required PlanMajor major,
+  required List<Map<String, String>> catalogs,
+  Object? catalogIndex,
+  Object? rawScoped,
+  Object? rawCourses,
+}) {
+  final effective = progressModules(major);
+  final validKeys = <String>{};
+  final exactByItem = <String, String>{};
+  final itemEntries = <(String normItem, String key)>[];
+  for (final mod in effective) {
+    for (final item in mod.items) {
+      final key = itemKey(mod.name, item.name);
+      validKeys.add(key);
+      final itemNorm = normalizeCategory(item.name);
+      if (itemNorm.isNotEmpty) {
+        exactByItem.putIfAbsent(itemNorm, () => key);
+        itemEntries.add((itemNorm, key));
+      }
+    }
+  }
+  final resolvedCatCache = <String, String?>{};
+  String? resolveCat(String rawCat) {
+    if (rawCat.isEmpty) return null;
+    if (resolvedCatCache.containsKey(rawCat)) return resolvedCatCache[rawCat];
+    if (validKeys.contains(rawCat)) {
+      resolvedCatCache[rawCat] = rawCat;
+      return rawCat;
+    }
+    final candidates = _catalogAliases[rawCat] ?? <String>[rawCat];
+    String? hit;
+    for (final cand in candidates) {
+      final candNorm = normalizeCategory(cand);
+      if (candNorm.isEmpty) continue;
+      hit = exactByItem[candNorm];
+      if (hit != null) break;
+    }
+    if (hit == null) {
+      for (final cand in candidates) {
+        final candNorm = normalizeCategory(cand);
+        if (candNorm.length < 3) continue;
+        for (final (itemNorm, key) in itemEntries) {
+          if (itemNorm.contains(candNorm) || candNorm.contains(itemNorm)) {
+            hit = key;
+            break;
+          }
+        }
+        if (hit != null) break;
+      }
+    }
+    resolvedCatCache[rawCat] = hit;
+    return hit;
+  }
+
+  final out = <String, String>{};
+  void applyMap(Object? source, {required bool overwrite}) {
+    if (source is! Map) return;
+    for (final kv in source.entries) {
+      final courseNorm = normalizeCourseTitle(kv.key.toString());
+      final resolved = resolveCat(kv.value.toString().trim());
+      if (courseNorm.isEmpty || resolved == null) continue;
+      if (overwrite || !out.containsKey(courseNorm)) {
+        out[courseNorm] = resolved;
+      }
+    }
+  }
+
+  if (catalogIndex is int && catalogIndex >= 0 && catalogIndex < catalogs.length) {
+    applyMap(catalogs[catalogIndex], overwrite: false);
+  }
+  applyMap(rawScoped, overwrite: true);
+  applyMap(rawCourses, overwrite: true);
+  return Map<String, String>.unmodifiable(out);
 }
 
 /// 类别名的字面归一：只抹平**同一个词的不同写法**，不做同义猜测。

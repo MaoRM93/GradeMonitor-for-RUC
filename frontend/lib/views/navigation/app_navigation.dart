@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
@@ -9,8 +9,13 @@ import '../../core/theme/app_theme.dart';
 import '../../core/network/api_client.dart';
 import '../dashboard/dashboard_page.dart';
 import '../grades/grades_page.dart';
-import '../scheme/scheme_page.dart';
-import '../progress/progress_page.dart';
+import '../academic_planning/academic_planning_page.dart';
+import '../activities/activities_page.dart';
+import '../checkin/qr_scan_page.dart';
+import '../../backend/service/checkin/checkin_verifier.dart';
+import '../../providers/activities_provider.dart';
+import '../../providers/planning_provider.dart';
+import '../../providers/timetable_provider.dart';
 import '../settings/settings_page.dart';
 import '../forwarders/notification_forwarders_page.dart';
 import 'developer_login_dialog.dart';
@@ -21,22 +26,27 @@ import '../../widgets/feature_gate.dart';
 import '../../widgets/window_controls.dart';
 import '../../widgets/beta_badge.dart';
 import '../../core/service/update_service.dart';
-import '../../core/service/nav_signal.dart';
+import '../../core/service/nav_signal.dart' hide academicPlanningTabRequest;
+import '../../core/service/nav_signal.dart' as nav_signal show academicPlanningTabRequest;
 import '../../core/service/session_service.dart';
+import '../../backend/storage/app_prefs_storage.dart';
 import '../../providers/settings_provider.dart';
 
 enum NavDestination {
-  dashboard(icon: Icons.dashboard, label: '仪表板'),
-  grades(icon: Icons.school, label: '成绩单'),
-  scheme(icon: Icons.calculate, label: '方案计算'),
-  progress(
-    icon: Icons.checklist_rtl,
-    label: '修读进度',
-    flag: FeatureGateService.flag1025Progress,
+  dashboard(icon: Icons.dashboard_rounded, label: '首页'),
+  grades(icon: Icons.school_rounded, label: '成绩单'),
+  activities(
+    icon: Icons.campaign_rounded,
+    label: '学务中心',
+    flag: FeatureGateService.flag1105Activities,
+  ),
+  planning(
+    icon: Icons.assignment_rounded,
+    label: '学业发展',
     beta: true,
   ),
-  forwarders(icon: Icons.send_to_mobile_outlined, label: '通知转发'),
-  settings(icon: Icons.settings, label: '设置');
+  forwarders(icon: Icons.send_to_mobile_rounded, label: '通知转发'),
+  settings(icon: Icons.settings_rounded, label: '设置');
 
   final IconData icon;
   final String label;
@@ -55,10 +65,31 @@ enum NavDestination {
 }
 
 const _navigationGroups = <List<NavDestination>>[
-  [NavDestination.dashboard, NavDestination.grades],
-  [NavDestination.scheme, NavDestination.progress, NavDestination.forwarders],
+  [NavDestination.dashboard, NavDestination.grades, NavDestination.activities],
+  [NavDestination.planning, NavDestination.forwarders],
   [NavDestination.settings],
 ];
+
+/// 导航目的地持久化键（独立于旧 settings.json，不覆盖旧设置）。
+const String _navPrefsKey = 'navigation_destination';
+
+/// 旧版本导航持久化值到新目的地的迁移映射。
+NavDestination? _migrateLegacyDestination(String raw) {
+  switch (raw) {
+    case 'scheme':
+      nav_signal.academicPlanningTabRequest.value = 'scheme';
+      return NavDestination.planning;
+    case 'progress':
+      nav_signal.academicPlanningTabRequest.value = 'progress';
+      return NavDestination.planning;
+    case 'forwarders':
+      return NavDestination.forwarders;
+  }
+  for (final d in NavDestination.values) {
+    if (d.name == raw) return d;
+  }
+  return null;
+}
 
 /// SVG 中的黑色字形跟随明暗反相；单独标记为洋红的 i 点跟随当前主题主色。
 class _LogoColorMapper extends ColorMapper {
@@ -80,19 +111,6 @@ class _LogoColorMapper extends ColorMapper {
     if (color.toARGB32() == const Color(0xFF000000).toARGB32()) return ink;
     return color;
   }
-}
-
-/// 桌面侧栏是否启用透明玻璃表面。
-///
-/// 仅 macOS 使用原生 NSVisualEffectView 侧栏；Windows 使用不透明侧栏，
-/// 不启用 Acrylic 等窗口背景模糊。移动端始终使用紧凑布局，不经过此分支。
-bool shouldUseSidebarGlass({
-  required bool isMacOS,
-  required bool compact,
-  required String welcomePhase,
-  required bool sideNavEnabled,
-}) {
-  return isMacOS && !compact && welcomePhase == 'main' && sideNavEnabled;
 }
 
 class AppNavigation extends ConsumerStatefulWidget {
@@ -130,6 +148,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     navRequest.addListener(_onNavRequest);
     // 监听远端功能遥测开关变化，确保底栏/侧栏与受控页即时启停
     FeatureGateService.instance.states.addListener(_onFeatureGatesChanged);
+    _restoreLastDestination();
     // 首帧渲染后再检查欢迎页，确保 context 可用
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkWelcomeWithRetry();
@@ -173,6 +192,33 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     if (mounted) setState(() {});
   }
 
+  /// 启动时恢复上次停留的导航目的地；旧值 scheme/progress 迁移到学业规划。
+  void _restoreLastDestination() {
+    try {
+      final raw = AppPrefsStorage.readString(_navPrefsKey);
+      if (raw.isEmpty) return;
+      final dest = _migrateLegacyDestination(raw);
+      if (dest != null) {
+        _currentDest = dest;
+        if (raw == 'scheme' || raw == 'progress') {
+          AppPrefsStorage.write(_navPrefsKey, dest.name);
+        }
+      }
+    } catch (_) {
+      // 偏好损坏时保持默认仪表板
+    }
+  }
+
+  void _selectDestination(NavDestination dest) {
+    if (_currentDest == dest) return;
+    setState(() => _currentDest = dest);
+    try {
+      AppPrefsStorage.write(_navPrefsKey, dest.name);
+    } catch (_) {
+      // 偏好写入失败不影响导航
+    }
+  }
+
   /// 响应跨页面导航请求：切换左侧导航目的地
   void _onNavRequest() {
     final target = navRequest.value;
@@ -182,20 +228,37 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     final dest = switch (target) {
       AppNavTarget.dashboard => NavDestination.dashboard,
       AppNavTarget.grades => NavDestination.grades,
-      AppNavTarget.scheme => NavDestination.scheme,
+      AppNavTarget.scheme => NavDestination.planning,
+      AppNavTarget.planning => NavDestination.planning,
+      AppNavTarget.planningProgress => NavDestination.planning,
+      AppNavTarget.activities => NavDestination.activities,
+      AppNavTarget.forwarders => NavDestination.forwarders,
       AppNavTarget.settings => NavDestination.settings,
     };
+    if (target == AppNavTarget.scheme) {
+      nav_signal.academicPlanningTabRequest.value = 'scheme';
+    } else if (target == AppNavTarget.planningProgress) {
+      nav_signal.academicPlanningTabRequest.value = 'progress';
+    }
     if (dest == _currentDest) return;
-    setState(() => _currentDest = dest);
+    _selectDestination(dest);
   }
 
-  /// 设置页退出登录后：回到欢迎向导，让用户重新登录
+  /// 设置页退出登录后：清理新业务内存状态并回到欢迎向导，让用户重新登录。
   void _onLoggedOut() {
     if (!mounted) return;
+    // 清理课表/活动/学业规划内存状态，避免残留上一账号数据或密码仓库。
+    ref.read(timetableControllerProvider.notifier).switchAccount('');
+    ref.invalidate(activityServiceProvider);
+    ref.invalidate(activityControllerProvider);
+    ref.read(planningOverlayProvider.notifier).reload();
     setState(() {
       _currentDest = NavDestination.dashboard;
       _welcomePhase = 'welcome';
     });
+    try {
+      AppPrefsStorage.write(_navPrefsKey, NavDestination.dashboard.name);
+    } catch (_) {}
   }
 
   /// 带重试的欢迎页检查（后端可能需要几秒才启动完毕）
@@ -247,9 +310,23 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
   ///
   /// “仅查看与管理”工作模式下，通知转发没有意义（不会自动查询、不会推送），
   /// 入口一并隐藏，避免用户配置了通道却收不到任何消息。
+  bool _isDestEnabled(NavDestination d) {
+    if (d.flag != null && !featureEnabled(d.flag!)) return false;
+    if (d == NavDestination.planning) {
+      // 修读进度与方案计算全部关闭时才隐藏「学业规划」，避免误屏蔽方案计算（811/82）。
+      final progressOn = featureEnabled(FeatureGateService.flag1025Progress);
+      final schemeOn = featureEnabled(FeatureGateService.flag1020SchemeChooser) ||
+          featureEnabled(FeatureGateService.flag1021CoreCard) ||
+          featureEnabled(FeatureGateService.flag1022Inputs) ||
+          featureEnabled(FeatureGateService.flag1023Result);
+      return progressOn || schemeOn;
+    }
+    return true;
+  }
+
   List<NavDestination>? _visibleGroup(int index, {required bool viewOnly}) {
     final group = _navigationGroups[index]
-        .where((d) => d.flag == null || featureEnabled(d.flag!))
+        .where(_isDestEnabled)
         .where((d) => !(viewOnly && d == NavDestination.forwarders))
         .toList();
     return group.isEmpty ? null : group;
@@ -261,10 +338,45 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
         return const DashboardPage();
       case NavDestination.grades:
         return const GradesPage();
-      case NavDestination.scheme:
-        return const SchemePage();
-      case NavDestination.progress:
-        return const ProgressPage();
+      case NavDestination.activities:
+        return ActivitiesPage(
+          embedded: true,
+          onScanQr: featureEnabled(FeatureGateService.flag1109QrRecognition)
+              ? (aid) {
+                  // 联动当前已加载的活动列表与我的报名记录，向 CheckinVerifier 提供真实上下文。
+                  showQrScanDialog(
+                    context,
+                    options: QrScanOptions(
+                      contextProvider: (scannedAid) async {
+                        final actState = ref.read(activityControllerProvider);
+                        final targetAid =
+                            scannedAid.isNotEmpty ? scannedAid : aid;
+                        final match = actState.activities
+                            .where((a) => a.aid == targetAid)
+                            .firstOrNull;
+                        final myMatch = actState.myItems
+                            .where((m) => m.aid == targetAid)
+                            .firstOrNull;
+                        final registered = (match?.isRegistered ?? false) ||
+                            (myMatch != null) ||
+                            actState.subscription.joinedAids.contains(targetAid);
+                        final signed =
+                            (match?.attended ?? false) || (myMatch?.signedIn ?? false);
+                        return CheckinContext(
+                          now: DateTime.now(),
+                          registered: (match != null || myMatch != null) ? registered : null,
+                          alreadySigned: (match != null || myMatch != null) ? signed : null,
+                          activityStart: match?.startTime ?? myMatch?.startTime,
+                          activityEnd: match?.endTime ?? myMatch?.endTime,
+                        );
+                      },
+                    ),
+                  );
+                }
+              : null,
+        );
+      case NavDestination.planning:
+        return const AcademicPlanningPage();
       case NavDestination.forwarders:
         return const NotificationForwardersPage();
       case NavDestination.settings:
@@ -305,21 +417,19 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     const ordered = <NavDestination>[
       NavDestination.dashboard,
       NavDestination.grades,
-      NavDestination.scheme,
-      NavDestination.progress,
+      NavDestination.activities,
+      NavDestination.planning,
       NavDestination.settings,
     ];
-    return ordered
-        .where((d) => d.flag == null || featureEnabled(d.flag!))
-        .toList();
+    return ordered.where(_isDestEnabled).toList();
   }
 
-  /// 移动端导航栏使用精简短标签与线条风格图标，严格遵循当前 M3 Expressive 规范。
+  /// 移动端导航栏使用精简短标签，严格遵循当前 M3 Expressive 规范。
   String _mobileLabel(NavDestination d) => switch (d) {
-    NavDestination.dashboard => '仪表板',
+    NavDestination.dashboard => '首页',
     NavDestination.grades => '成绩单',
-    NavDestination.scheme => '方案',
-    NavDestination.progress => '进度',
+    NavDestination.activities => '讲座',
+    NavDestination.planning => '学业',
     NavDestination.settings => '设置',
     NavDestination.forwarders => '转发',
   };
@@ -330,12 +440,16 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
           selected ? Icons.dashboard_rounded : Icons.dashboard_outlined,
         NavDestination.grades =>
           selected ? Icons.school_rounded : Icons.school_outlined,
-        NavDestination.scheme =>
-          selected ? Icons.calculate_rounded : Icons.calculate_outlined,
-        NavDestination.progress => Icons.checklist_rtl_rounded,
+        NavDestination.activities =>
+          selected ? Icons.campaign_rounded : Icons.campaign_outlined,
+        NavDestination.planning =>
+          selected ? Icons.assignment_rounded : Icons.assignment_outlined,
         NavDestination.settings =>
           selected ? Icons.settings_rounded : Icons.settings_outlined,
-        NavDestination.forwarders => Icons.send_to_mobile_outlined,
+        NavDestination.forwarders =>
+          selected
+              ? Icons.send_to_mobile_rounded
+              : Icons.send_to_mobile_outlined,
       };
 
   Widget _buildMobileBottomBar({
@@ -362,11 +476,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                     selected: dest == activeDest,
                     onColor: onBarSurface,
                     selectedColor: selectedSurface,
-                    onTap: () {
-                      if (_currentDest != dest) {
-                        setState(() => _currentDest = dest);
-                      }
-                    },
+                    onTap: () => _selectDestination(dest),
                   ),
                 ),
             ],
@@ -398,8 +508,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
         : colorScheme.primary.withValues(alpha: isDark ? .24 : .15);
 
     final mobileDests = _mobileDestinations();
-    final destFlagDisabled =
-        _currentDest.flag != null && !featureEnabled(_currentDest.flag!);
+    final destFlagDisabled = !_isDestEnabled(_currentDest);
     final effectiveDest =
         destFlagDisabled ||
             (compact && _currentDest == NavDestination.forwarders)
@@ -410,15 +519,17 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
         _welcomePhase == 'main' &&
         featureEnabled(FeatureGateService.flag1051SideNav);
 
-    // Windows 侧栏不透明：屏蔽背景模糊，macOS 保持原生透明材质。
-    final glass = shouldUseSidebarGlass(
-      isMacOS: Platform.isMacOS,
-      compact: compact,
-      welcomePhase: _welcomePhase,
-      sideNavEnabled: featureEnabled(FeatureGateService.flag1051SideNav),
-    );
-    return Scaffold(
-      backgroundColor: glass ? Colors.transparent : null,
+    final overlayStyle = (isDark
+            ? SystemUiOverlayStyle.light
+            : SystemUiOverlayStyle.dark)
+        .copyWith(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+          statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+        );
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: overlayStyle,
+      child: Scaffold(
       // 自绘标题栏已移除：内容直接铺满整个窗口，
       // Windows 的最小化/最大化/关闭改为右上角悬浮胶囊（WindowControlsOverlay），
       // 窗口拖拽由顶部透明拖拽带（WindowDragStrip）接管；
@@ -461,14 +572,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                       // 下线后内容区占满整窗，当前页面保持不变。
                       if (featureEnabled(FeatureGateService.flag1051SideNav))
                         Material(
-                          type: glass
-                              ? MaterialType.transparency
-                              : MaterialType.canvas,
-                          color: glass
-                              ? null
-                              : (isDark
-                                    ? const Color(0xFF252525)
-                                    : const Color(0xFFF3F3F3)),
+                          color: railSurface,
                           child: SizedBox(
                             width: 212,
                             child: Padding(
@@ -516,32 +620,24 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                                                     index,
                                                     viewOnly: viewOnly,
                                                   )
-                                                  case final group?)
+                                                  case final group?) ...[
                                                 _NavGroup(
                                                   destinations: group,
-                                                  current: _currentDest,
-                                                  onColor:
-                                                      colorScheme.onSurface,
-                                                  groupColor: Colors.white
-                                                      .withValues(
-                                                        alpha: isDark
-                                                            ? .09
-                                                            : .46,
-                                                      ),
-                                                  selectedColor: colorScheme
-                                                      .onSurface
-                                                      .withValues(
-                                                        alpha: isDark
-                                                            ? .16
-                                                            : .10,
-                                                      ),
-                                                  onSelect: (dest) => setState(
-                                                    () => _currentDest = dest,
-                                                  ),
+                                                  current: effectiveDest,
+                                                  onColor: railOnSurface,
+                                                  groupColor: isRucRed
+                                                      ? Colors.white.withValues(
+                                                          alpha: .08,
+                                                        )
+                                                      : colorScheme.surface
+                                                          .withValues(alpha: .62),
+                                                  selectedColor: selectedSurface,
+                                                  onSelect: _selectDestination,
                                                 ),
-                                              if (index !=
-                                                  _navigationGroups.length - 1)
-                                                const SizedBox(height: 14),
+                                                if (index !=
+                                                    _navigationGroups.length - 1)
+                                                  const SizedBox(height: 14),
+                                              ],
                                             ],
                                           ],
                                         ),
@@ -574,7 +670,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                       Expanded(
                         child: ColoredBox(
                           color: Theme.of(context).scaffoldBackgroundColor,
-                          child: _buildPage(_currentDest),
+                          child: _buildPage(effectiveDest),
                         ),
                       ),
                     ],
@@ -586,6 +682,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
           const WindowControlsOverlay(),
         ],
       ),
+    ),
     );
   }
 }

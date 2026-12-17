@@ -131,16 +131,24 @@ class CourseBlock extends StatelessWidget {
               ],
               if (height >= 64 && showTeacher) ...[
                 const SizedBox(height: 1),
-                Text(
-                  course.teacher,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    fontSize: 10.5,
-                    color: fg.withValues(alpha: 0.78),
-                    decoration: decoration,
-                    height: 1.2,
-                  ),
+                Row(
+                  children: [
+                    Icon(Icons.person_outline_rounded, size: 12, color: fg.withValues(alpha: 0.78)),
+                    const SizedBox(width: 3),
+                    Expanded(
+                      child: Text(
+                          course.teacher,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontSize: 10.5,
+                            color: fg.withValues(alpha: 0.78),
+                            decoration: decoration,
+                            height: 1.2,
+                          ),
+                        ),
+                    ),
+                  ],
                 ),
               ],
               if (showSections && !showTeacher) ...[

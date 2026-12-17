@@ -13,31 +13,43 @@ class SecondaryAppBar extends StatelessWidget implements PreferredSizeWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return AppBar(
-      centerTitle: false,
-      title: title == null ? null : Text(title!),
-      backgroundColor: Colors.transparent,
-      surfaceTintColor: Colors.transparent,
-      elevation: 0,
-      scrolledUnderElevation: 0,
-      flexibleSpace: ClipRect(
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-          child: ColoredBox(
-            color: theme.scaffoldBackgroundColor.withValues(alpha: .72),
-          ),
-        ),
-      ),
-      leadingWidth: 64,
-      leading: Padding(
-        padding: const EdgeInsetsDirectional.only(start: 16, top: 4, bottom: 4),
-        child: BackButton(
-          style: IconButton.styleFrom(
-            backgroundColor: theme.colorScheme.surfaceContainerHighest,
-            shape: const CircleBorder(),
+    return ClipRect(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: ColoredBox(
+          color: theme.scaffoldBackgroundColor.withValues(alpha: .78),
+          child: AppBar(
+            centerTitle: false,
+            title: title == null ? null : Text(title!),
+            titleSpacing: 4,
+            forceMaterialTransparency: true,
+            leadingWidth: 60,
+            leading: Padding(
+              padding: const EdgeInsetsDirectional.only(start: 12),
+              child: Center(
+                child: BackButton(
+                  style: secondaryBackButtonStyle(
+                    theme.colorScheme.surfaceContainerHighest,
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
       ),
     );
   }
+}
+
+ButtonStyle secondaryBackButtonStyle(Color backgroundColor) {
+  return IconButton.styleFrom(
+    backgroundColor: backgroundColor,
+    shape: const CircleBorder(),
+    fixedSize: const Size.square(36),
+    minimumSize: const Size.square(36),
+    padding: EdgeInsets.zero,
+    iconSize: 20,
+    visualDensity: VisualDensity.standard,
+    tapTargetSize: MaterialTapTargetSize.padded,
+  );
 }

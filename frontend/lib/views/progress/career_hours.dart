@@ -82,8 +82,21 @@ class _CareerSessionExpired implements Exception {
   const _CareerSessionExpired();
 }
 
+Future<String?> showCareerLectureLogin(
+  BuildContext context,
+  String account,
+) async {
+  final epoch = TeachingAuth.epoch;
+  final token = await showDialog<String>(
+    context: context,
+    builder: (_) => _CareerLoginDialog(account: account, lectures: true),
+  );
+  return epoch == TeachingAuth.epoch ? token : null;
+}
+
 class _CareerLoginDialog extends StatefulWidget {
-  const _CareerLoginDialog({required this.account});
+  const _CareerLoginDialog({required this.account, this.lectures = false});
+  final bool lectures;
 
   final String account;
 
@@ -92,6 +105,7 @@ class _CareerLoginDialog extends StatefulWidget {
 }
 
 class _CareerLoginDialogState extends State<_CareerLoginDialog> {
+  bool get _enabled => widget.lectures || CareerHours._enabled;
   final _session = HttpSession();
   late final _account = TextEditingController(text: widget.account);
   final _password = TextEditingController();
@@ -119,7 +133,7 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
   }
 
   Future<void> _refresh() async {
-    if (!CareerHours._enabled) {
+    if (!_enabled) {
       if (mounted) Navigator.of(context).pop();
       return;
     }
@@ -193,7 +207,7 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
 
   Future<HttpSessionResponse> _getIdentity(Uri url) async {
     for (var hop = 0; hop < 8; hop++) {
-      if (url.origin != CareerHours._identity || !CareerHours._enabled) {
+      if (url.origin != CareerHours._identity || !_enabled) {
         throw StateError('Unexpected identity request');
       }
       final response = await _session.get(
@@ -218,10 +232,11 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
     final account = _account.text.trim();
     final password = _password.text;
     final code = _code.text.trim();
-    if (!CareerHours._enabled ||
+    if (!_enabled ||
         _busy ||
         _challenge == null ||
-        account != widget.account ||
+        account.isEmpty ||
+        (widget.account.isNotEmpty && account != widget.account) ||
         password.isEmpty ||
         (_challenge!.isNotEmpty && code.isEmpty)) {
       return;
@@ -276,9 +291,14 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
       if (token == null || token.isEmpty) {
         throw const FormatException('Missing platform session');
       }
+      if (!mounted) return;
+      if (widget.lectures) {
+        Navigator.of(context).pop(token);
+        return;
+      }
       final hours = await CareerHours._hours(_session, token);
       if (!mounted) return;
-      if (!CareerHours._enabled) {
+      if (!_enabled) {
         Navigator.of(context).pop();
         return;
       }
@@ -297,11 +317,12 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
   @override
   Widget build(BuildContext context) {
     return ProgressLoginDialog(
-      title: '使用V. 系统登录',
-      message:
-          '使用V. 系统登录是因为职业发展平台尚未接入 CAS 数智系统的统一认证体系，您必须在校园网环境下或是使用回校的虚拟专用网以登录V. 系统。',
+      title: widget.lectures ? '登录职业平台' : '使用V. 系统登录',
+      message: widget.lectures
+          ? (_failed ? '登录失败，请检查校园网连接或登录信息。' : null)
+          : '使用V. 系统登录是因为职业发展平台尚未接入 CAS 数智系统的统一认证体系，您必须在校园网环境下或是使用回校的虚拟专用网以登录V. 系统。',
       account: _account,
-      accountReadOnly: true,
+      accountReadOnly: widget.account.isNotEmpty,
       password: _password,
       code: _code,
       busy: _busy,

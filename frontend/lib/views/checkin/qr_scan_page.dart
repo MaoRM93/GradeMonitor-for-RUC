@@ -18,6 +18,7 @@ import '../../backend/service/qrcode/qr_decoder.dart';
 import '../../backend/service/qrcode/qr_image_picker.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../providers/checkin_provider.dart';
+import '../../widgets/secondary_app_bar.dart';
 
 /// 默认官方链接打开回调：仅允许已解析的官方 HTTPS 地址。
 Future<bool> defaultOpenOfficialUri(Uri uri) async {
@@ -524,10 +525,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
               if (isMobile)
                 IconButton(
                   tooltip: '返回',
-                  style: IconButton.styleFrom(
-                    backgroundColor: Colors.white24,
-                    shape: const CircleBorder(),
-                  ),
+                  style: secondaryBackButtonStyle(Colors.white24),
                   icon: Icon(Icons.arrow_back_rounded, color: textColor),
                   onPressed: () => Navigator.of(context).maybePop(_result),
                 ),

@@ -364,11 +364,12 @@ void main() {
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
 
-    // 打开“显示”子页面，验证“显示效果”与“功能模块”存在
+    // 打开“显示”子页面，检查显示效果与功能模块分离
     await tester.tap(find.byKey(const ValueKey('settings_category_display')));
     await tester.pumpAndSettle();
 
     expect(find.text('显示效果'), findsOneWidget);
+    expect(find.text('功能模块'), findsNothing);
     expect(find.text('主题色'), findsOneWidget);
     expect(find.text('深色模式'), findsOneWidget);
     expect(find.text('启用'), findsOneWidget);
@@ -643,11 +644,11 @@ void main() {
     final genKey = find.byKey(const ValueKey('settings_category_general'));
     final advKey = find.byKey(const ValueKey('settings_category_advanced'));
     expect(find.text('账号与登录'), findsOneWidget);
-    expect(find.text('学号，登录方式，退出登录'), findsOneWidget);
+    expect(find.text('学号、登录方式、退出登录'), findsOneWidget);
     expect(find.text('自动检测'), findsOneWidget);
     expect(find.text('监控内容、监控时间、轮询间隔'), findsOneWidget);
     expect(find.text('显示设置'), findsOneWidget);
-    expect(find.text('显示效果、功能模块'), findsOneWidget);
+    expect(find.text('主题色、深色模式'), findsOneWidget);
     expect(find.text('通用'), findsOneWidget);
     expect(find.text('模式、通知、权限'), findsOneWidget);
     expect(find.text('高级'), findsOneWidget);

@@ -153,7 +153,8 @@ class FeatureGateService {
   bool get loaded => _loaded;
 
   /// 单个开关是否开启；未知编号视为开启。
-  bool isEnabled(String id) => states.value[id] ?? true;
+  bool isEnabled(String id) => states.value[id] ??
+      (id != flag1104TimetableMonitor && id != flag1107ActivitiesMonitor);
 
   /// 拉取开关表。并发调用共享同一次请求。
   Future<void> ensureLoaded({bool force = false}) {

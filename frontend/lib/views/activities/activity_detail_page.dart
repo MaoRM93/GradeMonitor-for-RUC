@@ -10,6 +10,7 @@ import '../../core/service/feature_gate_service.dart';
 import '../../core/service/platform_info.dart';
 import '../../providers/activities_provider.dart';
 import 'activity_common_widgets.dart';
+import 'activity_detail_layout.dart';
 
 /// 独立活动详情页，保留列表筛选与滚动位置。
 class ActivityDetailPage extends StatelessWidget {
@@ -51,23 +52,30 @@ class ActivityDetailPage extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  child: Builder(builder: (scrollContext) => SingleChildScrollView(
-                    padding: EdgeInsets.fromLTRB(24, MediaQuery.paddingOf(scrollContext).top + 12, 24, 24),
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 1000),
-                        child: ActivityDetailContent(
-                          key: const ValueKey('activity-detail-content'),
-                          activity: current,
-                          controller: controller,
-                          service: service,
-                          onOpenOfficial: onOpenOfficial,
-                          onScanQr: onScanQr,
+                  child: Builder(
+                    builder: (scrollContext) => SingleChildScrollView(
+                      padding: EdgeInsets.fromLTRB(
+                        24,
+                        MediaQuery.paddingOf(scrollContext).top + 12,
+                        24,
+                        24,
+                      ),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 1000),
+                          child: ActivityDetailContent(
+                            key: const ValueKey('activity-detail-content'),
+                            activity: current,
+                            controller: controller,
+                            service: service,
+                            onOpenOfficial: onOpenOfficial,
+                            onScanQr: onScanQr,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                )),
+                ),
                 if (compact)
                   SafeArea(
                     top: false,
@@ -121,52 +129,98 @@ class ActivityDetailContent extends StatelessWidget {
     final abstract = a.abstractText.trim();
     // 详情正文经 sanitizeActivityHtml 清洗后仍含 HTML 标签，纯文本渲染前剥离标签防止出现原始 <p> 标记。
     final desc = stripActivityHtml(a.description).trim();
-    final showDesc = desc.isNotEmpty && desc != abstract;
     final scoreParts = <String>[
       if (a.partakeScore != null) '参与分 ${formatActivityScore(a.partakeScore!)}',
-      if (a.organizeScore != null) '组织分 ${formatActivityScore(a.organizeScore!)}',
+      if (a.organizeScore != null)
+        '组织分 ${formatActivityScore(a.organizeScore!)}',
       if (a.prizeScore != null) '奖项分 ${formatActivityScore(a.prizeScore!)}',
     ];
-    final title = Text(a.name, style: textTheme.headlineSmall?.copyWith(
-      fontWeight: FontWeight.w700, height: 1.27,
-    ));
+
     final deadline = _deadlineText(a);
     final metadata = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        title,
+        Text(
+          a.name,
+          style: textTheme.headlineSmall?.copyWith(
+            fontWeight: FontWeight.w500,
+            height: 1.27,
+          ),
+        ),
         const SizedBox(height: 6),
         Wrap(
           spacing: 8,
           runSpacing: 4,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            ActivityStatusChip(label: activityRegistrationLabel(state), color: activityStateColor(context, state)),
-            if (a.category.isNotEmpty) ActivityStatusChip(label: a.category, color: scheme.primary),
+            ActivityStatusChip(
+              label: activityRegistrationLabel(state),
+              color: activityStateColor(context, state),
+            ),
+            if (a.category.isNotEmpty)
+              ActivityStatusChip(label: a.category, color: scheme.primary),
             if (controller.monitorEnabled)
               IconButton(
                 tooltip: controller.isReminderOn(a.aid) ? '取消提醒' : '设置提醒',
-                icon: Icon(controller.isReminderOn(a.aid) ? Icons.notifications_active_rounded : Icons.notifications_none_rounded),
+                icon: Icon(
+                  controller.isReminderOn(a.aid)
+                      ? Icons.notifications_active_rounded
+                      : Icons.notifications_none_rounded,
+                ),
                 onPressed: () {
-                  controller.setReminder(a.aid, enabled: !controller.isReminderOn(a.aid));
-                  if (FeatureGateService.instance.isEnabled(FeatureGateService.flag1118MonitorDevNotice)) {
+                  controller.setReminder(
+                    a.aid,
+                    enabled: !controller.isReminderOn(a.aid),
+                  );
+                  if (FeatureGateService.instance.isEnabled(
+                    FeatureGateService.flag1118MonitorDevNotice,
+                  )) {
                     ToastHost().show('紧锣密鼓开发中，敬请期待！');
                   }
                 },
               ),
           ],
         ),
-        if (conflict == true) _row(context, Icons.warning_amber_rounded, '与已有日程冲突'),
-        _row(context, Icons.schedule_rounded, formatBeijingRange(a.startTime, a.endTime)),
-        _row(context, Icons.place_outlined, joinActivityMeta([a.location, a.campus])),
-        _row(context, Icons.campaign_outlined, a.sponsors),
-        if (deadline != '未公布') _row(context, Icons.event_available_outlined, '报名期限 $deadline'),
+        if (conflict == true)
+          ActivityDetailInfoRow(
+            icon: Icons.warning_amber_rounded,
+            text: '与已有日程冲突',
+          ),
+        ActivityDetailInfoRow(
+          icon: Icons.schedule_rounded,
+          text: formatBeijingRange(a.startTime, a.endTime),
+        ),
+        ActivityDetailInfoRow(
+          icon: Icons.place_outlined,
+          text: joinActivityMeta([a.location, a.campus]),
+        ),
+        ActivityDetailInfoRow(icon: Icons.campaign_outlined, text: a.sponsors),
+        if (deadline != '未公布')
+          ActivityDetailInfoRow(
+            icon: Icons.event_available_outlined,
+            text: '报名期限 $deadline',
+          ),
         if (a.registerCount != null || a.hasReliableRemainder)
-          _row(context, Icons.groups_outlined, activityRemainderText(a)),
+          ActivityDetailInfoRow(
+            icon: Icons.groups_outlined,
+            text: activityRemainderText(a),
+          ),
         if (scoreParts.isNotEmpty)
-          _row(context, Icons.stars_rounded, joinActivityMeta([...scoreParts, visibleActivityScoreStatus(a.scoreStatusName)])),
-        if (state == RegistrationState.restricted || state == RegistrationState.unknown)
-          _row(context, Icons.info_outline_rounded, a.eligibilityNote.isNotEmpty ? a.eligibilityNote : a.registrationMessage),
+          ActivityDetailInfoRow(
+            icon: Icons.stars_rounded,
+            text: joinActivityMeta([
+              ...scoreParts,
+              visibleActivityScoreStatus(a.scoreStatusName),
+            ]),
+          ),
+        if (state == RegistrationState.restricted ||
+            state == RegistrationState.unknown)
+          ActivityDetailInfoRow(
+            icon: Icons.info_outline_rounded,
+            text: a.eligibilityNote.isNotEmpty
+                ? a.eligibilityNote
+                : a.registrationMessage,
+          ),
         if (!isCompactLayout(context) && onOpenOfficial != null) ...[
           const SizedBox(height: 18),
           ConstrainedBox(
@@ -182,50 +236,13 @@ class ActivityDetailContent extends StatelessWidget {
         ],
       ],
     );
-    final poster = a.posterUrl.isEmpty ? null : AspectRatio(
-      aspectRatio: 5 / 7,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () => showActivityPosterLightbox(context, a, lookup: service.peekPoster,
-            fetch: service.isOffline ? null : service.fetchPoster),
-        child: ActivityPoster(activity: a, borderRadius: 12, fit: BoxFit.contain),
-      ),
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        LayoutBuilder(builder: (context, constraints) {
-          if (poster == null) return metadata;
-          if (constraints.maxWidth >= 600) {
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(child: metadata),
-                const SizedBox(width: 32),
-                SizedBox(width: (constraints.maxWidth * .28).clamp(176.0, 250.0), child: poster),
-              ],
-            );
-          }
-          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            metadata,
-            const SizedBox(height: 16),
-            Align(alignment: Alignment.center, child: SizedBox(width: 150, child: poster)),
-          ]);
-        }),
-        if (abstract.isNotEmpty || showDesc) const SizedBox(height: 18),
-        if (abstract.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Text('简介', style: textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700)),
-          const SizedBox(height: 4),
-          Text(abstract, style: textTheme.bodyMedium?.copyWith(height: 1.6)),
-        ],
-        if (showDesc) ...[
-          const SizedBox(height: 12),
-          Text('正文', style: textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700)),
-          const SizedBox(height: 4),
-          Text(desc, style: textTheme.bodyMedium?.copyWith(height: 1.6)),
-        ],
-      ],
+    return ActivityDetailLayout(
+      posterUrl: a.posterUrl,
+      metadata: metadata,
+      abstractText: abstract,
+      descriptionText: desc,
+      lookupPoster: service.peekPoster,
+      fetchPoster: service.isOffline ? null : service.fetchPoster,
     );
   }
 
@@ -238,25 +255,6 @@ class ActivityDetailContent extends StatelessWidget {
     if (s.isEmpty) return '至 $e';
     if (e.isEmpty) return '$s 起';
     return '$s 至 $e';
-  }
-
-  Widget _row(BuildContext context, IconData icon, String text) {
-    if (text.trim().isEmpty) return const SizedBox.shrink();
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 1),
-            child: Icon(icon, size: 16, color: scheme.onSurfaceVariant),
-          ),
-          const SizedBox(width: 8),
-          Expanded(child: Text(text, style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.4))),
-        ],
-      ),
-    );
   }
 }
 
@@ -276,8 +274,14 @@ class _ActivityDetailActionRow extends StatelessWidget {
   final void Function(String aid) onOpenOfficial;
   final void Function(String aid)? onScanQr;
 
-  bool get _canNativeCancel => activity.isRegistered && controller.nativeEnrollEnabled && service.nativeWritesAvailable;
-  bool get _canScan => onScanQr != null && activity.registered && activity.checkinEligible != false;
+  bool get _canNativeCancel =>
+      activity.isRegistered &&
+      controller.nativeEnrollEnabled &&
+      service.nativeWritesAvailable;
+  bool get _canScan =>
+      onScanQr != null &&
+      activity.registered &&
+      activity.checkinEligible != false;
 
   @override
   Widget build(BuildContext context) {
@@ -289,7 +293,11 @@ class _ActivityDetailActionRow extends StatelessWidget {
           key: const ValueKey('activity-detail-open-official'),
           onPressed: () => onOpenOfficial(activity.aid),
           icon: const Icon(Icons.open_in_new_rounded, size: 16),
-          label: const Text('在学务中心中查看', maxLines: 1, overflow: TextOverflow.ellipsis),
+          label: const Text(
+            '在学务中心中查看',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
         ),
       ),
       if (_canScan) ...[
@@ -298,17 +306,27 @@ class _ActivityDetailActionRow extends StatelessWidget {
           child: OutlinedButton.icon(
             onPressed: () => onScanQr!(activity.aid),
             icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
-            label: const Text('扫码签到', maxLines: 1, overflow: TextOverflow.ellipsis),
+            label: const Text(
+              '扫码签到',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         ),
       ],
-      if (state == RegistrationState.available || state == RegistrationState.notOpen || state == RegistrationState.full) ...[
+      if (state == RegistrationState.available ||
+          state == RegistrationState.notOpen ||
+          state == RegistrationState.full) ...[
         const SizedBox(width: 8),
         Expanded(
           child: FilledButton(
             key: const ValueKey('activity-detail-primary-action'),
             onPressed: () => _primary(context, state),
-            child: Text(_primaryLabel(state), maxLines: 1, overflow: TextOverflow.ellipsis),
+            child: Text(
+              _primaryLabel(state),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         ),
       ],
@@ -319,7 +337,11 @@ class _ActivityDetailActionRow extends StatelessWidget {
             key: const ValueKey('activity-detail-cancel'),
             onPressed: () => _confirmCancel(context),
             style: FilledButton.styleFrom(backgroundColor: scheme.error),
-            child: const Text('退报', maxLines: 1, overflow: TextOverflow.ellipsis),
+            child: const Text(
+              '退报',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         ),
       ],
@@ -346,7 +368,9 @@ class _ActivityDetailActionRow extends StatelessWidget {
         final on = controller.isReminderOn(activity.aid);
         controller.setReminder(activity.aid, enabled: !on);
       }
-      if (FeatureGateService.instance.isEnabled(FeatureGateService.flag1118MonitorDevNotice)) {
+      if (FeatureGateService.instance.isEnabled(
+        FeatureGateService.flag1118MonitorDevNotice,
+      )) {
         ToastHost().show('紧锣密鼓开发中，敬请期待！');
       }
       return;
@@ -365,8 +389,14 @@ class _ActivityDetailActionRow extends StatelessWidget {
         title: const Text('确认退报？'),
         content: Text('退报 ${activity.name} 后，名额可能被他人取得。'),
         actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('确认退报')),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认退报'),
+          ),
         ],
       ),
     );

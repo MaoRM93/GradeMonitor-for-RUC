@@ -525,7 +525,7 @@ class UpdateService {
             final cnbList = results[1] as List<Map<String, dynamic>>?;
             final ghList = results[2] as List<Map<String, dynamic>>?;
             if (primary == null && cnbList == null && ghList == null) {
-              throw Exception('GitHub 与 CNB Release 列表均读取失败');
+              throw Exception('更新版本信息暂时不可用');
             }
             final mergedReleases = <Map<String, dynamic>>[
               ...?cnbList,
@@ -545,42 +545,56 @@ class UpdateService {
               source = picked.source;
             }
           } else {
-            // 1) 国内主源（优先）：读取扩展更新元数据通道
-            data = await _fetchPrimaryLatestUpdate();
-            if (data != null) {
-              source = '国内源';
+            // 1) 直接检测 CNB 最新正式版 Release
+            final cnbList = await _fetchCnbReleaseList(force: !silent);
+            if (cnbList != null && cnbList.isNotEmpty) {
+              fetchedReleases = cnbList;
+              final picked = _pickBestReleaseCandidate(
+                cnbReleases: cnbList,
+                allowPrerelease: false,
+              );
+              if (picked != null) {
+                data = picked.data;
+                source = picked.source;
+              }
             }
 
-            // 2) 国际兜底源（及 CNB 正式版兜底）：国内主源未配置或不可达时回退
+            // 2) 兜底：CNB 不可达或暂无正式版时，依次尝试主通道元数据与 GitHub Releases
+            if (data == null) {
+              final primary = await _fetchPrimaryLatestUpdate();
+              if (primary != null) {
+                final picked = _pickBestReleaseCandidate(
+                  primary: primary,
+                  allowPrerelease: false,
+                );
+                if (picked != null) {
+                  data = picked.data;
+                  source = picked.source;
+                }
+              }
+            }
+
             if (data == null) {
               final releases = await _fetchReleaseList(force: !silent);
-              List<Map<String, dynamic>>? cnbList;
-              if (releases == null) {
-                cnbList = await _fetchCnbReleaseList(force: !silent);
+              if (cnbList == null && releases == null) {
+                throw Exception('更新版本信息暂时不可用');
               }
-              if (releases == null && cnbList == null) {
-                throw Exception('GitHub Release 列表读取失败');
-              }
-              final activeList = releases ?? cnbList!;
-              if (activeList.isEmpty) {
-                return const UpdateCheckResult(ok: false, error: '仓库暂未发布任何版本');
-              }
-              fetchedReleases = activeList;
-              final fallbackSource =
-                  releases != null ? '国际源（GitHub）' : '国内源（CNB）';
-              // 仅取最新正式应用发布，永不把控制配置、红蓝屏或广播 Release 当作安装包更新。
-              for (final item in activeList) {
-                final tag = (item['tag_name'] ?? '').toString();
-                final isPre =
-                    item['prerelease'] == true ||
-                    item['is_prerelease'] == true ||
-                    item['draft'] == true ||
-                    item['is_draft'] == true;
-                if (!isPre && _isAppReleaseTag(tag)) {
-                  data = item;
-                  source = fallbackSource;
-                  break;
+              if (releases != null && releases.isNotEmpty) {
+                fetchedReleases = <Map<String, dynamic>>[
+                  ...?fetchedReleases,
+                  ...releases,
+                ];
+                final picked = _pickBestReleaseCandidate(
+                  githubReleases: releases,
+                  allowPrerelease: false,
+                );
+                if (picked != null) {
+                  data = picked.data;
+                  source = picked.source;
                 }
+              } else if ((cnbList?.isEmpty ?? true) &&
+                  (releases?.isEmpty ?? true)) {
+                return const UpdateCheckResult(ok: false, error: '仓库暂未发布任何版本');
               }
             }
           }
@@ -1307,8 +1321,8 @@ class UpdateService {
   /// 获取最新版本 Android APK 的国内源下载链接。
   ///
   /// 三级兜底链路：
-  /// 1) 主通道 latest.json（经 Ed25519 验签）；
-  /// 2) 直连 CNB 发布页解析最新 `.apk` 下载地址（无需注入构建通道、无需翻墙）；
+  /// 1) 直连 CNB 发布页解析最新正式版 `.apk` 下载地址（优先）；
+  /// 2) 主通道 latest.json（经 Ed25519 验签）；
   /// 3) GitHub Releases 列表挑选最新含 `.apk` 的正式版并映射到 CNB 国内源地址。
   Future<String?> fetchLatestAndroidMirrorUrl() async {
     final override = androidMirrorUrlLoaderOverride;
@@ -1329,7 +1343,24 @@ class UpdateService {
       return url;
     }
 
-    // 1) 主通道 latest.json（已配置扩展通道且含 Android 资产时优先使用）
+    // 1) 直连 CNB 国内发布页解析最新正式版 Android APK 链接
+    try {
+      final cnbReleases = await _fetchCnbReleaseList();
+      if (cnbReleases != null && cnbReleases.isNotEmpty) {
+        final derived = await resolveAndroidMirrorUrlFromReleases(cnbReleases);
+        if (derived != null && derived.isNotEmpty) {
+          return cacheAndReturn(derived);
+        }
+      }
+    } catch (e) {
+      _log.warning('从 CNB Release 列表解析 Android 国内源下载链接失败: $e');
+    }
+    final cnbUrl = await _fetchAndroidMirrorUrlFromCnb();
+    if (cnbUrl != null && cnbUrl.isNotEmpty) {
+      return cacheAndReturn(cnbUrl);
+    }
+
+    // 2) 主通道 latest.json（已配置扩展通道且含 Android 资产时作为兜底）
     try {
       final latest = await _fetchPrimaryLatestUpdate();
       if (latest != null) {
@@ -1361,12 +1392,6 @@ class UpdateService {
       }
     } catch (e) {
       _log.warning('主通道获取 Android 国内源下载链接失败: $e');
-    }
-
-    // 2) 直连 CNB 国内发布页解析最新 Android APK 链接
-    final cnbUrl = await _fetchAndroidMirrorUrlFromCnb();
-    if (cnbUrl != null && cnbUrl.isNotEmpty) {
-      return cacheAndReturn(cnbUrl);
     }
 
     // 3) 兜底：从 GitHub Releases 找到最新含 APK 的正式版本，映射到 CNB 国内源链接

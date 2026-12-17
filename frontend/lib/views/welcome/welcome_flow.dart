@@ -9,6 +9,7 @@ import '../../core/service/platform_info.dart';
 import '../../core/service/ui_prefs_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/network/api_client.dart';
+import '../../widgets/secondary_app_bar.dart';
 import '../../widgets/android_keep_alive_guide.dart';
 import '../../widgets/feature_gate.dart';
 import '../../widgets/expressive_switch.dart';
@@ -735,10 +736,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                       size: 20,
                     ),
                     color: cs.onSurface.withValues(alpha: .6),
-                    style: IconButton.styleFrom(
-                      backgroundColor: AppShape.groupFill(cs),
-                      shape: const StadiumBorder(),
-                    ),
+                    style: secondaryBackButtonStyle(AppShape.groupFill(cs)),
                     tooltip: '返回',
                     onPressed: _back,
                   ),

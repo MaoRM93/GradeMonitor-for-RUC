@@ -103,7 +103,11 @@ String? visibleActivityScoreStatus(String raw) {
 
 /// 状态标签胶囊。
 class ActivityStatusChip extends StatelessWidget {
-  const ActivityStatusChip({super.key, required this.label, required this.color});
+  const ActivityStatusChip({
+    super.key,
+    required this.label,
+    required this.color,
+  });
   final String label;
   final Color color;
   @override
@@ -116,7 +120,11 @@ class ActivityStatusChip extends StatelessWidget {
       ),
       child: Text(
         label,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(color: color, fontWeight: FontWeight.w600, height: 1.2),
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+          color: color,
+          fontWeight: FontWeight.w500,
+          height: 1.2,
+        ),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
@@ -128,14 +136,23 @@ class ActivityStatusChip extends StatelessWidget {
 class ActivityPoster extends StatefulWidget {
   const ActivityPoster({
     super.key,
-    required this.activity,
+    this.activity,
+    this.posterUrl,
     this.borderRadius = 12,
     this.fit = BoxFit.cover,
-  });
+  }) : assert(
+         activity != null || posterUrl != null,
+         'activity 或 posterUrl 必须提供其一',
+       );
 
-  final SchoolActivity activity;
+  /// 原学务活动的便捷入口；与 [posterUrl] 二选一。
+  final SchoolActivity? activity;
+
+  /// 任意数据源解析后的海报地址。职业平台传入只读活动，不接触学务模型。
+  final String? posterUrl;
   final double borderRadius;
   final BoxFit fit;
+  String get _url => posterUrl ?? activity?.posterUrl ?? '';
 
   @override
   State<ActivityPoster> createState() => _ActivityPosterState();
@@ -155,7 +172,7 @@ class _ActivityPosterState extends State<ActivityPoster> {
   @override
   void didUpdateWidget(covariant ActivityPoster oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.activity.posterUrl != widget.activity.posterUrl) {
+    if (oldWidget._url != widget._url) {
       _loadedBytes = null;
       _requestedUrl = null;
       _ensureLoaded();
@@ -163,7 +180,7 @@ class _ActivityPosterState extends State<ActivityPoster> {
   }
 
   void _ensureLoaded() {
-    final url = widget.activity.posterUrl;
+    final url = widget._url;
     if (url.isEmpty) return;
     final scope = ActivityPosterCacheScope.maybeOf(context);
     if (scope == null) return;
@@ -180,12 +197,14 @@ class _ActivityPosterState extends State<ActivityPoster> {
     if (fetcher == null || _requestedUrl == url) return;
     _requestedUrl = url;
     unawaited(
-      fetcher(url).then((bytes) {
-        if (!mounted || widget.activity.posterUrl != url) return;
-        if (bytes != null && bytes.isNotEmpty) {
-          setState(() => _loadedBytes = bytes);
-        }
-      }).catchError((_) {}),
+      fetcher(url)
+          .then((bytes) {
+            if (!mounted || widget._url != url) return;
+            if (bytes != null && bytes.isNotEmpty) {
+              setState(() => _loadedBytes = bytes);
+            }
+          })
+          .catchError((_) {}),
     );
   }
 
@@ -193,9 +212,9 @@ class _ActivityPosterState extends State<ActivityPoster> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final scope = ActivityPosterCacheScope.maybeOf(context);
-    final bytes = widget.activity.posterUrl.isEmpty
+    final bytes = widget._url.isEmpty
         ? null
-        : (scope?.lookup(widget.activity.posterUrl) ?? _loadedBytes);
+        : (scope?.lookup(widget._url) ?? _loadedBytes);
     final Widget child;
     if (bytes != null) {
       child = Image.memory(
@@ -219,10 +238,18 @@ class _ActivityPosterState extends State<ActivityPoster> {
 /// 点击海报查看大图弹窗。
 Future<void> showActivityPosterLightbox(
   BuildContext context,
-  SchoolActivity activity, {
+  Object poster, {
   required Uint8List? Function(String url) lookup,
   Future<Uint8List?> Function(String url)? fetch,
 }) async {
+  final String url;
+  if (poster is SchoolActivity) {
+    url = poster.posterUrl;
+  } else if (poster is String) {
+    url = poster;
+  } else {
+    throw ArgumentError.value(poster, 'poster', '仅支持学务活动或海报地址');
+  }
   await showDialog<void>(
     context: context,
     builder: (ctx) => Dialog(
@@ -242,7 +269,7 @@ Future<void> showActivityPosterLightbox(
                   minScale: 1.0,
                   maxScale: 3.0,
                   child: ActivityPoster(
-                    activity: activity,
+                    posterUrl: url,
                     borderRadius: 16,
                     fit: BoxFit.contain,
                   ),
@@ -280,5 +307,7 @@ class ActivityPosterCacheScope extends InheritedWidget {
       context.dependOnInheritedWidgetOfExactType<ActivityPosterCacheScope>();
   @override
   bool updateShouldNotify(ActivityPosterCacheScope oldWidget) =>
-      lookup != oldWidget.lookup || fetch != oldWidget.fetch || revision != oldWidget.revision;
+      lookup != oldWidget.lookup ||
+      fetch != oldWidget.fetch ||
+      revision != oldWidget.revision;
 }

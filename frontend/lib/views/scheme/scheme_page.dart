@@ -14,10 +14,9 @@ import '../../widgets/glass_card.dart';
 import '../../widgets/note_banner.dart';
 import 'scheme_core.dart';
 
-/// 培养方案入口可选的年级列表（前端写死，便于后续增补）。
-///
-/// 与后端 `assets/curricula/*.pdf.enc` 实际部署的年级对应；开发者开关
-/// `Enable_PYFA_EvyGrde` 开启时，这里每个年级都会渲染成一个独立入口。
+  /// 培养方案入口可选的年级列表（前端写死，便于后续增补）。
+  ///
+  /// 与后端 `assets/curricula/*.pdf.enc` 实际部署的年级对应。
 const List<String> kCurriculumGrades = <String>['2024', '2025', '2026'];
 
 /// “方案计算”页：根据推免方案计算 811 / 82 结果。
@@ -65,10 +64,6 @@ class _SchemePageState extends ConsumerState<SchemePage> {
   bool _precise5 = false;
   bool _openingCurriculum = false;
 
-  /// 开发者开关 `Enable_PYFA_EvyGrde`（1.1）：开启后不再限制账号年级，
-  /// 每个已部署年级都给一个独立入口。关闭时下方渲染与历史版本完全一致。
-  bool _anyGradeEnabled = false;
-
   String? get _curriculumGrade {
     final username = ref.read(settingsProvider).username.trim();
     final grade = username.length >= 4 ? username.substring(0, 4) : '';
@@ -105,40 +100,13 @@ class _SchemePageState extends ConsumerState<SchemePage> {
     }
   }
 
-  /// 指定年级打开培养方案（仅开关 1.1 开启时可用）。
-  Future<void> _openCurriculumForGrade(String grade) async {
-    setState(() => _openingCurriculum = true);
-    if (isMobilePlatform && !CurriculumService.isGradeCachedLocally(grade)) {
-      ToastHost().show('正在下载 $grade 级培养方案，请稍候…');
-    }
-    try {
-      await ApiClient().openCurriculum(grade: grade);
-      if (mounted) {
-        ToastHost().show(
-          isMobilePlatform
-              ? '已打开 $grade 级培养方案，如未弹出请确认已安装 PDF 查看器。'
-              : '已在浏览器中打开 $grade 级培养方案。',
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ToastHost().show(
-          ApiClient().errorMessage(e, fallback: '无法打开培养方案'),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _openingCurriculum = false);
-    }
-  }
-
   /// 读取开发者开关（失败按"关闭"处理，保持历史行为）。
+  /// 读取远程调谐开关；读取失败保留现有状态。
   Future<void> _loadFlags() async {
     try {
       final r = await ApiClient().getDeveloperFlags();
       final raw = r.data is Map ? r.data['flags'] : null;
       if (!mounted || raw is! Map) return;
-      final on = raw['Enable_PYFA_EvyGrde'] == true;
-      if (on != _anyGradeEnabled) setState(() => _anyGradeEnabled = on);
     } catch (_) {
       // 静默：读不到开关时退回原有单按钮逻辑
     }
@@ -288,34 +256,9 @@ class _SchemePageState extends ConsumerState<SchemePage> {
                 ),
                 const SizedBox(height: 10),
               ],
-              // 开关 1.1 关闭：保持历史单按钮与禁用逻辑（账号年级不匹配即禁用）；
-              // 开关开启：每个已部署年级一个入口，全部可点。
               // Flag-1024：整个培养方案入口可被远程静默下线。
               if (!featureEnabled(FeatureGateService.flag1024Curriculum))
                 const SizedBox.shrink()
-              else if (_anyGradeEnabled)
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final grade in kCurriculumGrades)
-                      OutlinedButton.icon(
-                        onPressed: _openingCurriculum
-                            ? null
-                            : () => _openCurriculumForGrade(grade),
-                        icon: _openingCurriculum
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.menu_book_outlined, size: 18),
-                        label: Text('查看 $grade 级培养方案 ↗'),
-                      ),
-                  ],
-                )
               else
                 Align(
                   alignment: Alignment.centerLeft,
@@ -333,7 +276,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
                     label: Text(
                       _curriculumGrade == null
                           ? '当前账号暂无匹配培养方案'
-                          : '查看 ${_curriculumGrade!} 级培养方案 ↗',
+                          : '查看培养方案',
                     ),
                   ),
                 ),

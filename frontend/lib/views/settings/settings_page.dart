@@ -33,6 +33,7 @@ import '../../core/service/ui_prefs_service.dart';
 import '../navigation/developer_login_dialog.dart';
 import '../forwarders/notification_forwarders_page.dart';
 import 'developer_options.dart';
+import 'settings_banner_background.dart';
 
 /// 系统设置页面（所有开关即时生效）
 class SettingsPage extends ConsumerStatefulWidget {
@@ -96,13 +97,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   bool _loaded = false;
   bool _checkingAuth = false;
 
-  // 功能模块开关（本地业务功能，独立于开发者远程闸门）
   bool _classicOverview = false;
   bool _showVacationSemesters = false;
   bool _checkBetaUpdates = false;
-  Map<String, bool> _moduleGates = const <String, bool>{};
-  bool _savingModuleGate = false;
-
   final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
   final ValueNotifier<int> _subPageRev = ValueNotifier<int>(0);
   bool _canPopHome = true;
@@ -167,12 +164,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
   void _onFeatureGatesChanged() {
     if (!mounted) return;
-    final gates = FeatureGateService.instance;
-    setState(() {
-      _moduleGates = {
-        for (final id in _moduleGateIds) id: gates.isEnabled(id),
-      };
-    });
+    setState(() {});
   }
 
   void _onDeveloperEnabled() {
@@ -209,10 +201,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   Future<void> _loadSettings() async {
     await ref.read(settingsProvider.notifier).fetchSettings();
     if (!mounted) return;
-    final gates = FeatureGateService.instance;
-    _moduleGates = {
-      for (final id in _moduleGateIds) id: gates.isEnabled(id),
-    };
     _classicOverview = AppPrefsStorage.readBool(
       AppPrefsStorage.classicOverview,
       fallback: false,
@@ -860,42 +848,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     }
   }
 
-  // ---- 功能模块开关（本地业务能力） ----
-  static const List<String> _moduleGateIds = <String>[
-    'Flag-1103', // 课表
-    'Flag-1104', // 课表监控
-    'Flag-1105', // 讲座报名
-    'Flag-1107', // 讲座订阅提醒
-    'Flag-1108', // 活动积分
-    'Flag-1109', // 签到码识别
-    'Flag-1111', // 冲突检测
-    'Flag-1112', // 预计进度
-  ];
-
-  Future<void> _onModuleGateChanged(String id, bool value) async {
-    if (_savingModuleGate) return;
-    setState(() {
-      _savingModuleGate = true;
-      _moduleGates = <String, bool>{..._moduleGates, id: value};
-    });
-    try {
-      await ref.read(apiClientProvider).setLocalFeatureGates({id: value});
-      FeatureGateService.instance.applyLocal({id: value});
-      if (id == 'Flag-1104' || id == 'Flag-1107') {
-        ToastHost().show('紧锣密鼓开发中，敬请期待！');
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _moduleGates = <String, bool>{..._moduleGates, id: !value};
-        });
-        ToastHost().show('设置未能保存，请稍后重试');
-      }
-    } finally {
-      if (mounted) setState(() => _savingModuleGate = false);
-    }
-  }
-
   void _onClassicOverviewChanged(bool value) {
     AppPrefsStorage.write(AppPrefsStorage.classicOverview, value);
     setState(() => _classicOverview = value);
@@ -1217,12 +1169,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              Positioned.fill(
-                child: SvgPicture.asset(
-                  'assets/background.svg',
-                  fit: BoxFit.fill,
-                ),
-              ),
+              const Positioned.fill(child: SettingsBannerBackground()),
               Center(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(24, 16, 24, 52),
@@ -1337,7 +1284,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     iconBg: colorScheme.primaryContainer,
                     iconFg: colorScheme.onPrimaryContainer,
                     title: '账号与登录',
-                    subtitle: '学号，登录方式，退出登录',
+                    subtitle: '学号、登录方式、退出登录',
                     onTap: () => _openSubPage(
                       title: '账号与登录',
                       builder: _buildAccountSubPage,
@@ -1345,7 +1292,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   ),
                   _SettingsCategoryTile(
                     key: const ValueKey('settings_category_monitor'),
-                    icon: Icons.radar_rounded,
+                    icon: Icons.search_rounded,
                     iconBg: colorScheme.secondaryContainer,
                     iconFg: colorScheme.onSecondaryContainer,
                     title: '自动检测',
@@ -1361,7 +1308,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     iconBg: colorScheme.tertiaryContainer,
                     iconFg: colorScheme.onTertiaryContainer,
                     title: '显示设置',
-                    subtitle: '显示效果、功能模块',
+                    subtitle: '主题色、深色模式',
                     onTap: () => _openSubPage(
                       title: '显示设置',
                       builder: _buildDisplaySubPage,
@@ -2173,7 +2120,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               _SettingsToggleItem(
                 key: const ValueKey('settings_check_beta_updates'),
                 title: '检查 Beta 版更新',
-                subtitle: '开启后同时识别 GitHub 与 CNB 的 prerelease 预发布版本',
                 value: _checkBetaUpdates,
                 onChanged: _onCheckBetaUpdatesChanged,
               ),
@@ -2473,8 +2419,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ),
           ],
         ),
-        const SizedBox(height: 24),
-        ..._buildModuleGatesSection(),
+
       ],
     );
   }
@@ -2524,59 +2469,27 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 
   List<Widget> _buildModuleGatesSection() {
+    const modules = {
+      'Flag-1103': '课表',
+      'Flag-1104': '课表变动监控',
+      'Flag-1105': '学务中心',
+      'Flag-1107': '讲座订阅提醒',
+      'Flag-1108': '活动积分',
+      'Flag-1109': '签到码识别',
+      'Flag-1111': '日程冲突检测',
+      'Flag-1112': '预计进度规划',
+    };
     return [
       _SectionTitle(title: '功能模块', icon: Icons.widgets_rounded),
       const SizedBox(height: 12),
       _SegmentedSettingsGroup(
         children: [
-          _SettingsToggleItem(
-            title: '课表',
-            subtitle: '在首页展示课表，关闭后回到经典概览',
-            value: _moduleGates['Flag-1103'] ?? true,
-            onChanged: (v) => _onModuleGateChanged('Flag-1103', v),
-          ),
-          _SettingsToggleItem(
-            title: '课表变动监控',
-            subtitle: '后台检查调停课与课表变化',
-            value: _moduleGates['Flag-1104'] ?? false,
-            onChanged: (v) => _onModuleGateChanged('Flag-1104', v),
-          ),
-          _SettingsToggleItem(
-            title: '学务中心',
-            subtitle: '发现讲座与活动、我的活动',
-            value: _moduleGates['Flag-1105'] ?? true,
-            onChanged: (v) => _onModuleGateChanged('Flag-1105', v),
-          ),
-          _SettingsToggleItem(
-            title: '讲座订阅提醒',
-            subtitle: '开放报名、余位与截止提醒',
-            value: _moduleGates['Flag-1107'] ?? false,
-            onChanged: (v) => _onModuleGateChanged('Flag-1107', v),
-          ),
-          _SettingsToggleItem(
-            title: '活动积分',
-            subtitle: '形势与政策讲座分与研讨分查询',
-            value: _moduleGates['Flag-1108'] ?? true,
-            onChanged: (v) => _onModuleGateChanged('Flag-1108', v),
-          ),
-          _SettingsToggleItem(
-            title: '签到码识别',
-            subtitle: '识别官方活动签到二维码，仅提供本地解读',
-            value: _moduleGates['Flag-1109'] ?? true,
-            onChanged: (v) => _onModuleGateChanged('Flag-1109', v),
-          ),
-          _SettingsToggleItem(
-            title: '日程冲突检测',
-            subtitle: '报名前提示与课表及已报名活动的时间冲突',
-            value: _moduleGates['Flag-1111'] ?? true,
-            onChanged: (v) => _onModuleGateChanged('Flag-1111', v),
-          ),
-          _SettingsToggleItem(
-            title: '预计进度规划',
-            subtitle: '在修课程与模拟成绩独立计入预计，不改动已获学分',
-            value: _moduleGates['Flag-1112'] ?? true,
-            onChanged: (v) => _onModuleGateChanged('Flag-1112', v),
-          ),
+          for (final module in modules.entries)
+            _SettingsToggleItem(
+              title: module.value,
+              value: FeatureGateService.instance.isEnabled(module.key),
+              onChanged: null,
+            ),
         ],
       ),
     ];
@@ -2669,7 +2582,7 @@ class _SettingsCategoryTile extends StatelessWidget {
   }
 }
 
-/// 设置子页面外壳：移动端用标准 AppBar，桌面端使用圆底返回按钮与标题。
+/// 设置子页面共用带模糊背景的标题栏。
 class _SettingsSubPageScaffold extends StatelessWidget {
   const _SettingsSubPageScaffold({
     required this.title,
@@ -2689,11 +2602,11 @@ class _SettingsSubPageScaffold extends StatelessWidget {
       extendBodyBehindAppBar: true,
       body: ValueListenableBuilder<int>(
         valueListenable: revision,
-        builder: (context, _, _) {
-          final safe = MediaQuery.paddingOf(context);
+        builder: (bodyContext, _, _) {
+          final safe = MediaQuery.paddingOf(bodyContext);
           return SingleChildScrollView(
             padding: EdgeInsets.fromLTRB(hPad, safe.top + 12, hPad, safe.bottom + 32),
-            child: contentBuilder(context),
+            child: contentBuilder(bodyContext),
           );
         },
       ),
@@ -2798,7 +2711,7 @@ class _PreReleaseDialog extends StatelessWidget {
                     _kvRow('当前版本号', current.isEmpty ? '未知' : current, danger),
                     const SizedBox(height: 6),
                     _kvRow(
-                      'GitHub 最新 Release',
+                      '最新正式版本',
                       latest.isEmpty ? '未知' : latest,
                       danger,
                     ),
@@ -3694,7 +3607,7 @@ class _SettingsToggleItem extends StatelessWidget {
   final String title;
   final String? subtitle;
   final bool value;
-  final ValueChanged<bool> onChanged;
+  final ValueChanged<bool>? onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -3702,7 +3615,7 @@ class _SettingsToggleItem extends StatelessWidget {
     final textHeight =
         (DefaultTextStyle.of(context).style.fontSize ?? 14) * 2.15;
     return InkWell(
-      onTap: () => onChanged(!value),
+      onTap: onChanged == null ? null : () => onChanged!(!value),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
         child: Row(

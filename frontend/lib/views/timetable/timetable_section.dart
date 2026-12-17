@@ -31,6 +31,8 @@ class TimetablePage extends StatelessWidget {
   }
 }
 
+const double embeddedTimetableCardRadius = 16;
+
 /// 课表主面板。默认桌面周视图，窄屏/移动默认日视图并记住选择。
 class TimetableSection extends ConsumerStatefulWidget {
   /// 嵌入仪表板时为 true；false 时页面级标题/背景由外层提供。
@@ -336,7 +338,9 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
 
     final decorated = Material(
       color: widget.embedded ? AppShape.groupFill(scheme) : scheme.surface,
-      borderRadius: isFullscreen || !widget.embedded ? BorderRadius.zero : BorderRadius.circular(16),
+      borderRadius: isFullscreen || !widget.embedded
+          ? BorderRadius.zero
+          : const BorderRadius.all(Radius.circular(embeddedTimetableCardRadius)),
       clipBehavior: Clip.antiAlias,
       child: content,
     );

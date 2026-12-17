@@ -28,14 +28,13 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsNothing);
-    expect(find.text('我的讲座'), findsOneWidget);
+    expect(find.text('我的成绩'), findsOneWidget);
     expect(find.byType(ActivityStatusChip), findsNothing);
     expect(find.byTooltip('收藏'), findsNothing);
     expect(find.text('收藏'), findsNothing);
-    final buttonText = find.descendant(
-      of: find.byType(FilledButton),
-      matching: find.text('查看详情'),
-    ).first;
+    final buttonText = find
+        .descendant(of: find.byType(FilledButton), matching: find.text('查看详情'))
+        .first;
     final context = tester.element(buttonText);
     expect(
       DefaultTextStyle.of(context).style.color,
@@ -139,10 +138,7 @@ void main() {
           home: Scaffold(
             body: Row(
               children: [
-                const SizedBox(
-                  width: 212,
-                  child: Center(child: Text('左侧边栏')),
-                ),
+                const SizedBox(width: 212, child: Center(child: Text('左侧边栏'))),
                 Expanded(
                   child: ActivitiesPage(
                     embedded: true,
@@ -167,10 +163,13 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(ActivityDetailPage), findsOneWidget);
-    expect(find.text('活动详情'), findsNothing);
-    expect(find.byType(AppBar), findsNothing);
+    expect(find.text('活动详情'), findsOneWidget);
+    expect(find.byType(AppBar), findsOneWidget);
     expect(find.text('左侧边栏'), findsOneWidget);
-    expect(tester.getRect(find.byType(ActivityDetailPage)).left, greaterThanOrEqualTo(212));
+    expect(
+      tester.getRect(find.byType(ActivityDetailPage)).left,
+      greaterThanOrEqualTo(212),
+    );
 
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
@@ -200,7 +199,9 @@ void main() {
       final expectedLeft = width < 720 ? 16.0 : 28.0;
       final titleLeft = tester.getTopLeft(find.text('学务中心')).dx;
       final switchRect = tester.getRect(find.byType(SectionSwitch<int>));
-      final chipLeft = tester.getTopLeft(find.widgetWithText(FilterChip, '形势与政策')).dx;
+      final chipLeft = tester
+          .getTopLeft(find.widgetWithText(FilterChip, '形势与政策类'))
+          .dx;
       final cardLeft = tester.getTopLeft(find.byType(ActivityCard).first).dx;
       final tabViewTop = tester.getTopLeft(find.byType(TabBarView)).dy;
 
@@ -276,18 +277,26 @@ void main() {
       final score = tester.getRect(find.text('参与分 5'));
       final introHeading = tester.getRect(find.text('简介'));
       final intro = tester.getRect(find.text('讲座简介正文'));
-      final officialBtn = tester.getRect(find.byKey(const ValueKey('activity-detail-open-official')));
-      final enrollBtn = tester.getRect(find.byKey(const ValueKey('activity-detail-primary-action')));
+      final officialBtn = tester.getRect(
+        find.byKey(const ValueKey('activity-detail-open-official')),
+      );
+      final enrollBtn = tester.getRect(
+        find.byKey(const ValueKey('activity-detail-primary-action')),
+      );
       if (width >= 600) {
         expect(poster.left, greaterThan(title.right));
         expect(officialBtn.top, greaterThanOrEqualTo(score.bottom));
         expect(enrollBtn.top, greaterThanOrEqualTo(score.bottom));
         expect(introHeading.top, greaterThan(officialBtn.bottom));
         expect(introHeading.top, greaterThan(enrollBtn.bottom));
-        expect(find.text('活动详情'), findsNothing);
-        expect(find.byType(AppBar), findsNothing);
+        // 二级页保留共用毛玻璃标题栏与返回按钮，桌面内嵌也不另起顶层页面。
+        expect(find.text('活动详情'), findsOneWidget);
+        expect(find.byType(AppBar), findsOneWidget);
         expect(
-          find.ancestor(of: find.byType(BackButton), matching: find.byType(Material)),
+          find.ancestor(
+            of: find.byType(BackButton),
+            matching: find.byType(Material),
+          ),
           findsWidgets,
         );
       } else {
@@ -409,14 +418,22 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('活动积分'), findsOneWidget);
+    expect(find.text('已参加'), findsOneWidget);
     expect(find.text('讲座分'), findsOneWidget);
     expect(find.text('研讨分'), findsOneWidget);
     expect(find.text('12 分'), findsOneWidget);
     expect(find.text('8 分'), findsOneWidget);
     // 移动端讲座分和研讨分同一行显示，下方美育提示左对齐
-    final lectureRect = tester.getRect(find.byKey(const ValueKey('activity-points-lecture-card')));
-    final seminarRect = tester.getRect(find.byKey(const ValueKey('activity-points-seminar-card')));
-    final disclaimerFinder = find.byKey(const ValueKey('activity-points-disclaimer'));
+    final lectureRect = tester.getRect(
+      find.byKey(const ValueKey('activity-points-lecture-card')),
+    );
+    final seminarRect = tester.getRect(
+      find.byKey(const ValueKey('activity-points-seminar-card')),
+    );
+    final disclaimerFinder = find.byKey(
+      const ValueKey('activity-points-disclaimer'),
+    );
     final disclaimerRect = tester.getRect(disclaimerFinder);
     expect(lectureRect.top, closeTo(seminarRect.top, 0.5));
     expect(seminarRect.left, greaterThan(lectureRect.right));
@@ -486,10 +503,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ActivityDetailPage), findsNothing);
     final firstCardMaterial = tester.widget<Material>(
-      find.descendant(
-        of: find.byType(ActivityCard).first,
-        matching: find.byType(Material),
-      ).first,
+      find
+          .descendant(
+            of: find.byType(ActivityCard).first,
+            matching: find.byType(Material),
+          )
+          .first,
     );
     expect(
       firstCardMaterial.color,

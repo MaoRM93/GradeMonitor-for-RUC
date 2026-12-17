@@ -135,9 +135,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   /// 培养方案 PDF 入口的打开中状态，与“方案计算”页同一套按钮逻辑。
   bool _openingCurriculum = false;
 
-  /// 开发者开关 `Enable_PYFA_EvyGrde`（1.1）：开启后每个年级各给一个入口。
-  bool _anyGradeEnabled = false;
-
   /// 顶部两则可关闭通知的实际显示状态。两者都隐藏时不保留通知区间距。
   bool _graduationWarningVisible = true;
   bool _aestheticReminderVisible = true;
@@ -380,29 +377,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     }
   }
 
-  /// 指定年级打开培养方案（仅开发者开关 1.1 开启时可用）。
-  Future<void> _openCurriculumForGrade(String grade) async {
-    setState(() => _openingCurriculum = true);
-    if (isMobilePlatform && !CurriculumService.isGradeCachedLocally(grade)) {
-      ToastHost().show('正在下载 $grade 级培养方案，请稍候…');
-    }
-    try {
-      await ApiClient().openCurriculum(grade: grade);
-      if (mounted) {
-        ToastHost().show(
-          isMobilePlatform
-              ? '已打开 $grade 级培养方案，如未弹出请确认已安装 PDF 查看器。'
-              : '已在浏览器中打开 $grade 级培养方案；如无法打开，请检查网络条件后重试。',
-        );
-      }
-    } catch (_) {
-      if (mounted) ToastHost().show('打开失败：请检查网络条件后重试。');
-    } finally {
-      if (mounted) setState(() => _openingCurriculum = false);
-    }
-  }
-
-  /// 读开发者开关；失败按关闭处理，保持与方案计算页一致的单按钮行为。
+  /// 读取本机学时与积分开关；失败时保留现有状态。
   Future<void> _loadFlags() async {
     try {
       final r = await ApiClient().getDeveloperFlags();
@@ -411,8 +386,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       FeatureGateService.instance.applyLocalProgressFlags(
         Map<dynamic, dynamic>.from(raw),
       );
-      final on = raw['Enable_PYFA_EvyGrde'] == true;
-      if (on != _anyGradeEnabled) setState(() => _anyGradeEnabled = on);
     } catch (_) {
       // 静默：读不到就退回单按钮
     }
@@ -420,9 +393,8 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
 
   /// 顶部快捷入口：培养方案 PDF（Flag-1024）与选课指南（Flag-1102）并排展示。
   ///
-  /// 培养方案显示规则逐条照搬“方案计算”页：
-  /// Flag-1024 关闭则隐藏培养方案按钮；开发者开关 1.1 开启则每个年级一个入口；
-  /// 否则只给当前账号年级一个入口，年级不匹配则禁用。
+  /// Flag-1024 关闭则隐藏培养方案入口，未匹配培养方案时禁用；
+  /// 两个开关都关闭时不渲染任何按钮。
   /// 两个开关都关闭时整块不占高度。
   Widget _buildTopActions() {
     return ValueListenableBuilder<Map<String, bool>>(
@@ -430,44 +402,24 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       builder: (context, _, _) {
         final actions = <Widget>[];
         if (featureEnabled(FeatureGateService.flag1024Curriculum)) {
-          if (_anyGradeEnabled) {
-            for (final grade in kCurriculumGrades) {
-              actions.add(
-                OutlinedButton.icon(
-                  onPressed: _openingCurriculum
-                      ? null
-                      : () => _openCurriculumForGrade(grade),
-                  icon: _openingCurriculum
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.menu_book_outlined, size: 18),
-                  label: Text('查看 $grade 级培养方案 ↗'),
-                ),
-              );
-            }
-          } else {
-            final grade = _curriculumGrade;
-            actions.add(
-              OutlinedButton.icon(
-                onPressed: _openingCurriculum || grade == null
-                    ? null
-                    : _openCurriculum,
-                icon: _openingCurriculum
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.menu_book_outlined, size: 18),
-                label: Text(
-                  grade == null ? '当前账号暂无匹配培养方案' : '查看 $grade 级培养方案 ↗',
-                ),
+          final grade = _curriculumGrade;
+          actions.add(
+            OutlinedButton.icon(
+              onPressed: _openingCurriculum || grade == null
+                  ? null
+                  : _openCurriculum,
+              icon: _openingCurriculum
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.menu_book_outlined, size: 18),
+              label: Text(
+                grade == null ? '当前账号暂无匹配培养方案' : '查看培养方案',
               ),
-            );
-          }
+            ),
+          );
         }
         if (featureEnabled(FeatureGateService.flag1102ProgressCourseGuide)) {
           actions.add(const CourseGuideButton());
@@ -477,7 +429,15 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
         }
         return Padding(
           padding: const EdgeInsets.only(top: 14),
-          child: Wrap(spacing: 8, runSpacing: 8, children: actions),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < actions.length; i++) ...[
+                if (i > 0) const SizedBox(width: 8),
+                Flexible(child: actions[i]),
+              ],
+            ],
+          ),
         );
       },
     );
@@ -525,7 +485,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
             ],
           ),
         ],
-              // 培养方案 PDF 与选课指南入口：分别由 Flag-1024 与 Flag-1102 独立控制。
+              // 培养方案与选课指南入口并排显示，分别由独立开关控制。
               _buildTopActions(),
               const SizedBox(height: 14),
               // 合规提示常驻：不给“不再显示”也不给“叉”。

@@ -431,11 +431,19 @@ class _CourseCard extends StatelessWidget {
                         ],
                         if (c.teacher.isNotEmpty) ...[
                           const SizedBox(height: 2),
-                          Text(
-                            c.teacher,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                          Row(
+                            children: [
+                              Icon(Icons.person_outline_rounded, size: 13, color: scheme.onSurfaceVariant),
+                              const SizedBox(width: 3),
+                              Expanded(
+                                child: Text(
+                                    c.teacher,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                                  ),
+                              ),
+                            ],
                           ),
                         ],
                       ],

@@ -907,7 +907,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
               ? '暂无动态'
               : '最新课程  ${latest.kcname}';
       return GlassCard(
-        borderRadius: AppShape.cornerHero,
+        borderRadius: embeddedTimetableCardRadius,
         padding: EdgeInsets.symmetric(
           horizontal: compact ? 16 : 22,
           vertical: 12,
@@ -1002,13 +1002,13 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     }
 
     return GlassCard(
-      borderRadius: AppShape.cornerHero,
+      borderRadius: embeddedTimetableCardRadius,
       padding: EdgeInsets.symmetric(
         horizontal: compact ? 16 : 22,
         vertical: compact ? 10 : 12,
       ),
       child: InkWell(
-        borderRadius: BorderRadius.circular(AppShape.cornerHero),
+        borderRadius: BorderRadius.circular(embeddedTimetableCardRadius),
         onTap: canDetail ? openDetail : null,
         child: SizedBox(
           height: compact ? 96 : 100,

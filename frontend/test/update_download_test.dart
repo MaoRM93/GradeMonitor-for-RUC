@@ -284,4 +284,115 @@ void main() {
     expect(ghBeta.isPrerelease, isTrue);
     expect(ghBeta.source, '国际源（GitHub）');
   });
+
+  test('checkForUpdate directly detects latest stable CNB release when Beta is off', () async {
+    final prevDebugPath = AppPrefsStorage.debugFilePath;
+    AppPrefsStorage.debugFilePath = p.join(tempDir.path, 'app_prefs_cnb.json');
+    AppPrefsStorage.reload();
+    AppPrefsStorage.write(AppPrefsStorage.updateCheckBetaUpdates, false);
+    UpdateService().setCurrentVersionForTesting('110.1.0.208');
+
+    var primaryCalled = false;
+    var githubCalled = false;
+    UpdateService.primaryLatestLoaderOverride = () async {
+      primaryCalled = true;
+      return {
+        'tag_name': '110.1.0.208',
+        'body': 'Stale primary',
+        'assets': [
+          {
+            'name': 'GradeMonitor_110.1.0.208_Android_universal.apk',
+            'browser_download_url': 'https://cnb.cool/example/old.apk',
+            'size': 100,
+          },
+        ],
+      };
+    };
+    UpdateService.githubReleasesLoaderOverride = () async {
+      githubCalled = true;
+      return [
+        {
+          'tag_name': '110.1.0.208',
+          'prerelease': false,
+          'draft': false,
+          'body': 'Stale GitHub',
+          'assets': [
+            {
+              'name': 'GradeMonitor_110.1.0.208_Android_universal.apk',
+              'browser_download_url': 'https://github.com/example/old.apk',
+              'size': 100,
+            },
+          ],
+        },
+      ];
+    };
+    UpdateService.cnbReleasesLoaderOverride = () async => [
+      {
+        'tag_name': '110.1.0.208',
+        'prerelease': false,
+        'draft': false,
+        'body': 'Old CNB',
+        'assets': [
+          {
+            'name': 'GradeMonitor_110.1.0.208_Android_universal.apk',
+            'browser_download_url': 'https://cnb.cool/example/208.apk',
+            'size': 100,
+          },
+        ],
+      },
+      {
+        'tag_name': '111.0.0.125',
+        'prerelease': false,
+        'draft': false,
+        'body': 'Latest CNB release',
+        'assets': [
+          {
+            'name': 'GradeMonitor_111.0.0.125_Android.apk',
+            'browser_download_url':
+                'https://cnb.cool/Roaming593/GradeMonitor/-/releases/download/111.0.0.125/GradeMonitor_111.0.0.125_Android.apk',
+            'size': 100,
+          },
+        ],
+      },
+      {
+        'tag_name': '111.0.0.130-beta.1',
+        'prerelease': true,
+        'draft': false,
+        'body': 'CNB beta release',
+        'assets': [
+          {
+            'name': 'GradeMonitor_111.0.0.130-beta.1_Android.apk',
+            'browser_download_url': 'https://cnb.cool/example/beta.apk',
+            'size': 100,
+          },
+        ],
+      },
+    ];
+    addTearDown(() {
+      UpdateService.primaryLatestLoaderOverride = null;
+      UpdateService.githubReleasesLoaderOverride = null;
+      UpdateService.cnbReleasesLoaderOverride = null;
+      AppPrefsStorage.debugFilePath = prevDebugPath;
+      AppPrefsStorage.reload();
+    });
+
+    final result = await UpdateService().checkForUpdate();
+    expect(result.ok, isTrue);
+    expect(result.hasUpdate, isTrue);
+    expect(result.latestVersion, '111.0.0.125');
+    expect(result.source, '国内源（CNB）');
+    expect(result.isPrerelease, isFalse);
+    expect(primaryCalled, isFalse);
+    expect(githubCalled, isFalse);
+
+    // 当 CNB 不可达时，仍可回退到主通道 latest.json
+    UpdateService.cnbReleasesLoaderOverride = () async => null;
+    UpdateService().setCurrentVersionForTesting('110.1.0.204');
+    final fallbackResult = await UpdateService().checkForUpdate();
+    expect(fallbackResult.ok, isTrue);
+    expect(fallbackResult.hasUpdate, isTrue);
+    expect(fallbackResult.latestVersion, '110.1.0.208');
+    expect(fallbackResult.source, '国内源');
+    expect(primaryCalled, isTrue);
+  });
 }

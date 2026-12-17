@@ -13,7 +13,7 @@ import '../../core/theme/app_theme.dart';
 import '../../widgets/window_controls.dart';
 
 /// Release 正文为空时的兜底文案（禁用页 / 提醒页共用）
-const String kReleaseBodyFallback = '本次更新说明为空，请前往 GitHub 发布页查看。';
+const String kReleaseBodyFallback = '本次更新说明为空，请前往发布页查看。';
 
 /// 深色底 + 白字场景下的 Markdown 样式（标题/正文/列表/引用/代码/链接）
 ///

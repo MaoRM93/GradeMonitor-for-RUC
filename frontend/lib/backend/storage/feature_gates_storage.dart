@@ -514,6 +514,11 @@ class FeatureGatesStorage {
     'Flag-1110',
   };
 
+  static const serverModules = {
+    'Flag-1103', 'Flag-1104', 'Flag-1105', 'Flag-1107',
+    'Flag-1108', 'Flag-1109', 'Flag-1111', 'Flag-1112',
+  };
+
   /// 功能组开关完整注册表（唯一事实来源）。
   static Map<String, Map<String, String>> get gateRegistry => _gateRegistry;
 
@@ -629,6 +634,9 @@ class FeatureGatesStorage {
     Map<String, bool>? remoteOverrides,
   }) {
     final merged = loadGates();
+    for (final id in serverModules) {
+      merged[id] = !defaultGatesOff.contains(id);
+    }
     final overrides = remoteOverrides ?? _remoteOverrides();
     for (final entry in overrides.entries) {
       if (merged.containsKey(entry.key)) {
@@ -649,6 +657,7 @@ class FeatureGatesStorage {
     if (overrides.containsKey(gid)) {
       return overrides[gid]!;
     }
+    if (serverModules.contains(gid)) return !defaultGatesOff.contains(gid);
     return loadGates()[gid] ?? true;
   }
 

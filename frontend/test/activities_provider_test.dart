@@ -7,10 +7,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:grademonitor/backend/service/activities/activity_demo_data.dart';
 import 'package:grademonitor/backend/service/activities/activity_filter.dart';
 import 'package:grademonitor/backend/service/activities/activity_models.dart';
-import 'package:grademonitor/backend/service/activities/activity_monitor.dart';
 import 'package:grademonitor/backend/service/activities/activity_service.dart';
 import 'package:grademonitor/backend/service/activities/activity_store.dart';
 import 'package:grademonitor/backend/service/activities/activity_transport.dart';
+import 'package:grademonitor/backend/storage/cache_storage.dart';
 import 'package:grademonitor/providers/activities_provider.dart';
 
 final DateTime _fixedNow = DateTime.utc(2026, 5, 12, 2);
@@ -92,10 +92,16 @@ void main() {
     services.add(s);
     return s;
   }
-  setUp(() { tmp = Directory.systemTemp.createTempSync('activity_provider_test_'); });
+  setUp(() {
+    tmp = Directory.systemTemp.createTempSync('activity_provider_test_');
+    CacheStorage.testDataDirOverride = tmp.path;
+    CacheStorage.resetDataDirCache();
+  });
   tearDown(() {
     for (final s in services) { s.close(); }
     services.clear();
+    CacheStorage.testDataDirOverride = null;
+    CacheStorage.resetDataDirCache();
     if (tmp.existsSync()) tmp.deleteSync(recursive: true);
   });
 
@@ -157,7 +163,7 @@ void main() {
     test('手动加载第二页并保留之前的活动', () async {
       final transport = _FakeTransport((method, path, query) async {
         if (path != '/v2/getlist') return _json({'code': 0, 'data': []});
-        final page = query?['page'] == '2' ? 2 : 1;
+        final page = query['page'] == '2' ? 2 : 1;
         final rows = page == 1
             ? [for (var i = 1; i <= 12; i++) _schoolRow('$i')]
             : [_schoolRow('12'), _schoolRow('13')];
@@ -447,19 +453,17 @@ void main() {
       expect(r2.outcome, ActivityWriteOutcome.unsupported);
       expect(c.current.subscription.reminderAids, before.reminderAids);
       expect(c.current.activities.firstWhere((e) => e.aid == '49924').registered, a.registered);
-      expect(c.nativeEnrollEnabled, isTrue);
       expect(service.nativeWritesAvailable, isFalse);
     });
 
-    test('Flag 门控：1106/1107/1108 关闭时对应能力关闭，默认全开', () async {
+    test('Flag 门控：1107/1108 关闭时对应能力关闭，默认全开', () async {
       final enabled = make(demo: true);
       final c = ActivityController(service: enabled);
       addTearDown(c.dispose);
-      expect(c.nativeEnrollEnabled && c.monitorEnabled && c.pointsEnabled, isTrue);
-      final disabled = <String>{flag1106ActivitiesNativeEnroll, flag1107ActivitiesMonitor, flag1108ActivityPoints};
+      expect(c.monitorEnabled && c.pointsEnabled, isTrue);
+      final disabled = <String>{flag1107ActivitiesMonitor, flag1108ActivityPoints};
       final c2 = ActivityController(service: make(demo: true), gateEnabled: (flag) => !disabled.contains(flag));
       addTearDown(c2.dispose);
-      expect(c2.nativeEnrollEnabled, isFalse);
       expect(c2.monitorEnabled, isFalse);
       expect(c2.pointsEnabled, isFalse);
       await c2.refresh();
@@ -550,7 +554,7 @@ void main() {
       expect(defaults.hasTransport, isTrue);
       expect(defaults.isOffline, isFalse);
       expect(defaults.budgetUsed, 0);
-      expect(defaults.nativeWritesAvailable, isFalse);
+      expect(defaults.nativeWritesAvailable, isTrue);
       expect(identical(activitiesProvider, activityControllerProvider), isTrue);
       final demo = make(demo: true);
       final overridden = ProviderContainer(overrides: [activityServiceProvider.overrideWithValue(demo)]);

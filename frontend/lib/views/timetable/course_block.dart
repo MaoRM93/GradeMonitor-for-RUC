@@ -26,12 +26,17 @@ class CourseBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final brightness = theme.brightness;
     final seed = course.colorSeed;
     final entry = coursePaletteFor(seed);
-    final bg = brightness == Brightness.dark ? entry.darkBackground : entry.lightBackground;
-    final fg = brightness == Brightness.dark ? entry.darkForeground : entry.lightForeground;
-    final accent = brightness == Brightness.dark ? entry.darkAccent : entry.lightAccent;
+    final toneIndex = (course.weekday + (course.startMinutes ~/ 90)) % 4;
+    const lightAlphas = [0.11, 0.18, 0.25, 0.32];
+    const darkAlphas = [0.18, 0.25, 0.32, 0.39];
+    final alpha = brightness == Brightness.dark ? darkAlphas[toneIndex] : lightAlphas[toneIndex];
+    final bg = Color.lerp(scheme.surface, scheme.primary, alpha) ?? scheme.primaryContainer;
+    final fg = scheme.onSurface;
+    final accent = scheme.primary;
     final cancelled = course.isCancelled;
     final makeup = course.isMakeup;
 
@@ -43,7 +48,11 @@ class CourseBlock extends StatelessWidget {
         final showTeacher = course.teacher.isNotEmpty && width >= 118 && height >= 74;
         final showSections = width >= 86 && height >= 118 && course.sections.isNotEmpty;
         final titleSize = width < 94 ? 12.0 : 13.0;
-        final locationText = joinMeta([course.campus, course.classroom]);
+        final rawLocation = joinMeta([course.campus, course.classroom]);
+        final locationText = rawLocation
+            .replaceAll('中关村校区', '村')
+            .replaceAll('通州校区', '通')
+            .replaceAll('苏州校区', '苏');
         final decoration = cancelled ? TextDecoration.lineThrough : TextDecoration.none;
 
         return Padding(
@@ -58,7 +67,7 @@ class CourseBlock extends StatelessWidget {
                   Expanded(
                     child: Text(
                       course.kcName.isEmpty ? '未命名课程' : course.kcName,
-                      maxLines: height < 58 ? 1 : 2,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
                         fontSize: titleSize,
@@ -193,7 +202,6 @@ class CourseBlock extends StatelessWidget {
           child: DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(radius),
-              border: Border.all(color: accent.withValues(alpha: isDark ? 0.34 : 0.26), width: 0.6),
               gradient: cancelled
                   ? null
                   : LinearGradient(
@@ -205,19 +213,7 @@ class CourseBlock extends StatelessWidget {
                       ],
                     ),
             ),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                content,
-                Positioned(
-                  left: 0,
-                  top: 0,
-                  bottom: 0,
-                  width: 3,
-                  child: IgnorePointer(child: ColoredBox(color: accent.withValues(alpha: isDark ? 0.9 : 0.8))),
-                ),
-              ],
-            ),
+            child: content,
           ),
         ),
       ),

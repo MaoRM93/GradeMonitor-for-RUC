@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../core/service/platform_info.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/semester_order.dart';
 import '../../providers/grades_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../widgets/feature_gate.dart';
@@ -21,7 +22,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
   String _semester = '全部';
   final Set<String> _calculationSemesters = <String>{};
   int _sortColumnIndex = 0;
-  bool _sortAscending = true;
+  bool _sortAscending = false;
 
   /// 范围筛选：false = 全部课程；true = 核心绩课程（白名单∩有效成绩）
   bool _scopeCore = false;
@@ -77,8 +78,8 @@ class _GradesPageState extends ConsumerState<GradesPage> {
         ),
       );
     });
-    // 学期降序（新在前）
-    stats.sort((a, b) => b.term.compareTo(a.term));
+    // 学期降序（新学年在上，同学年：国际小学期 > 春季 > 秋季）
+    stats.sort((a, b) => SemesterOrder.compareDesc(a.term, b.term));
     return stats;
   }
 
@@ -140,7 +141,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
     };
     final semesterItems = <String>[
       '全部',
-      ...semesterSet.toList()..sort((a, b) => b.compareTo(a)),
+      ...SemesterOrder.sortDesc(semesterSet),
     ];
     final semesterValue = semesterItems.contains(_semester) ? _semester : '全部';
 
@@ -651,7 +652,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
         int cmp;
         switch (_sortColumnIndex) {
           case 0:
-            cmp = a.xnxq.compareTo(b.xnxq);
+            cmp = SemesterOrder.compareAsc(a.xnxq, b.xnxq);
             break;
           case 1:
             cmp = a.kcname.compareTo(b.kcname);
@@ -955,6 +956,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
       key: key,
       height: height,
       alignment: Alignment.center,
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         // 输入框是页面上的凹槽：用比组底色更深一阶的色差表示，不用描边。
         color: AppShape.insetFill(Theme.of(context).colorScheme),
@@ -984,11 +986,13 @@ class _GradesPageState extends ConsumerState<GradesPage> {
     final currentLabel = labels[_sortColumnIndex] ?? '按学期';
     return PopupMenuButton<int>(
       tooltip: '排序方式',
+      clipBehavior: Clip.antiAlias,
+      borderRadius: AppShape.inner,
       onSelected: (col) {
         if (col == _sortColumnIndex) {
           _handleSort(col, !_sortAscending);
         } else {
-          _handleSort(col, col == 0 || col == 1);
+          _handleSort(col, col == 1);
         }
       },
       itemBuilder: (_) => [
@@ -1413,8 +1417,12 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                           ? scheme.primary.withValues(alpha: .14)
                           : scheme.surface,
                       borderRadius: AppShape.inner,
+                      clipBehavior: Clip.antiAlias,
                       child: CheckboxListTile(
                         value: selected,
+                        shape: const RoundedRectangleBorder(
+                          borderRadius: AppShape.inner,
+                        ),
                         controlAffinity: ListTileControlAffinity.leading,
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 8,

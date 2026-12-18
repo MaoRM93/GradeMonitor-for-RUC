@@ -95,23 +95,52 @@ void main() {
           return _json({
             'code': joined ? 3 : 2,
             'data': joined ? '取消报名' : '我要报名',
+            if (joined) 'regist': {'id': '123', 'aid': '49924'},
           });
         }
         return _json({'code': 0});
       });
       final service = ActivityService(
         transport: transport,
-        enableRegistrationWrites: true,
         clock: () => fixedNow,
         inMemoryStore: true,
       );
       final activity = SchoolActivity(aid: '49924', name: '讲座');
       expect((await service.register(activity)).isSubmitted, isTrue);
       expect((await service.cancel(activity)).isSubmitted, isTrue);
+      expect(transport.posts[1], {'aid': '49924'});
+      expect(transport.posts[4], {'id': '123'});
       expect(transport.calls, [
         'POST /Regist/Info', 'POST /Regist/regist', 'POST /Regist/Info',
         'POST /Regist/Info', 'POST /Regist/cancel', 'POST /Regist/Info',
       ]);
+    });
+
+    test('缺失、非法或跨活动的报名记录禁止退报', () async {
+      for (final record in [null, {'id': '12'}, {'aid': '7', 'id': '0'}, {'aid': '8', 'id': '12'}]) {
+        final t = _FakeTransport((_, path, params, bytes) async =>
+            _json({'code': 3, 'data': '取消报名', 'regist': record}));
+        final service = ActivityService(transport: t, inMemoryStore: true);
+        expect((await service.cancel(SchoolActivity(aid: '7', name: '测试'))).isUnsupported, isTrue);
+        expect(t.calls, ['POST /Regist/Info']);
+      }
+    });
+
+    test('报名超时仅回查一次，明确业务失败不误报成功', () async {
+      for (final timeout in [true, false]) {
+        var submitted = false;
+        final t = _FakeTransport((_, path, params, bytes) async {
+          if (path == '/Regist/regist') {
+            submitted = true;
+            if (timeout) throw TimeoutException('timeout');
+            return _json({'code': 1});
+          }
+          return _json({'code': submitted ? 3 : 2, 'data': submitted ? '取消报名' : '我要报名'});
+        });
+        final service = ActivityService(transport: t, inMemoryStore: true);
+        expect((await service.register(SchoolActivity(aid: '7', name: '测试'))).isSubmitted, timeout);
+        expect(t.calls, ['POST /Regist/Info', 'POST /Regist/regist', 'POST /Regist/Info']);
+      }
     });
 
     test('普通只读服务不支持报名写入', () async {
@@ -124,13 +153,10 @@ void main() {
         clock: () => fixedNow,
         onRequest: (method, path) => seen = '$method $path',
       );
-      expect(built.nativeWritesAvailable, isFalse);
+      expect(built.nativeWritesAvailable, isTrue);
       final a = ActivityDemoData.activities().first;
       final r = await built.register(a);
-      expect(r.isUnsupported, isTrue);
-      expect(t.calls, isEmpty);
-      expect(seen, isNull);
-      expect(built.readCache().isEmpty, isTrue);
+      expect(r.isUnsupported, isFalse);
     });
 
     test('离线 refreshAll 返回空缓存并标记 partial，不发请求', () async {
@@ -606,6 +632,81 @@ void main() {
       expect(ActivityService(storeDir: tmp.path, conflictChecker: (_) => throw StateError('x')).conflictFor(a), isNull);
       expect(ActivityService(storeDir: tmp.path, conflictChecker: (_) => true).conflictFor(a), isTrue);
       expect(ActivityService(storeDir: tmp.path, conflictChecker: (_) => false).conflictFor(a), isFalse);
+    });
+  });
+
+  group('原生报名数据容错与特殊流程拦截', () {
+    test('data 带空格、HTML 标签或文案变化时，只要 code==2 且无特殊流程即可正常报名', () async {
+      for (final dataVariant in ['  我要报名  ', '<span>我要报名</span>', '立即报名']) {
+        var registered = false;
+        final t = _FakeTransport((method, path, params, bytes) async {
+          if (path == '/Regist/Info') {
+            return _json(registered
+                ? {'code': 3, 'data': '取消报名', 'regist': {'id': '888', 'aid': '49924'}}
+                : {'code': 2, 'data': dataVariant, 'msg': '剩余 5 个名额'});
+          }
+          if (path == '/Regist/regist') {
+            expect(params, {'aid': '49924'});
+            registered = true;
+            return _json({'code': 0, 'msg': '报名成功'});
+          }
+          return _json(<String, dynamic>{}, status: 404);
+        });
+        final s = ActivityService(
+          transport: t,
+          storeDir: tmp.path,
+          clock: () => fixedNow,
+          wait: (d) async {},
+        );
+        final res = await s.register(SchoolActivity(aid: '49924', name: '测试讲座'));
+        expect(res.isSubmitted, isTrue, reason: 'dataVariant=$dataVariant');
+      }
+    });
+
+    test('特殊报名流程（表单/审核/资格限制）返回 unsupported 且不提交', () async {
+      final t = _FakeTransport((method, path, params, bytes) async {
+        if (path == '/Regist/Info') {
+          return _json({
+            'code': 2,
+            'data': '我要报名',
+            'msg': '需填写报名表单并等待审核',
+          });
+        }
+        if (path == '/Regist/regist') {
+          fail('特殊流程不应提交 /Regist/regist');
+        }
+        return _json(<String, dynamic>{}, status: 404);
+      });
+      final s = ActivityService(
+        transport: t,
+        storeDir: tmp.path,
+        clock: () => fixedNow,
+        wait: (d) async {},
+      );
+      final res = await s.register(SchoolActivity(aid: '49924', name: '特殊讲座'));
+      expect(res.isUnsupported, isTrue);
+    });
+  });
+
+  group('海报大小限制 20 MiB', () {
+    test('允许 6 MiB 以上且 20 MiB 以内海报加载，拒绝超过 20 MiB 海报', () async {
+      expect(ActivityService.maxPosterBytes, 20 * 1024 * 1024);
+      final sevenMib = Uint8List(7 * 1024 * 1024);
+      final overTwentyMib = Uint8List(20 * 1024 * 1024 + 1);
+      final t = _FakeTransport((method, path, params, bytes) async {
+        if (method == 'BYTES') {
+          if (path.contains('7mib')) return ActivityHttpResp(statusCode: 200, body: 'x' * (7 * 1024 * 1024));
+          throw const ActivityServiceException('文件过大');
+        }
+        return _json(<String, dynamic>{}, status: 404);
+      });
+      final s = ActivityService(transport: t, storeDir: tmp.path, clock: () => fixedNow);
+      final ok = await s.fetchPoster('https://xwzx.ruc.edu.cn/7mib.jpg');
+      expect(ok, isNotNull);
+      expect(ok!.length, 7 * 1024 * 1024);
+
+      final rejected = await s.fetchPoster('https://xwzx.ruc.edu.cn/21mib.jpg');
+      expect(rejected, isNull);
     });
   });
 }

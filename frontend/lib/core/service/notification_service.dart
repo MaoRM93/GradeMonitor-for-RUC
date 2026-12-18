@@ -27,13 +27,25 @@ class NotificationService {
   static const String androidRankChannelDesc =
       '检测到专业排名或班级排名变动时以顶部横幅弹出提醒';
 
+  static const String androidScheduleChannelId =
+      'grademonitor_schedule_reminders';
+  static const String androidScheduleChannelName = '日程提醒';
+  static const String androidScheduleChannelDesc = '课程、讲座与日程开始前弹出提醒';
+
+  static const int scheduleNotificationIdMin = 30000;
+  static const int scheduleNotificationIdMax = 49999;
+
   final _log = AppLogger('notification');
   FlutterLocalNotificationsPlugin? _plugin;
   bool _initialized = false;
   int _nextNotificationId = 2000;
+  int _nextScheduleNotificationId = scheduleNotificationIdMin;
 
   /// 点击通知时执行（由 main.dart 注入：桌面激活主窗口 / 手机跳转成绩页）
   static void Function()? onNotificationTap;
+
+  /// 带 payload 的通知点击回调（用于日程提醒直达详情）
+  static void Function(String? payload)? onNotificationPayloadTap;
 
   Future<void> init() async {
     if (_initialized) return;
@@ -112,6 +124,18 @@ class NotificationService {
         showBadge: true,
       ),
     );
+    await androidPlugin?.createNotificationChannel(
+      const AndroidNotificationChannel(
+        androidScheduleChannelId,
+        androidScheduleChannelName,
+        description: androidScheduleChannelDesc,
+        importance: Importance.max,
+        playSound: true,
+        enableVibration: true,
+        enableLights: true,
+        showBadge: true,
+      ),
+    );
   }
 
   /// Android 13+ 运行时通知权限申请，并立即注册“成绩更新”和“排名更新”横幅通知渠道；
@@ -143,14 +167,57 @@ class NotificationService {
   void _onSelect(NotificationResponse response) {
     _log.info('用户点击了通知 (payload=${response.payload})');
     try {
+      final payload = response.payload;
+      if (payload != null && payload.trim().isNotEmpty && onNotificationPayloadTap != null) {
+        onNotificationPayloadTap!.call(payload);
+        return;
+      }
       onNotificationTap?.call();
     } catch (e) {
       _log.warning('通知点击回调执行失败: $e');
     }
   }
 
+  int _allocateNotificationId({required bool isSchedule, int? preferredId}) {
+    if (isSchedule) {
+      if (preferredId != null) {
+        if (preferredId >= scheduleNotificationIdMin &&
+            preferredId <= scheduleNotificationIdMax) {
+          return preferredId;
+        }
+        final span = scheduleNotificationIdMax - scheduleNotificationIdMin + 1;
+        return scheduleNotificationIdMin + (preferredId.abs() % span);
+      }
+      final id = _nextScheduleNotificationId++;
+      if (_nextScheduleNotificationId > scheduleNotificationIdMax) {
+        _nextScheduleNotificationId = scheduleNotificationIdMin;
+      }
+      return id;
+    }
+    if (preferredId != null) return preferredId;
+    final id = _nextNotificationId++;
+    if (_nextNotificationId > 29999) _nextNotificationId = 2000;
+    return id;
+  }
+
+  /// 取消单条系统通知（用于撤回待发送或已过期的日程提醒；禁止调用 cancelAll）。
+  Future<void> cancel(int notificationId) async {
+    if (!_initialized || _plugin == null) return;
+    try {
+      await _plugin!.cancel(notificationId);
+    } catch (e) {
+      _log.warning('取消系统通知失败 (id=$notificationId): $e');
+    }
+  }
+
   /// 显示原生系统通知（macOS / Android）。
-  Future<void> show(String title, String message, {String? kind}) async {
+  Future<void> show(
+    String title,
+    String message, {
+    String? kind,
+    int? notificationId,
+    String? payload,
+  }) async {
     // Flag-1053：原生系统通知可被远程静默下线（兼容前台 UI 引擎与无头后台 Isolate）。
     final notificationEnabled = FeatureGateService.instance.loaded
         ? FeatureGateService.instance.isEnabled(
@@ -172,27 +239,32 @@ class NotificationService {
       await init();
     }
 
+    final isSchedule = kind == 'schedule_reminder';
+
     if (Platform.isAndroid) {
       if (_initialized && _plugin != null) {
         try {
-          final id = _nextNotificationId++;
-          if (_nextNotificationId > 29999) _nextNotificationId = 2000;
+          final id = _allocateNotificationId(
+            isSchedule: isSchedule,
+            preferredId: notificationId,
+          );
           final bodyText = message.trim();
           final isRankOnly =
-              kind == 'rank' ||
-              (kind == null &&
-                  title.contains('排名') &&
-                  !title.contains('成绩') &&
-                  !title.contains('出分'));
-          final channelId = isRankOnly
-              ? androidRankChannelId
-              : androidGradeChannelId;
-          final channelName = isRankOnly
-              ? androidRankChannelName
-              : androidGradeChannelName;
-          final channelDesc = isRankOnly
-              ? androidRankChannelDesc
-              : androidGradeChannelDesc;
+              !isSchedule &&
+              (kind == 'rank' ||
+                  (kind == null &&
+                      title.contains('排名') &&
+                      !title.contains('成绩') &&
+                      !title.contains('出分')));
+          final channelId = isSchedule
+              ? androidScheduleChannelId
+              : (isRankOnly ? androidRankChannelId : androidGradeChannelId);
+          final channelName = isSchedule
+              ? androidScheduleChannelName
+              : (isRankOnly ? androidRankChannelName : androidGradeChannelName);
+          final channelDesc = isSchedule
+              ? androidScheduleChannelDesc
+              : (isRankOnly ? androidRankChannelDesc : androidGradeChannelDesc);
           final androidDetails = AndroidNotificationDetails(
             channelId,
             channelName,
@@ -203,7 +275,9 @@ class NotificationService {
             enableVibration: true,
             enableLights: true,
             visibility: NotificationVisibility.public,
-            category: AndroidNotificationCategory.message,
+            category: isSchedule
+                ? AndroidNotificationCategory.reminder
+                : AndroidNotificationCategory.message,
             ticker: title,
             icon: '@drawable/ic_notification',
             largeIcon: const DrawableResourceAndroidBitmap(
@@ -224,7 +298,7 @@ class NotificationService {
             title,
             bodyText.isEmpty ? null : bodyText,
             NotificationDetails(android: androidDetails),
-            payload: 'grades',
+            payload: payload ?? (isSchedule ? 'schedule_reminder' : 'grades'),
           );
           _log.info('Android 横幅通知已发送 (id=$id, channel=$channelId): $title');
           return;
@@ -237,11 +311,13 @@ class NotificationService {
       return;
     }
 
-    // macOS 原生通知（每次分配递增 ID，避免新排名通知覆盖刚弹出的出分通知）
+    // macOS 原生通知（每次分配递增 ID，避免新通知覆盖刚弹出的通知）
     if (_initialized && _plugin != null) {
       try {
-        final id = _nextNotificationId++;
-        if (_nextNotificationId > 29999) _nextNotificationId = 2000;
+        final id = _allocateNotificationId(
+          isSchedule: isSchedule,
+          preferredId: notificationId,
+        );
         await _plugin!.show(
           id,
           title,
@@ -256,6 +332,7 @@ class NotificationService {
               threadIdentifier: 'GradeMonitor',
             ),
           ),
+          payload: payload ?? (isSchedule ? 'schedule_reminder' : 'grades'),
         );
         _log.info('通知已发送（原生通道）: $title');
         return;

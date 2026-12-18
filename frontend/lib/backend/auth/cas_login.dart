@@ -297,15 +297,47 @@ class CasLogin {
       return false;
     }
 
-    try {
-      await session.get(
-        oauthloginEntry,
-        timeout: const Duration(seconds: 25),
-        allowRedirects: true,
-      );
-    } catch (e) {
-      throw LoginError(LoginError.kindNetwork, '静默续期请求失败');
+    // 先清除旧的 jw 域 Cookie，避免：
+    // 1) 携带失效 SESSION 访问 oauthlogin 干扰跳转；
+    // 2) 续期失败时把残留旧 Cookie 当作“已齐全”而误判成功。
+    session.clearCookies(domain: 'jw.ruc.edu.cn');
+
+    Future<HttpSessionResponse> fetchStep(String url) async {
+      try {
+        return await session.get(
+          url,
+          timeout: const Duration(seconds: 25),
+          allowRedirects: true,
+        );
+      } catch (e) {
+        if (_isNetworkException(e)) {
+          throw LoginError(LoginError.kindNetwork, '静默续期请求失败: $e');
+        }
+        rethrow;
+      }
     }
+
+    void ensureHealthyResponse(HttpSessionResponse resp) {
+      final lowerUrl = resp.url.toLowerCase();
+      if (lowerUrl.contains('wvpn.ruc.edu.cn')) {
+        throw LoginError(LoginError.kindCampusNetwork, '当前不在校园网内，无法静默续期');
+      }
+      if (resp.statusCode == 429) {
+        throw LoginError(LoginError.kindNetwork, 'CAS 静默续期请求过于频繁 (HTTP 429)');
+      }
+      final text = resp.text;
+      if (resp.statusCode >= 500 ||
+          text.contains('维护') ||
+          text.contains('暂停使用')) {
+        throw LoginError(
+          LoginError.kindMaintenance,
+          'CAS 或教务系统暂不可用 (HTTP ${resp.statusCode})',
+        );
+      }
+    }
+
+    var resp = await fetchStep(oauthloginEntry);
+    ensureHealthyResponse(resp);
 
     var cookies = _applyJwCookies(session);
     var missing = _requiredJwCookies
@@ -316,13 +348,34 @@ class CasLogin {
       return true;
     }
 
-    // 再补一跳 oauthlogin2（部分情况下链路停在中途）
+    // CAS 明确返回登录页（未下发 ticket），说明 CASTGC 已在服务端失效
+    if (resp.url.contains('/cas/login')) {
+      _logger.info('静默续期被 CAS 重定向到登录页，CASTGC 已失效');
+      return false;
+    }
+
+    // 与 CasLogin.login 一致：若跳转停在 callbackAuthorize 或中途未建完会话，再走一次 oauthlogin 入口
+    if (resp.url.contains('callbackAuthorize') || missing.isNotEmpty) {
+      resp = await fetchStep(oauthloginEntry);
+      ensureHealthyResponse(resp);
+      cookies = _applyJwCookies(session);
+      missing = _requiredJwCookies.where((n) => !cookies.contains(n)).toList();
+      if (missing.isEmpty) {
+        _logger.info('CAS 静默续期成功（补跳 oauthlogin），jw cookies: $cookies');
+        return true;
+      }
+      if (resp.url.contains('/cas/login')) {
+        _logger.info('静默续期补跳被 CAS 重定向到登录页，CASTGC 已失效');
+        return false;
+      }
+    }
+
+    // 兜底再补一跳 oauthlogin2
     try {
-      await session.get(
-        '$jwBase/secService/oauthlogin2',
-        timeout: const Duration(seconds: 25),
-        allowRedirects: true,
-      );
+      resp = await fetchStep('$jwBase/secService/oauthlogin2');
+      ensureHealthyResponse(resp);
+    } on LoginError {
+      rethrow;
     } catch (_) {}
 
     cookies = _applyJwCookies(session);
@@ -332,7 +385,7 @@ class CasLogin {
       return true;
     }
 
-    _logger.info('静默续期未成功（缺少 $missing）');
+    _logger.info('静默续期未成功（缺少 $missing，停留在 ${resp.url}）');
     return false;
   }
 

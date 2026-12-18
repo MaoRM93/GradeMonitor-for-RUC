@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:grademonitor/backend/service/activities/activity_time.dart';
 import 'package:grademonitor/views/activities/activities_page.dart';
 import 'package:grademonitor/views/activities/activity_detail_page.dart';
 import 'package:grademonitor/views/activities/activity_common_widgets.dart';
@@ -469,7 +471,7 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('满员 余位提醒'));
+    await tester.tap(find.text('候补'));
     await tester.pump();
     expect(find.text('紧锣密鼓开发中，敬请期待！'), findsOneWidget);
     await tester.pump(const Duration(seconds: 3));
@@ -514,6 +516,58 @@ void main() {
       firstCardMaterial.color,
       isNot(theme.colorScheme.primaryContainer.withValues(alpha: 0.45)),
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('桌面端讲座卡片高度紧凑且年月日与时刻换行完整展示', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1120, 820);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final start = DateTime.utc(2026, 12, 24, 6, 30); // 北京时间 14:30
+    final end = DateTime.utc(2026, 12, 24, 8, 0); // 北京时间 16:00
+    expect(formatBeijingCardRange(start, end), '2026-12-24\n14:30–16:00');
+    expect(
+      formatBeijingCardRange(start, DateTime.utc(2026, 12, 25, 4, 0)),
+      '2026-12-24 14:30\n至 2026-12-25 12:00',
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.lightThemeFor(ThemePreset.classicBlue),
+          home: Scaffold(
+            body: Row(
+              children: [
+                const SizedBox(width: 212),
+                Expanded(
+                  child: ActivitiesPage(
+                    embedded: true,
+                    showDemoData: true,
+                    onOpenOfficial: (_) {},
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final cardFinder = find.byType(ActivityCard).first;
+    final cardRect = tester.getRect(cardFinder);
+    expect(cardRect.height, lessThanOrEqualTo(210.0));
+    expect(cardRect.height, greaterThanOrEqualTo(170.0));
+
+    final timeFinder = find.descendant(
+      of: cardFinder,
+      matching: find.text('2026-05-14\n14:00–16:00'),
+    );
+    expect(timeFinder, findsOneWidget);
+    final paragraph = tester.renderObject<RenderParagraph>(timeFinder);
+    expect(paragraph.didExceedMaxLines, isFalse);
     expect(tester.takeException(), isNull);
   });
 }

@@ -1,7 +1,31 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:grademonitor/backend/auth/cas_login.dart';
 import 'package:grademonitor/backend/auth/login_manager.dart';
 import 'package:grademonitor/backend/service/grade_service.dart';
+import 'package:grademonitor/backend/utils/http_session.dart';
+
+class _MockCasSession extends HttpSession {
+  _MockCasSession(this._handler);
+
+  final Future<HttpSessionResponse> Function(String url, _MockCasSession session)
+      _handler;
+  final List<String> requestedUrls = <String>[];
+
+  @override
+  Future<HttpSessionResponse> get(
+    String url, {
+    Map<String, String>? headers,
+    Duration timeout = const Duration(seconds: 20),
+    bool allowRedirects = true,
+    int maxRedirects = 15,
+  }) {
+    requestedUrls.add(url);
+    return _handler(url, this);
+  }
+}
 
 void main() {
   test('相同版本的多个401仅续期一次，迟到的401复用新版本', () async {
@@ -63,5 +87,78 @@ void main() {
     ]) {
       expect(GradeService.isAuthFailure(message), isFalse);
     }
+  });
+
+  test('CasLogin.silentRenew 清除过期 jw Cookie 并在 callbackAuthorize 停顿后补跳成功', () async {
+    var step = 0;
+    final session = _MockCasSession((url, s) async {
+      // 确认发起 oauthlogin 时旧的失效 jw cookie 已被清除，但 CASTGC 保留
+      expect(s.getCookieDict(domain: 'jw.ruc.edu.cn'), isEmpty);
+      expect(CasLogin.hasCastgc(s), isTrue);
+      step++;
+      if (step == 1 && url == CasLogin.oauthloginEntry) {
+        return HttpSessionResponse(
+          statusCode: 200,
+          url: 'https://cas.ruc.edu.cn/cas/oauth2.0/callbackAuthorize?ticket=ST-1',
+          headers: const <String, List<String>>{},
+          bodyBytes: Uint8List(0),
+        );
+      }
+      s.setCookie('SESSION', 'new-session', domain: 'jw.ruc.edu.cn', path: '/');
+      s.setCookie('token', 'new-jwt', domain: 'jw.ruc.edu.cn', path: '/');
+      s.setCookie('authcode', '2024000001', domain: 'jw.ruc.edu.cn', path: '/');
+      return HttpSessionResponse(
+        statusCode: 200,
+        url: 'https://jw.ruc.edu.cn/Njw2017/index.html',
+        headers: const <String, List<String>>{},
+        bodyBytes: Uint8List(0),
+      );
+    });
+    addTearDown(session.close);
+
+    session.setCookie('CASTGC', 'tgt-7d', domain: '.cas.ruc.edu.cn', path: '/cas/');
+    session.setCookie('SESSION', 'stale-session', domain: 'jw.ruc.edu.cn', path: '/');
+    session.setCookie('token', 'stale-jwt', domain: 'jw.ruc.edu.cn', path: '/');
+    session.setCookie('authcode', '2024000001', domain: 'jw.ruc.edu.cn', path: '/');
+
+    final ok = await CasLogin.silentRenew(session);
+    expect(ok, isTrue);
+    expect(step, 2);
+    expect(session.requestedUrls, [CasLogin.oauthloginEntry, CasLogin.oauthloginEntry]);
+    expect(session.getCookieDict(domain: 'jw.ruc.edu.cn')['token'], 'new-jwt');
+    expect(session.getCookieDict(domain: 'cas.ruc.edu.cn')['CASTGC'], 'tgt-7d');
+  });
+
+  test('CasLogin.silentRenew 遇到服务端维护或网关时不误判为 CASTGC 失效', () async {
+    final maintSession = _MockCasSession((url, s) async {
+      return HttpSessionResponse(
+        statusCode: 503,
+        url: url,
+        headers: const <String, List<String>>{},
+        bodyBytes: Uint8List.fromList(utf8.encode('系统维护中')),
+      );
+    });
+    addTearDown(maintSession.close);
+    maintSession.setCookie('CASTGC', 'tgt-7d', domain: 'cas.ruc.edu.cn', path: '/cas/');
+
+    await expectLater(
+      CasLogin.silentRenew(maintSession),
+      throwsA(
+        isA<LoginError>().having((e) => e.kind, 'kind', LoginError.kindMaintenance),
+      ),
+    );
+
+    final expiredSession = _MockCasSession((url, s) async {
+      return HttpSessionResponse(
+        statusCode: 200,
+        url: 'https://cas.ruc.edu.cn/cas/login?service=https%3A%2F%2Fjw.ruc.edu.cn',
+        headers: const <String, List<String>>{},
+        bodyBytes: Uint8List(0),
+      );
+    });
+    addTearDown(expiredSession.close);
+    expiredSession.setCookie('CASTGC', 'tgt-expired', domain: 'cas.ruc.edu.cn', path: '/cas/');
+
+    expect(await CasLogin.silentRenew(expiredSession), isFalse);
   });
 }

@@ -46,7 +46,7 @@ class ActivityCardLayout extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               SizedBox(
                 width: 96,
@@ -85,18 +85,22 @@ class ActivityCardLayout extends StatelessWidget {
                           if (timeRange.isNotEmpty) ...[
                             const SizedBox(height: 4),
                             Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Icon(
-                                  Icons.schedule_rounded,
-                                  size: 13,
-                                  color: scheme.onSurfaceVariant,
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 1.5),
+                                  child: Icon(
+                                    Icons.schedule_rounded,
+                                    size: 13,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
                                 ),
                                 const SizedBox(width: 4),
                                 Expanded(
                                   child: Text(
                                     timeRange,
                                     style: detailStyle,
-                                    maxLines: 1,
+                                    maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),

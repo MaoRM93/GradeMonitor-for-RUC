@@ -64,7 +64,6 @@ class ActivityService {
     bool inMemoryStore = false,
     Future<void> Function(Duration)? wait,
     this.maxRequestsPerRefresh = 16,
-    this.enableRegistrationWrites = false,
     this.onRequest,
   })  : transport = transport,
         clock = clock ?? _systemClock,
@@ -89,8 +88,7 @@ class ActivityService {
   bool get isOffline => _offline;
   bool get hasTransport => transport != null;
 
-  final bool enableRegistrationWrites;
-  bool get nativeWritesAvailable => enableRegistrationWrites && !useDemoData && transport != null;
+  bool get nativeWritesAvailable => !useDemoData && transport != null;
   final Set<String> _pendingWrites = {};
 
   /// 当前账号哈希 key（不暴露原始账号）。
@@ -262,6 +260,7 @@ class ActivityService {
       if (state != info.state) {
         info = RegistrationInfo(
           aid: info.aid,
+          registrationId: info.registrationId,
           code: info.code,
           msg: info.msg,
           data: info.data,
@@ -298,7 +297,7 @@ class ActivityService {
   final Map<String, Future<Uint8List?>> _posterInFlight = <String, Future<Uint8List?>>{};
   bool _closed = false;
   static const int maxPosterEntries = 32;
-  static const int maxPosterBytes = 6 * 1024 * 1024;
+  static const int maxPosterBytes = 20 * 1024 * 1024;
 
   Uint8List? peekPoster(String url) => _posterCache[_normalizePosterUrl(url) ?? ''];
 
@@ -548,7 +547,7 @@ class ActivityService {
     resetBudget(3);
     final detail = await fetchActivityDetail(aid, fallback: fallback);
     try {
-      final info = await fetchRegistrationInfo(aid, activity: detail);
+      final info = await fetchRegistrationInfo(aid, activity: detail, fresh: true);
       return applyRegistration(detail, info);
     } catch (_) {
       return detail;
@@ -564,8 +563,17 @@ class ActivityService {
   Future<ActivityWriteResult> _writeRegistration(
     SchoolActivity activity, {required bool cancel}
   ) async {
+    final label = cancel ? '退报' : '报名';
     if (!nativeWritesAvailable) {
-      return const ActivityWriteResult(ActivityWriteOutcome.unsupported, '请在官方页面办理');
+      assert(() {
+        // ignore: avoid_print
+        print('[Activities] $label blocked: useDemoData=$useDemoData, hasTransport=${transport != null}');
+        return true;
+      }());
+      return ActivityWriteResult(
+        ActivityWriteOutcome.unsupported,
+        '当前未登录或处于离线演示模式，暂不支持应用内$label，可前往官方页面办理',
+      );
     }
     final aid = activity.aid;
     if (!isValidActivityAid(aid)) {
@@ -575,7 +583,6 @@ class ActivityService {
       return const ActivityWriteResult(ActivityWriteOutcome.failed, '正在处理，请稍候');
     }
 
-    final label = cancel ? '退报' : '报名';
     try {
       final before = await fetchRegistrationInfo(aid, activity: activity, fresh: true);
       final expected = cancel ? RegistrationState.registered : RegistrationState.available;
@@ -586,8 +593,18 @@ class ActivityService {
           info: before,
         );
       }
-      // 只处理明确可报名或可取消的普通流程。表单和候补在官网处理。
-      if (before.data != (cancel ? '取消报名' : '我要报名')) {
+      // 只处理明确可报名或可取消的普通流程。表单、审核、资格限制和官方候补在官网处理。
+      final recordId = before.registrationId;
+      final cleanedData = before.data is String
+          ? (before.data as String).replaceAll(RegExp(r'<[^>]*>'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim()
+          : '';
+      final combinedText = '$cleanedData ${before.msg} ${before.eligibilityNote}';
+      final hasSpecialFlow = !cancel &&
+          (before.eligibilityNote.isNotEmpty ||
+              RegExp(r'表单|填写|审核|资格|仅限|候补').hasMatch(combinedText));
+      if (before.code != (cancel ? 3 : 2) ||
+          (cancel && (recordId == null || recordId.isEmpty)) ||
+          hasSpecialFlow) {
         return const ActivityWriteResult(ActivityWriteOutcome.unsupported, '请在官方页面完成此活动的报名操作');
       }
 
@@ -595,7 +612,7 @@ class ActivityService {
       try {
         response = await transport!.postForm(
           cancel ? '/Regist/cancel' : '/Regist/regist',
-          {'aid': aid},
+          cancel ? {'id': recordId!} : {'aid': aid},
         );
       } on TimeoutException {
         // 服务端可能已经执行，继续读取状态，绝不重发。
@@ -608,10 +625,14 @@ class ActivityService {
         return ActivityWriteResult(ActivityWriteOutcome.failed, '$label请求被拒绝，请在官方页面确认');
       }
       final after = await fetchRegistrationInfo(aid, fresh: true);
-      final confirmed = cancel
-          ? after.state != RegistrationState.registered && after.state != RegistrationState.unknown &&
-              after.state != RegistrationState.waitlisted
-          : after.state == RegistrationState.registered;
+      final result = response?.tryJson();
+      // 超时或断连时只根据回查确认。收到明确业务失败时不能报成功。
+      final accepted = response == null ||
+          (response.isSuccess && result is Map && result['code']?.toString() == '0');
+      final confirmed = accepted && (cancel
+          ? (after.code == 1 || after.code == 2) &&
+              (after.state == RegistrationState.available || after.state == RegistrationState.full)
+          : after.code == 3 && after.state == RegistrationState.registered);
       return ActivityWriteResult(
         confirmed ? ActivityWriteOutcome.submitted : ActivityWriteOutcome.failed,
         confirmed ? '$label成功' : '暂未确认$label结果，请查看官方状态',

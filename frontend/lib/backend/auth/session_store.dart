@@ -45,6 +45,20 @@ class SessionStore {
   /// macOS：写进登录钥匙串。
   static bool _macEncrypt(String plain) {
     try {
+      final asciiPlain = _escapeNonAscii(plain);
+      final updateResult = Process.runSync('security', <String>[
+        'add-generic-password',
+        '-U',
+        '-s',
+        keychainService,
+        '-a',
+        keychainAccount,
+        '-w',
+        asciiPlain,
+      ]);
+      if (updateResult.exitCode == 0) {
+        return true;
+      }
       Process.runSync('security', const <String>[
         'delete-generic-password',
         '-s',
@@ -59,7 +73,7 @@ class SessionStore {
         '-a',
         keychainAccount,
         '-w',
-        plain,
+        asciiPlain,
         '-U',
       ]);
       return result.exitCode == 0;
@@ -69,8 +83,22 @@ class SessionStore {
     }
   }
 
-  /// macOS：从登录钥匙串读取。
-  static String? _macDecrypt() {
+  /// 将非 ASCII 字符转义为 `\uXXXX`，避免 macOS `security -w` 导出为十六进制串。
+  static String _escapeNonAscii(String input) {
+    final sb = StringBuffer();
+    for (final unit in input.codeUnits) {
+      if (unit <= 0x7F) {
+        sb.writeCharCode(unit);
+      } else {
+        sb.write(r'\u');
+        sb.write(unit.toRadixString(16).padLeft(4, '0'));
+      }
+    }
+    return sb.toString();
+  }
+
+  /// macOS：从登录钥匙串读取；返回 `(文本, 是否明确不存在)`。
+  static (String?, bool) _macDecrypt() {
     try {
       final result = Process.runSync('security', const <String>[
         'find-generic-password',
@@ -81,12 +109,13 @@ class SessionStore {
         '-w',
       ]);
       if (result.exitCode != 0) {
-        return null;
+        // 44 = errSecItemNotFound，其余状态（如钥匙串暂时锁定）允许后续重试
+        return (null, result.exitCode == 44);
       }
       final text = result.stdout.toString().trim();
-      return text.isEmpty ? null : text;
+      return (text.isEmpty ? null : text, text.isEmpty);
     } catch (_) {
-      return null;
+      return (null, false);
     }
   }
 
@@ -218,17 +247,23 @@ class SessionStore {
     _cache = null;
 
     String? plain;
+    var macItemNotFound = true;
 
     if (Platform.isAndroid) {
       plain = AndroidPlatformService.instance.readSecureSync(keychainAccount);
     } else if (Platform.isMacOS) {
-      plain = _macDecrypt();
+      final macResult = _macDecrypt();
+      plain = macResult.$1;
+      macItemNotFound = macResult.$2;
     }
 
     if (plain == null) {
       final path = _dataFile(sessionFileName);
       final file = File(path);
       if (!file.existsSync()) {
+        if (Platform.isMacOS && !macItemNotFound) {
+          _loaded = false;
+        }
         return null;
       }
 
@@ -272,23 +307,31 @@ class SessionStore {
   /// 清除会话（退出登录时调用）。
   static bool memoryOnly = false;
 
-  static void clear() {
+  static bool clear() {
     memoryOnly = false;
     _cache = null;
     _loaded = true;
 
+    var ok = true;
     if (Platform.isAndroid) {
-      AndroidPlatformService.instance.deleteSecureSync(keychainAccount);
+      ok = AndroidPlatformService.instance.deleteSecureSync(keychainAccount) && ok;
     } else if (Platform.isMacOS) {
       try {
-        Process.runSync('security', const <String>[
+        final result = Process.runSync('security', const <String>[
           'delete-generic-password',
           '-s',
           keychainService,
           '-a',
           keychainAccount,
         ]);
-      } catch (_) {}
+        if (result.exitCode != 0 && result.exitCode != 44) {
+          ok = false;
+          _logger.warning('清理钥匙串会话失败（exitCode=${result.exitCode}）');
+        }
+      } catch (e) {
+        ok = false;
+        _logger.warning('清理钥匙串会话异常: ${e.runtimeType}');
+      }
     }
 
     try {
@@ -298,8 +341,34 @@ class SessionStore {
         file.deleteSync();
       }
     } catch (e) {
-      _logger.warning('删除会话文件失败: $e');
+      ok = false;
+      _logger.warning('删除会话文件失败: ${e.runtimeType}');
     }
+    return ok;
+  }
+
+  /// 异步清除已保存会话（确保 Android Keystore 等异步清理结果可被上层核验）。
+  static Future<bool> clearSessionAsync() async {
+    memoryOnly = false;
+    _cache = null;
+    _loaded = true;
+
+    var ok = true;
+    if (Platform.isAndroid) {
+      ok = await AndroidPlatformService.instance.deleteSecure(keychainAccount) && ok;
+      try {
+        final path = _dataFile(sessionFileName);
+        final file = File(path);
+        if (file.existsSync()) {
+          file.deleteSync();
+        }
+      } catch (e) {
+        ok = false;
+        _logger.warning('删除会话文件失败: ${e.runtimeType}');
+      }
+      return ok;
+    }
+    return clear();
   }
 
   /// 把已保存的 cookie 灌进 [HttpSession]。
@@ -426,7 +495,7 @@ class SessionStore {
   }
 
   /// 清除已保存的会话（等价于 [clear]）。
-  static void clearSession() => clear();
+  static bool clearSession() => clear();
 
   /// 本地是否存在已保存的会话。
   static bool hasSession() {

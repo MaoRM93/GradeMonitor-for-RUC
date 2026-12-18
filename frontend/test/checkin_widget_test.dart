@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:grademonitor/backend/service/checkin/checkin_code_parser.dart';
 import 'package:grademonitor/backend/service/checkin/checkin_verifier.dart';
 import 'package:grademonitor/backend/service/qrcode/qr_decoder.dart';
 import 'package:grademonitor/backend/service/qrcode/qr_image_picker.dart';
@@ -146,8 +145,6 @@ QrDecodeResult _hits(List<String> payloads) => QrDecodeResult(
           ),
       ],
     );
-
-Widget _host({required Widget child}) => MaterialApp(home: Scaffold(body: Center(child: child)));
 
 void main() {
   final fakeBytes = Uint8List.fromList(<int>[137, 80, 78, 71, 1, 2, 3]);

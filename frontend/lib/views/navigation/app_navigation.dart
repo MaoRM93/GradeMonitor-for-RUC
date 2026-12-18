@@ -17,6 +17,7 @@ import '../../providers/activities_provider.dart';
 import '../../providers/planning_provider.dart';
 import '../../providers/timetable_provider.dart';
 import '../settings/settings_page.dart';
+import '../oobe/testing/oobe_test_controller.dart';
 import '../forwarders/notification_forwarders_page.dart';
 import 'developer_login_dialog.dart';
 import '../welcome/welcome_flow.dart';
@@ -148,6 +149,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     navRequest.addListener(_onNavRequest);
     // 监听远端功能遥测开关变化，确保底栏/侧栏与受控页即时启停
     FeatureGateService.instance.states.addListener(_onFeatureGatesChanged);
+    OobeTestController.instance.addListener(_resumeDeferredEvents);
     _restoreLastDestination();
     // 首帧渲染后再检查欢迎页，确保 context 可用
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -160,6 +162,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
 
   /// 自动检查发现新版本：欢迎流程结束后弹一次（每会话至多一次）
   void _onAutoUpdateFound() {
+    if (OobeTestController.instance.previewRunning) return;
     final result = UpdateService.updateFound.value;
     if (result == null || _autoUpdatePrompted) return;
     if (_welcomePhase != 'main') return;
@@ -170,6 +173,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
 
   /// 启动检查发现当前版本高于最新正式 Release：欢迎流程结束后弹一次红色告警
   void _onPreReleaseFound() {
+    if (OobeTestController.instance.previewRunning) return;
     final result = UpdateService.preReleaseFound.value;
     if (result == null || _preReleasePrompted) return;
     if (_welcomePhase != 'main') return;
@@ -180,12 +184,26 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
 
   @override
   void dispose() {
+    OobeTestController.instance.removeListener(_resumeDeferredEvents);
     UpdateService.updateFound.removeListener(_onAutoUpdateFound);
     UpdateService.preReleaseFound.removeListener(_onPreReleaseFound);
     SessionService.logoutSignal.removeListener(_onLoggedOut);
     navRequest.removeListener(_onNavRequest);
     FeatureGateService.instance.states.removeListener(_onFeatureGatesChanged);
     super.dispose();
+  }
+
+  bool _previewActive = false;
+  void _resumeDeferredEvents() {
+    final wasActive = _previewActive;
+    _previewActive = OobeTestController.instance.previewRunning;
+    if (!wasActive || _previewActive) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _onNavRequest();
+      _onAutoUpdateFound();
+      _onPreReleaseFound();
+    });
   }
 
   void _onFeatureGatesChanged() {
@@ -221,6 +239,8 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
 
   /// 响应跨页面导航请求：切换左侧导航目的地
   void _onNavRequest() {
+    // 内部 OOBE 预览是只读测试会话，屏蔽真实页面跳转与导航偏好写入。
+    if (OobeTestController.instance.previewRunning) return;
     final target = navRequest.value;
     if (target == null) return;
     navRequest.value = null;

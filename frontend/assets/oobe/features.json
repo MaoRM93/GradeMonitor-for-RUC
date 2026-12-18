@@ -1,0 +1,203 @@
+{
+  "schemaVersion": 1,
+  "features": [
+    {
+      "id": "desktop_timetable",
+      "revision": 1,
+      "template": "feature",
+      "title": "桌面课表",
+      "heading": "下一节课，抬眼就见。",
+      "subheading": "把课表放到桌面上",
+      "body": "查看接下来的课程、讲座和个人日程。",
+      "preview": {
+        "type": "timetable_widget"
+      },
+      "primaryButton": {
+        "label": "添加到桌面",
+        "action": "add_widget"
+      },
+      "secondaryButton": {
+        "label": "继续",
+        "action": "next"
+      },
+      "platforms": [
+        "android",
+        "macos",
+        "windows"
+      ],
+      "priority": 100,
+      "enabled": true
+    },
+    {
+      "id": "schedule_reminder",
+      "revision": 1,
+      "template": "feature",
+      "title": "日程提醒",
+      "heading": "开始前收到提醒。",
+      "subheading": "默认提前 20 分钟",
+      "body": "课程、讲座和自定义日程均可按需提醒。",
+      "preview": {
+        "type": "notification",
+        "ref": "course_notification"
+      },
+      "primaryButton": {
+        "label": "了解提醒",
+        "action": "next"
+      },
+      "secondaryButton": {
+        "label": "继续",
+        "action": "next"
+      },
+      "platforms": [
+        "android",
+        "macos",
+        "windows"
+      ],
+      "priority": 90,
+      "enabled": true
+    },
+    {
+      "id": "grades_rank",
+      "revision": 1,
+      "template": "feature",
+      "title": "成绩与位次",
+      "heading": "成绩更新，及时掌握。",
+      "subheading": "自动查询成绩与排名",
+      "body": "成绩、位次和绩点变化保存在本机。",
+      "preview": {
+        "type": "grade_card",
+        "ref": "grade_preview"
+      },
+      "primaryButton": {
+        "label": "继续",
+        "action": "next"
+      },
+      "platforms": [
+        "android",
+        "macos",
+        "windows"
+      ],
+      "priority": 80,
+      "enabled": true
+    },
+    {
+      "id": "timetable",
+      "revision": 1,
+      "template": "feature",
+      "title": "课表与日程",
+      "heading": "每天安排，清楚可见。",
+      "subheading": "课程、调课与个人日程",
+      "body": "按教学周查看课程，支持单双周和非连续周。",
+      "preview": {
+        "type": "timetable",
+        "ref": "timetable_mock"
+      },
+      "primaryButton": {
+        "label": "继续",
+        "action": "next"
+      },
+      "platforms": [
+        "android",
+        "macos",
+        "windows"
+      ],
+      "priority": 70,
+      "enabled": true
+    },
+    {
+      "id": "activities",
+      "revision": 1,
+      "template": "feature",
+      "title": "讲座与活动",
+      "heading": "感兴趣的讲座，不错过。",
+      "subheading": "浏览讲座与校园活动",
+      "body": "查看时间、地点和余位，按需报名。",
+      "preview": {
+        "type": "lecture_card",
+        "ref": "lecture_preview"
+      },
+      "primaryButton": {
+        "label": "继续",
+        "action": "next"
+      },
+      "platforms": [
+        "android",
+        "macos",
+        "windows"
+      ],
+      "priority": 60,
+      "enabled": true
+    },
+    {
+      "id": "academic_planning",
+      "revision": 1,
+      "template": "feature",
+      "title": "学业规划",
+      "heading": "毕业进度，一目了然。",
+      "subheading": "对照培养方案查看进度",
+      "body": "统计已修学分和绩点变化。",
+      "preview": {
+        "type": "chart",
+        "ref": "chart_preview"
+      },
+      "primaryButton": {
+        "label": "继续",
+        "action": "next"
+      },
+      "platforms": [
+        "android",
+        "macos",
+        "windows"
+      ],
+      "priority": 50,
+      "enabled": true
+    },
+    {
+      "id": "notification_preferences",
+      "revision": 1,
+      "template": "feature",
+      "title": "通知设置",
+      "heading": "通知方式，由你选择。",
+      "subheading": "详细通知与简洁通知",
+      "body": "简洁模式隐藏课程名称与地点，也可转发到常用渠道。",
+      "preview": {
+        "type": "notification",
+        "ref": "simple_notification"
+      },
+      "primaryButton": {
+        "label": "继续",
+        "action": "next"
+      },
+      "platforms": [
+        "android",
+        "macos",
+        "windows"
+      ],
+      "priority": 40,
+      "enabled": true
+    },
+    {
+      "id": "appearance",
+      "revision": 1,
+      "template": "interactive",
+      "title": "个性化外观",
+      "heading": "选择喜欢的界面风格。",
+      "subheading": "主题色与深浅模式",
+      "body": "支持浅色、深色和跟随系统。",
+      "preview": {
+        "type": "appearance"
+      },
+      "primaryButton": {
+        "label": "继续",
+        "action": "next"
+      },
+      "platforms": [
+        "android",
+        "macos",
+        "windows"
+      ],
+      "priority": 30,
+      "enabled": true
+    }
+  ]
+}

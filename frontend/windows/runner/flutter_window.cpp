@@ -178,6 +178,9 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   SetupQrInputChannel();
+  schedule_widget_channel_ = std::make_unique<ScheduleWidgetChannel>();
+  schedule_widget_channel_->Initialize(
+      flutter_controller_->engine()->messenger(), GetHandle());
   DragAcceptFiles(GetHandle(), TRUE);
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
@@ -268,6 +271,10 @@ void FlutterWindow::HandleDropFiles(HDROP drop) {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (schedule_widget_channel_) {
+    schedule_widget_channel_->Shutdown();
+    schedule_widget_channel_.reset();
+  }
   qr_input_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;

@@ -6,6 +6,7 @@
 library;
 
 import 'package:grademonitor/core/logger/app_logger.dart';
+import 'package:grademonitor/core/utils/semester_order.dart';
 
 import '../auth/login_manager.dart';
 import '../utils/http_session.dart';
@@ -119,7 +120,7 @@ class RankService {
     late final List<String> codes;
     late final String semesterFilter;
     if (semesters != null && semesters.isNotEmpty) {
-      codes = semesters.toSet().toList()..sort((a, b) => b.compareTo(a));
+      codes = SemesterOrder.sortDesc(semesters.toSet());
       semesterFilter = codes.join(',');
     } else {
       semesterFilter = fallbackSemesters;

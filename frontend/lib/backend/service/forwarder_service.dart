@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:grademonitor/core/logger/app_logger.dart';
 
 import '../storage/cache_storage.dart';
@@ -147,6 +148,7 @@ class ForwarderService {
     String title,
     String message, {
     String? ntfyMessage,
+    String category = '成绩',
   }) async {
     final results = <String, String>{};
     final dio = Dio(
@@ -191,7 +193,7 @@ class ForwarderService {
             data: <String, dynamic>{
               'title': title,
               'msg': message,
-              'category': '成绩',
+              'category': category,
             },
           );
           final code = r.statusCode ?? 0;
@@ -243,6 +245,76 @@ class ForwarderService {
     }
 
     return results;
+  }
+
+  /// 测试钩子：覆盖真实网络转发，便于单元测试验证按渠道追踪与重试。
+  @visibleForTesting
+  static Future<Map<String, bool>> Function(
+    String title,
+    String message, {
+    String? ntfyMessage,
+    String category,
+    Set<String>? onlyChannels,
+  })? testSendHook;
+
+  /// 返回当前已启用且已配置凭据的转发通道集合（已考虑 view 模式与远程开关）。
+  static Set<String> enabledConfiguredChannels() {
+    final cfg = _enabledConfig();
+    final out = <String>{};
+    final bark = cfg['bark']!;
+    if (bark['enabled'] == true &&
+        (bark['url'] ?? '').toString().trim().isNotEmpty) {
+      out.add('bark');
+    }
+    final meow = cfg['meow']!;
+    if (meow['enabled'] == true &&
+        (meow['nickname'] ?? '').toString().trim().isNotEmpty) {
+      out.add('meow');
+    }
+    final ntfy = cfg['ntfy']!;
+    if (ntfy['enabled'] == true &&
+        (ntfy['topic'] ?? '').toString().trim().isNotEmpty) {
+      out.add('ntfy');
+    }
+    return out;
+  }
+
+  /// 向指定或全部已启用通道投递通知，并返回各通道是否成功。
+  static Future<Map<String, bool>> sendWithResult(
+    String title,
+    String message, {
+    String? ntfyMessage,
+    String category = '成绩',
+    Set<String>? onlyChannels,
+  }) async {
+    final hook = testSendHook;
+    if (hook != null) {
+      return hook(
+        title,
+        message,
+        ntfyMessage: ntfyMessage,
+        category: category,
+        onlyChannels: onlyChannels,
+      );
+    }
+    final cfg = _enabledConfig();
+    if (onlyChannels != null) {
+      for (final ch in cfg.keys) {
+        if (!onlyChannels.contains(ch)) {
+          cfg[ch] = <String, dynamic>{...cfg[ch]!, 'enabled': false};
+        }
+      }
+    }
+    final raw = await _sendChannels(
+      cfg,
+      title,
+      message,
+      ntfyMessage: ntfyMessage,
+      category: category,
+    );
+    return <String, bool>{
+      for (final entry in raw.entries) entry.key: entry.value == '成功',
+    };
   }
 
   /// 异步触发移动端转发（不阻塞监控循环；网络异常不影响本机通知）。

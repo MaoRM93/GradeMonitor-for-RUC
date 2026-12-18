@@ -748,6 +748,7 @@ class TeachingAuth {
           AuthState.signedOut,
           AuthState.offline,
           AuthState.serverMaintenance,
+          if (_blocked == null) AuthState.loginRequired,
         ].contains(state.value) ||
         !owns(user, SessionStore.load()))
       return;
@@ -805,7 +806,7 @@ class TeachingAuth {
         if (rejected != null) {
           if (version == _flight.version && _flight.current != null) {
             _flight.current = null;
-            _blocked = LoginError(kindSsoFailed, '请重新登录');
+            _retryAfter = DateTime.now().add(const Duration(seconds: 30));
             state.value = AuthState.loginRequired;
           }
           rethrow;

@@ -213,9 +213,9 @@ class CredentialsStorage {
     }
   }
 
-  static void _macClear() {
+  static bool _macClear() {
     try {
-      Process.runSync(
+      final result = Process.runSync(
         'security',
         const <String>[
           'delete-generic-password',
@@ -225,8 +225,15 @@ class CredentialsStorage {
           keychainAccount,
         ],
       );
+      // 0 = 删除成功, 44 = errSecItemNotFound（条目本就不存在）
+      if (result.exitCode == 0 || result.exitCode == 44) {
+        return true;
+      }
+      _logger.warning('清理钥匙串条目失败（exitCode=${result.exitCode}）');
+      return false;
     } catch (e) {
-      _logger.debug('清理钥匙串条目失败（可忽略）: $e');
+      _logger.warning('清理钥匙串条目异常: ${e.runtimeType}');
+      return false;
     }
   }
 
@@ -308,17 +315,21 @@ class CredentialsStorage {
     }
   }
 
-  static void _macClearNamed(String account) {
+  static bool _macClearNamed(String account) {
     try {
       final helper = findKeychainHelper();
       if (helper != null) {
-        Process.runSync(
+        final result = Process.runSync(
           helper,
           <String>['delete', keychainService, account],
         );
-        return;
+        if (result.exitCode == 0 || result.exitCode == 44) {
+          return true;
+        }
+        _logger.warning('清理命名钥匙串条目失败（$account, exitCode=${result.exitCode}）');
+        return false;
       }
-      Process.runSync(
+      final result = Process.runSync(
         'security',
         <String>[
           'delete-generic-password',
@@ -328,8 +339,14 @@ class CredentialsStorage {
           account,
         ],
       );
+      if (result.exitCode == 0 || result.exitCode == 44) {
+        return true;
+      }
+      _logger.warning('清理命名钥匙串条目失败（$account, exitCode=${result.exitCode}）');
+      return false;
     } catch (e) {
-      _logger.debug('清理钥匙串条目失败（$account，可忽略）: $e');
+      _logger.warning('清理命名钥匙串条目异常（$account）: ${e.runtimeType}');
+      return false;
     }
   }
 
@@ -515,15 +532,17 @@ class CredentialsStorage {
     }
   }
 
-  static void _fallbackClear() {
+  static bool _fallbackClear() {
     final path = _dataFile(_credFileName);
     try {
       final file = File(path);
       if (file.existsSync()) {
         file.deleteSync();
       }
+      return true;
     } catch (e) {
-      _logger.debug('清理兜底凭据文件失败（可忽略）: $e');
+      _logger.warning('清理兜底凭据文件失败: ${e.runtimeType}');
+      return false;
     }
   }
 
@@ -553,15 +572,17 @@ class CredentialsStorage {
     }
   }
 
-  static void _fallbackClearNamed(String name) {
+  static bool _fallbackClearNamed(String name) {
     final path = _secretFile(name);
     try {
       final file = File(path);
       if (file.existsSync()) {
         file.deleteSync();
       }
+      return true;
     } catch (e) {
-      _logger.debug('清理兜底凭据文件失败（$name，可忽略）: $e');
+      _logger.warning('清理兜底凭据文件失败（$name）: ${e.runtimeType}');
+      return false;
     }
   }
 
@@ -649,12 +670,15 @@ class CredentialsStorage {
     return ok;
   }
 
-  /// 清除已保存的教务密码。
-  static void clearPassword() {
+  /// 清除已保存的教务密码；优先失效内存缓存，返回持久化存储是否完全清理成功。
+  static bool clearPassword() {
+    _cached = null;
+    _loaded = true;
+    var ok = true;
     if (Platform.isAndroid) {
-      AndroidPlatformService.instance.deleteSecureSync(keychainAccount);
+      ok = AndroidPlatformService.instance.deleteSecureSync(keychainAccount) && ok;
     } else if (Platform.isMacOS) {
-      _macClear();
+      ok = _macClear() && ok;
     } else if (Platform.isWindows) {
       final path = _dataFile(_credFileName);
       try {
@@ -663,12 +687,25 @@ class CredentialsStorage {
           file.deleteSync();
         }
       } catch (e) {
-        _logger.debug('清理 DPAPI 凭据失败（可忽略）: $e');
+        ok = false;
+        _logger.warning('清理 DPAPI 凭据失败: ${e.runtimeType}');
       }
     }
-    _fallbackClear();
+    ok = _fallbackClear() && ok;
+    return ok;
+  }
+
+  /// 异步清除已保存的教务密码（确保 Android Keystore 等异步清理结果可被上层核验）。
+  static Future<bool> clearPasswordAsync() async {
     _cached = null;
     _loaded = true;
+    var ok = true;
+    if (Platform.isAndroid) {
+      ok = await AndroidPlatformService.instance.deleteSecure(keychainAccount) && ok;
+      ok = _fallbackClear() && ok;
+      return ok;
+    }
+    return clearPassword();
   }
 
   /// 是否已保存教务密码（供设置接口告知前端，不回传明文）。
@@ -787,20 +824,24 @@ class CredentialsStorage {
     return ok;
   }
 
-  /// 清除命名密钥。
-  static void clearSecret(String name) {
+  /// 清除命名密钥；返回持久化存储是否清理成功。
+  static bool clearSecret(String name) {
     final String key;
     try {
       key = _checkSecretName(name);
     } catch (e) {
       _logger.warning(e.toString());
-      return;
+      return false;
     }
 
+    _secretCache[key] = null;
+    _secretLoaded.add(key);
+
+    var ok = true;
     if (Platform.isAndroid) {
-      AndroidPlatformService.instance.deleteSecureSync('secret_$key');
+      ok = AndroidPlatformService.instance.deleteSecureSync('secret_$key') && ok;
     } else if (Platform.isMacOS) {
-      _macClearNamed(key);
+      ok = _macClearNamed(key) && ok;
     } else if (Platform.isWindows) {
       final path = _secretFile(key);
       try {
@@ -809,12 +850,12 @@ class CredentialsStorage {
           file.deleteSync();
         }
       } catch (e) {
-        _logger.debug('清理 DPAPI 凭据失败（$key，可忽略）: $e');
+        ok = false;
+        _logger.warning('清理 DPAPI 凭据失败（$key）: ${e.runtimeType}');
       }
     }
-    _fallbackClearNamed(key);
-    _secretCache[key] = null;
-    _secretLoaded.add(key);
+    ok = _fallbackClearNamed(key) && ok;
+    return ok;
   }
 
   /// 是否已保存指定命名密钥。

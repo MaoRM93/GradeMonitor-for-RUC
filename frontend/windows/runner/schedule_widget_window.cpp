@@ -1,0 +1,1017 @@
+#include "schedule_widget_window.h"
+
+#include <dwmapi.h>
+#include <shlobj.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+// Work around NOMINMAX + GdiplusTypes.h on MSVC.
+namespace Gdiplus {
+using std::max;
+using std::min;
+}  // namespace Gdiplus
+#include <gdiplus.h>
+
+namespace {
+
+constexpr wchar_t kWidgetClassName[] = L"GradeMonitorScheduleWidgetWindow";
+constexpr int kLogicalWidth = 360;
+constexpr int kLogicalHeight = 180;
+constexpr int kLogicalHeaderHeight = 40;
+constexpr int kLogicalHorizontalPad = 14;
+constexpr int kLogicalBottomPad = 10;
+constexpr int kLogicalCardHeight = 52;
+constexpr int kLogicalCardGap = 8;
+constexpr int kLogicalCardRadius = 10;
+constexpr int kLogicalWindowRadius = 14;
+constexpr UINT_PTR kRefreshTimerId = 1001;
+
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+#ifndef DWMWCP_ROUND
+#define DWMWCP_ROUND 2
+#endif
+#ifndef PBT_APMRESUMEAUTOMATIC
+#define PBT_APMRESUMEAUTOMATIC 0x0012
+#endif
+#ifndef PBT_APMRESUMESUSPEND
+#define PBT_APMRESUMESUSPEND 0x0007
+#endif
+
+constexpr wchar_t kPersonalizeRegKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+constexpr wchar_t kAppsUseLightThemeValue[] = L"AppsUseLightTheme";
+
+std::wstring GetAppDataGradeMonitorDir() {
+  PWSTR raw_path = nullptr;
+  if (FAILED(::SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr,
+                                    &raw_path)) ||
+      raw_path == nullptr) {
+    return L"";
+  }
+  std::wstring dir(raw_path);
+  ::CoTaskMemFree(raw_path);
+  if (!dir.empty() && dir.back() != L'\\') {
+    dir.push_back(L'\\');
+  }
+  dir += L"GradeMonitor";
+  return dir;
+}
+
+std::wstring GetPositionFilePath() {
+  std::wstring dir = GetAppDataGradeMonitorDir();
+  if (dir.empty()) return L"";
+  return dir + L"\\widget_position.json";
+}
+
+void EnsureDirectoryExists(const std::wstring& dir) {
+  if (dir.empty()) return;
+  ::SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+}
+
+bool IsSystemLightTheme() {
+  DWORD value = 1;
+  DWORD size = sizeof(value);
+  LSTATUS status = ::RegGetValueW(
+      HKEY_CURRENT_USER, kPersonalizeRegKey, kAppsUseLightThemeValue,
+      RRF_RT_REG_DWORD, nullptr, &value, &size);
+  if (status != ERROR_SUCCESS) {
+    return true;
+  }
+  return value != 0;
+}
+
+int64_t GetCurrentUtcMs() {
+  FILETIME ft{};
+  ::GetSystemTimeAsFileTime(&ft);
+  ULARGE_INTEGER uli{};
+  uli.LowPart = ft.dwLowDateTime;
+  uli.HighPart = ft.dwHighDateTime;
+  constexpr uint64_t kEpochDiff100Ns = 116444736000000000ULL;
+  if (uli.QuadPart < kEpochDiff100Ns) return 0;
+  return static_cast<int64_t>((uli.QuadPart - kEpochDiff100Ns) / 10000ULL);
+}
+
+int64_t GetNextLocalMidnightUtcMs() {
+  SYSTEMTIME local_now{};
+  ::GetLocalTime(&local_now);
+  local_now.wHour = 0;
+  local_now.wMinute = 0;
+  local_now.wSecond = 0;
+  local_now.wMilliseconds = 0;
+
+  FILETIME local_ft{};
+  if (!::SystemTimeToFileTime(&local_now, &local_ft)) {
+    return GetCurrentUtcMs() + 3600LL * 1000LL;
+  }
+  ULARGE_INTEGER uli{};
+  uli.LowPart = local_ft.dwLowDateTime;
+  uli.HighPart = local_ft.dwHighDateTime;
+  uli.QuadPart += 24ULL * 3600ULL * 10000000ULL;  // +1 day in 100ns units
+  local_ft.dwLowDateTime = uli.LowPart;
+  local_ft.dwHighDateTime = uli.HighPart;
+
+  FILETIME utc_ft{};
+  if (!::LocalFileTimeToFileTime(&local_ft, &utc_ft)) {
+    return GetCurrentUtcMs() + 3600LL * 1000LL;
+  }
+  uli.LowPart = utc_ft.dwLowDateTime;
+  uli.HighPart = utc_ft.dwHighDateTime;
+  constexpr uint64_t kEpochDiff100Ns = 11644473600000ULL * 10000ULL;
+  if (uli.QuadPart < kEpochDiff100Ns) {
+    return GetCurrentUtcMs() + 3600LL * 1000LL;
+  }
+  return static_cast<int64_t>((uli.QuadPart - kEpochDiff100Ns) / 10000ULL);
+}
+
+bool UtcMsToLocalSystemTime(int64_t utc_ms, SYSTEMTIME& out_local) {
+  if (utc_ms <= 0) return false;
+  constexpr uint64_t kEpochDiff100Ns = 116444736000000000ULL;
+  ULARGE_INTEGER uli{};
+  uli.QuadPart =
+      kEpochDiff100Ns + static_cast<uint64_t>(utc_ms) * 10000ULL;
+  FILETIME utc_ft{};
+  utc_ft.dwLowDateTime = uli.LowPart;
+  utc_ft.dwHighDateTime = uli.HighPart;
+
+  SYSTEMTIME utc_st{};
+  if (!::FileTimeToSystemTime(&utc_ft, &utc_st)) return false;
+  return ::SystemTimeToTzSpecificLocalTime(nullptr, &utc_st, &out_local) != 0;
+}
+
+bool IsUtcMsSameLocalDate(int64_t utc_ms, const SYSTEMTIME& local_today) {
+  if (utc_ms <= 0) return true;
+  SYSTEMTIME local_st{};
+  if (!UtcMsToLocalSystemTime(utc_ms, local_st)) {
+    return true;
+  }
+  return local_st.wYear == local_today.wYear &&
+         local_st.wMonth == local_today.wMonth &&
+         local_st.wDay == local_today.wDay;
+}
+
+std::wstring FormatChineseWeekday(WORD day_of_week) {
+  switch (day_of_week) {
+    case 0:
+      return L"星期日";
+    case 1:
+      return L"星期一";
+    case 2:
+      return L"星期二";
+    case 3:
+      return L"星期三";
+    case 4:
+      return L"星期四";
+    case 5:
+      return L"星期五";
+    case 6:
+      return L"星期六";
+    default:
+      return L"";
+  }
+}
+
+UINT QueryDpiForWindow(HWND hwnd) {
+  using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+  static auto get_dpi_fn = reinterpret_cast<GetDpiForWindowFn>(
+      ::GetProcAddress(::GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+  if (get_dpi_fn != nullptr && hwnd != nullptr) {
+    UINT dpi = get_dpi_fn(hwnd);
+    if (dpi >= 96) return dpi;
+  }
+  HDC hdc = ::GetDC(hwnd);
+  UINT dpi = 96;
+  if (hdc != nullptr) {
+    int lx = ::GetDeviceCaps(hdc, LOGPIXELSX);
+    if (lx > 0) dpi = static_cast<UINT>(lx);
+    ::ReleaseDC(hwnd, hdc);
+  }
+  return dpi;
+}
+
+Gdiplus::Color ArgbToGdiColor(uint32_t argb) {
+  return Gdiplus::Color(static_cast<BYTE>((argb >> 24) & 0xFF),
+                        static_cast<BYTE>((argb >> 16) & 0xFF),
+                        static_cast<BYTE>((argb >> 8) & 0xFF),
+                        static_cast<BYTE>(argb & 0xFF));
+}
+
+Gdiplus::Color WithAlpha(uint32_t argb, BYTE alpha) {
+  return Gdiplus::Color(alpha, static_cast<BYTE>((argb >> 16) & 0xFF),
+                        static_cast<BYTE>((argb >> 8) & 0xFF),
+                        static_cast<BYTE>(argb & 0xFF));
+}
+
+void AddRoundedRectPath(Gdiplus::GraphicsPath& path,
+                        const Gdiplus::RectF& rect, float radius) {
+  float d = radius * 2.0f;
+  if (d > rect.Width) d = rect.Width;
+  if (d > rect.Height) d = rect.Height;
+  path.Reset();
+  path.AddArc(rect.X, rect.Y, d, d, 180.0f, 90.0f);
+  path.AddArc(rect.X + rect.Width - d, rect.Y, d, d, 270.0f, 90.0f);
+  path.AddArc(rect.X + rect.Width - d, rect.Y + rect.Height - d, d, d, 0.0f,
+              90.0f);
+  path.AddArc(rect.X, rect.Y + rect.Height - d, d, d, 90.0f, 90.0f);
+  path.CloseFigure();
+}
+
+void FocusMainWindow(HWND main_hwnd) {
+  if (main_hwnd == nullptr || !::IsWindow(main_hwnd)) return;
+  if (::IsIconic(main_hwnd)) {
+    ::ShowWindow(main_hwnd, SW_RESTORE);
+  } else {
+    ::ShowWindow(main_hwnd, SW_SHOW);
+  }
+  ::SetForegroundWindow(main_hwnd);
+  ::BringWindowToTop(main_hwnd);
+  ::SetFocus(main_hwnd);
+}
+
+struct WorkerWEnumState {
+  HWND worker_w = nullptr;
+};
+
+BOOL CALLBACK EnumWindowsForWorkerWProc(HWND hwnd, LPARAM lparam) {
+  HWND shell_view = ::FindWindowExW(hwnd, nullptr, L"SHELLDLL_DefView", nullptr);
+  if (shell_view != nullptr) {
+    auto* state = reinterpret_cast<WorkerWEnumState*>(lparam);
+    if (state != nullptr) {
+      state->worker_w = ::FindWindowExW(nullptr, hwnd, L"WorkerW", nullptr);
+    }
+    return FALSE;
+  }
+  return TRUE;
+}
+
+bool ParseIntField(const std::string& json, const char* key, int& out_val) {
+  std::string pattern = std::string("\"") + key + "\"";
+  size_t pos = json.find(pattern);
+  if (pos == std::string::npos) return false;
+  pos = json.find(':', pos + pattern.size());
+  if (pos == std::string::npos) return false;
+  ++pos;
+  while (pos < json.size() &&
+         (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' ||
+          json[pos] == '\n')) {
+    ++pos;
+  }
+  if (pos >= json.size()) return false;
+  char* end_ptr = nullptr;
+  long parsed = std::strtol(json.c_str() + pos, &end_ptr, 10);
+  if (end_ptr == json.c_str() + pos) return false;
+  out_val = static_cast<int>(parsed);
+  return true;
+}
+
+}  // namespace
+
+ScheduleWidgetWindow::ScheduleWidgetWindow() {
+  Gdiplus::GdiplusStartupInput startup_input;
+  if (Gdiplus::GdiplusStartup(&gdiplus_token_, &startup_input, nullptr) ==
+      Gdiplus::Ok) {
+    gdiplus_initialized_ = true;
+  }
+}
+
+ScheduleWidgetWindow::~ScheduleWidgetWindow() {
+  Destroy();
+  if (gdiplus_initialized_) {
+    Gdiplus::GdiplusShutdown(gdiplus_token_);
+    gdiplus_initialized_ = false;
+  }
+}
+
+void ScheduleWidgetWindow::SetDeepLinkCallback(DeepLinkCallback callback) {
+  deep_link_callback_ = std::move(callback);
+}
+
+void ScheduleWidgetWindow::SetMainWindow(HWND main_hwnd) {
+  main_hwnd_ = main_hwnd;
+}
+
+bool ScheduleWidgetWindow::RegisterWindowClass() {
+  WNDCLASSEXW wc{};
+  if (::GetClassInfoExW(::GetModuleHandleW(nullptr), kWidgetClassName, &wc)) {
+    return true;
+  }
+  wc.cbSize = sizeof(wc);
+  wc.style = CS_HREDRAW | CS_VREDRAW;
+  wc.lpfnWndProc = ScheduleWidgetWindow::WndProc;
+  wc.hInstance = ::GetModuleHandleW(nullptr);
+  wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+  wc.hbrBackground = nullptr;
+  wc.lpszClassName = kWidgetClassName;
+  return ::RegisterClassExW(&wc) != 0;
+}
+
+bool ScheduleWidgetWindow::CreateAndShow() {
+  if (hwnd_ != nullptr && ::IsWindow(hwnd_)) {
+    ::ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+    EnforceBottomZOrder();
+    return true;
+  }
+
+  if (!RegisterWindowClass()) {
+    return false;
+  }
+
+  dpi_ = QueryDpiForWindow(main_hwnd_);
+  int width = ScalePx(kLogicalWidth);
+  int height = ScalePx(kLogicalHeight);
+
+  int x = 0;
+  int y = 0;
+  LoadSavedPosition(width, height, x, y);
+
+  // Use WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE so the widget never appears in
+  // the taskbar/Alt+Tab and never steals keyboard focus.
+  DWORD ex_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+  DWORD style = WS_POPUP;
+
+  hwnd_ = ::CreateWindowExW(ex_style, kWidgetClassName, L"", style, x, y,
+                            width, height, nullptr, nullptr,
+                            ::GetModuleHandleW(nullptr), this);
+  if (hwnd_ == nullptr) {
+    return false;
+  }
+
+  // Re-query DPI for the actual monitor the window landed on.
+  UINT actual_dpi = QueryDpiForWindow(hwnd_);
+  if (actual_dpi != dpi_) {
+    ApplyDpiAndSize(actual_dpi);
+  }
+  ClampToWorkArea(false);
+  ApplyRoundedCorners();
+
+  // Optional isolated WorkerW check (guarded; we keep top-level HWND_BOTTOM
+  // as the primary reliable Z-order mechanism so Explorer restarts never
+  // destroy our HWND).
+  (void)TryFindDesktopWorkerW();
+
+  RebuildVisibleItemsAndTimer();
+  ::ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+  EnforceBottomZOrder();
+  ::InvalidateRect(hwnd_, nullptr, FALSE);
+  return true;
+}
+
+void ScheduleWidgetWindow::Destroy() {
+  if (hwnd_ != nullptr) {
+    ::KillTimer(hwnd_, kRefreshTimerId);
+    if (::IsWindow(hwnd_)) {
+      ::DestroyWindow(hwnd_);
+    }
+    hwnd_ = nullptr;
+  }
+}
+
+bool ScheduleWidgetWindow::IsVisible() const {
+  return hwnd_ != nullptr && ::IsWindow(hwnd_) && ::IsWindowVisible(hwnd_);
+}
+
+void ScheduleWidgetWindow::UpdateSnapshot(
+    const ScheduleWidgetSnapshot& snapshot) {
+  snapshot_ = snapshot;
+  scroll_offset_ = 0.0f;
+  RebuildVisibleItemsAndTimer();
+  if (hwnd_ != nullptr && ::IsWindow(hwnd_)) {
+    ::InvalidateRect(hwnd_, nullptr, FALSE);
+  }
+}
+
+void ScheduleWidgetWindow::ClearSnapshot() {
+  snapshot_ = ScheduleWidgetSnapshot{};
+  snapshot_.empty_state_text = L"点击登录";
+  scroll_offset_ = 0.0f;
+  RebuildVisibleItemsAndTimer();
+  if (hwnd_ != nullptr && ::IsWindow(hwnd_)) {
+    ::InvalidateRect(hwnd_, nullptr, FALSE);
+  }
+}
+
+HWND ScheduleWidgetWindow::TryFindDesktopWorkerW() const {
+  HWND progman = ::FindWindowW(L"Progman", L"Program Manager");
+  if (progman == nullptr) {
+    return nullptr;
+  }
+  DWORD_PTR result = 0;
+  ::SendMessageTimeoutW(progman, 0x052C, 0xD, 0x1, SMTO_NORMAL, 250, &result);
+  WorkerWEnumState state{};
+  ::EnumWindows(EnumWindowsForWorkerWProc, reinterpret_cast<LPARAM>(&state));
+  if (state.worker_w != nullptr && ::IsWindow(state.worker_w)) {
+    return state.worker_w;
+  }
+  return nullptr;
+}
+
+void ScheduleWidgetWindow::EnforceBottomZOrder() {
+  if (hwnd_ == nullptr || !::IsWindow(hwnd_)) return;
+  ::SetWindowPos(hwnd_, HWND_BOTTOM, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+void ScheduleWidgetWindow::ApplyRoundedCorners() {
+  if (hwnd_ == nullptr || !::IsWindow(hwnd_)) return;
+
+  DWORD pref = DWMWCP_ROUND;
+  HRESULT hr = ::DwmSetWindowAttribute(
+      hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &pref, sizeof(pref));
+  if (SUCCEEDED(hr)) {
+    if (using_win10_rgn_) {
+      ::SetWindowRgn(hwnd_, nullptr, TRUE);
+      using_win10_rgn_ = false;
+    }
+    return;
+  }
+
+  // Windows 10 fallback: SetWindowRgn with CreateRoundRectRgn.
+  RECT rc{};
+  if (!::GetClientRect(hwnd_, &rc)) return;
+  int r = ScalePx(kLogicalWindowRadius);
+  HRGN rgn = ::CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, r * 2,
+                                  r * 2);
+  if (rgn != nullptr) {
+    if (::SetWindowRgn(hwnd_, rgn, TRUE) == 0) {
+      ::DeleteObject(rgn);
+    } else {
+      using_win10_rgn_ = true;
+    }
+  }
+}
+
+void ScheduleWidgetWindow::ApplyDpiAndSize(UINT dpi) {
+  dpi_ = dpi >= 96 ? dpi : 96;
+  if (hwnd_ == nullptr || !::IsWindow(hwnd_)) return;
+  int width = ScalePx(kLogicalWidth);
+  int height = ScalePx(kLogicalHeight);
+  ::SetWindowPos(hwnd_, HWND_BOTTOM, 0, 0, width, height,
+                 SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
+  if (using_win10_rgn_) {
+    ApplyRoundedCorners();
+  }
+}
+
+void ScheduleWidgetWindow::LoadSavedPosition(int width, int height, int& out_x,
+                                             int& out_y) const {
+  bool loaded = false;
+  std::wstring pos_path = GetPositionFilePath();
+  if (!pos_path.empty()) {
+    std::ifstream file(pos_path, std::ios::binary);
+    if (file.is_open()) {
+      std::ostringstream ss;
+      ss << file.rdbuf();
+      std::string content = ss.str();
+      int px = 0;
+      int py = 0;
+      if (ParseIntField(content, "x", px) &&
+          ParseIntField(content, "y", py)) {
+        out_x = px;
+        out_y = py;
+        loaded = true;
+      }
+    }
+  }
+
+  if (!loaded) {
+    POINT pt{0, 0};
+    HMONITOR mon = ::MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (::GetMonitorInfoW(mon, &mi)) {
+      int margin = ScalePx(24);
+      out_x = mi.rcWork.right - width - margin;
+      out_y = mi.rcWork.top + margin;
+    } else {
+      out_x = 100;
+      out_y = 100;
+    }
+  }
+}
+
+void ScheduleWidgetWindow::SavePosition(int x, int y) const {
+  std::wstring dir = GetAppDataGradeMonitorDir();
+  if (dir.empty()) return;
+  EnsureDirectoryExists(dir);
+  std::wstring path = dir + L"\\widget_position.json";
+  std::ofstream file(path, std::ios::binary | std::ios::trunc);
+  if (file.is_open()) {
+    file << "{\"x\":" << x << ",\"y\":" << y << "}";
+  }
+}
+
+void ScheduleWidgetWindow::ClampToWorkArea(bool save_position) {
+  if (hwnd_ == nullptr || !::IsWindow(hwnd_)) return;
+  RECT wr{};
+  if (!::GetWindowRect(hwnd_, &wr)) return;
+
+  int width = wr.right - wr.left;
+  int height = wr.bottom - wr.top;
+  HMONITOR mon = ::MonitorFromRect(&wr, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (!::GetMonitorInfoW(mon, &mi)) return;
+
+  const RECT& work = mi.rcWork;
+  int clamped_x = wr.left;
+  int clamped_y = wr.top;
+  if (clamped_x + width > work.right) clamped_x = work.right - width;
+  if (clamped_y + height > work.bottom) clamped_y = work.bottom - height;
+  if (clamped_x < work.left) clamped_x = work.left;
+  if (clamped_y < work.top) clamped_y = work.top;
+
+  if (clamped_x != wr.left || clamped_y != wr.top) {
+    ::SetWindowPos(hwnd_, HWND_BOTTOM, clamped_x, clamped_y, 0, 0,
+                   SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+  }
+  if (save_position) {
+    SavePosition(clamped_x, clamped_y);
+  }
+}
+
+void ScheduleWidgetWindow::RebuildVisibleItemsAndTimer() {
+  visible_items_.clear();
+  const int64_t now_utc_ms = GetCurrentUtcMs();
+  std::vector<ScheduleWidgetItem> upcoming;
+  for (const auto& item : snapshot_.items) {
+    if (item.end_utc_ms > 0 && item.end_utc_ms <= now_utc_ms) {
+      continue;
+    }
+    upcoming.push_back(item);
+  }
+  std::stable_sort(upcoming.begin(), upcoming.end(),
+                   [](const ScheduleWidgetItem& a, const ScheduleWidgetItem& b) {
+                     if (a.start_utc_ms != b.start_utc_ms) {
+                       return a.start_utc_ms < b.start_utc_ms;
+                     }
+                     return a.end_utc_ms < b.end_utc_ms;
+                   });
+
+  if (!upcoming.empty()) {
+    SYSTEMTIME target_date{};
+    ::GetLocalTime(&target_date);
+    if (upcoming.front().start_utc_ms > 0) {
+      UtcMsToLocalSystemTime(upcoming.front().start_utc_ms, target_date);
+    }
+    for (const auto& item : upcoming) {
+      if (item.start_utc_ms > 0 &&
+          !IsUtcMsSameLocalDate(item.start_utc_ms, target_date)) {
+        continue;
+      }
+      visible_items_.push_back(item);
+    }
+  }
+
+  int list_height =
+      ScalePx(kLogicalHeight) - HeaderHeightPx() - ScalePx(kLogicalBottomPad);
+  int count = static_cast<int>(visible_items_.size());
+  int content_height =
+      count == 0
+          ? 0
+          : count * ScalePx(kLogicalCardHeight) +
+                (count - 1) * ScalePx(kLogicalCardGap);
+  max_scroll_offset_ =
+      static_cast<float>(std::max(0, content_height - list_height));
+  if (scroll_offset_ > max_scroll_offset_) {
+    scroll_offset_ = max_scroll_offset_;
+  }
+  if (scroll_offset_ < 0.0f) {
+    scroll_offset_ = 0.0f;
+  }
+
+  ScheduleNextRefreshTimer(now_utc_ms);
+}
+
+void ScheduleWidgetWindow::ScheduleNextRefreshTimer(int64_t now_utc_ms) {
+  if (hwnd_ == nullptr || !::IsWindow(hwnd_)) return;
+  ::KillTimer(hwnd_, kRefreshTimerId);
+
+  int64_t next_target = GetNextLocalMidnightUtcMs();
+  for (const auto& item : visible_items_) {
+    if (item.end_utc_ms > now_utc_ms && item.end_utc_ms < next_target) {
+      next_target = item.end_utc_ms;
+    }
+  }
+
+  int64_t delay_ms = next_target - now_utc_ms + 250;
+  if (delay_ms < 1000) delay_ms = 1000;
+  constexpr int64_t kMaxTimerMs = 12LL * 3600LL * 1000LL;
+  if (delay_ms > kMaxTimerMs) delay_ms = kMaxTimerMs;
+
+  ::SetTimer(hwnd_, kRefreshTimerId, static_cast<UINT>(delay_ms), nullptr);
+}
+
+bool ScheduleWidgetWindow::IsDarkThemeActive() const {
+  if (snapshot_.theme.mode == "dark") return true;
+  if (snapshot_.theme.mode == "light") return false;
+  return !IsSystemLightTheme();
+}
+
+int ScheduleWidgetWindow::HeaderHeightPx() const {
+  return ScalePx(kLogicalHeaderHeight);
+}
+
+int ScheduleWidgetWindow::ScalePx(int logical_px) const {
+  return ::MulDiv(logical_px, static_cast<int>(dpi_), 96);
+}
+
+float ScheduleWidgetWindow::ScalePxF(float logical_px) const {
+  return logical_px * static_cast<float>(dpi_) / 96.0f;
+}
+
+void ScheduleWidgetWindow::HandleMouseWheel(WPARAM wparam) {
+  if (max_scroll_offset_ <= 0.0f) return;
+  int delta = GET_WHEEL_DELTA_WPARAM(wparam);
+  float step = ScalePxF(36.0f);
+  scroll_offset_ -= (static_cast<float>(delta) * step) /
+                    static_cast<float>(WHEEL_DELTA);
+  if (scroll_offset_ < 0.0f) scroll_offset_ = 0.0f;
+  if (scroll_offset_ > max_scroll_offset_) scroll_offset_ = max_scroll_offset_;
+  ::InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void ScheduleWidgetWindow::HandleLeftButtonDown(LPARAM lparam) {
+  int y = static_cast<short>(HIWORD(lparam));
+  pointer_down_ = true;
+  pointer_in_header_ = (y < HeaderHeightPx());
+  is_dragging_ = false;
+  ::GetCursorPos(&drag_start_cursor_);
+  ::GetWindowRect(hwnd_, &drag_start_window_);
+  ::SetCapture(hwnd_);
+}
+
+void ScheduleWidgetWindow::HandleMouseMove(LPARAM lparam) {
+  (void)lparam;
+  if (!pointer_down_ || !pointer_in_header_) return;
+  POINT cur{};
+  ::GetCursorPos(&cur);
+  int dx = cur.x - drag_start_cursor_.x;
+  int dy = cur.y - drag_start_cursor_.y;
+  if (!is_dragging_) {
+    int drag_x = std::max(4, ::GetSystemMetrics(SM_CXDRAG));
+    int drag_y = std::max(4, ::GetSystemMetrics(SM_CYDRAG));
+    if (std::abs(dx) < drag_x && std::abs(dy) < drag_y) {
+      return;
+    }
+    is_dragging_ = true;
+  }
+  ::SetWindowPos(hwnd_, HWND_BOTTOM, drag_start_window_.left + dx,
+                 drag_start_window_.top + dy, 0, 0,
+                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+}
+
+void ScheduleWidgetWindow::HandleLeftButtonUp(LPARAM lparam) {
+  (void)lparam;
+  if (!pointer_down_) return;
+  ::ReleaseCapture();
+  bool was_dragging = is_dragging_;
+  pointer_down_ = false;
+  pointer_in_header_ = false;
+  is_dragging_ = false;
+
+  if (was_dragging) {
+    ClampToWorkArea(true);
+    return;
+  }
+
+  POINT cur{};
+  ::GetCursorPos(&cur);
+  int dx = std::abs(cur.x - drag_start_cursor_.x);
+  int dy = std::abs(cur.y - drag_start_cursor_.y);
+  if (dx <= 6 && dy <= 6) {
+    TriggerDeepLink();
+  }
+}
+
+void ScheduleWidgetWindow::TriggerDeepLink() {
+  FocusMainWindow(main_hwnd_);
+  if (deep_link_callback_) {
+    deep_link_callback_("grademonitor://schedule");
+  }
+}
+
+void ScheduleWidgetWindow::Paint(HDC hdc, const RECT& client_rect) {
+  if (!gdiplus_initialized_) return;
+  int width = client_rect.right - client_rect.left;
+  int height = client_rect.bottom - client_rect.top;
+  if (width <= 0 || height <= 0) return;
+
+  Gdiplus::Bitmap offscreen(width, height, PixelFormat32bppPARGB);
+  Gdiplus::Graphics g(&offscreen);
+  g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+  g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+
+  const bool dark = IsDarkThemeActive();
+  const uint32_t surface_argb =
+      dark ? snapshot_.theme.dark_surface : snapshot_.theme.light_surface;
+  const uint32_t on_surface_argb = dark ? snapshot_.theme.dark_on_surface
+                                        : snapshot_.theme.light_on_surface;
+  const uint32_t primary_argb =
+      dark ? snapshot_.theme.dark_primary : snapshot_.theme.light_primary;
+
+  // Solid surface background (no border, no shadow, no gradient).
+  Gdiplus::SolidBrush bg_brush(ArgbToGdiColor(surface_argb));
+  g.FillRectangle(&bg_brush, 0, 0, width, height);
+
+  const float h_pad = ScalePxF(static_cast<float>(kLogicalHorizontalPad));
+  const float header_h = static_cast<float>(HeaderHeightPx());
+
+  // Fixed top date bar: "x月x日  第x周  星期x" (2 spaces, no zero padding).
+  SYSTEMTIME local_now{};
+  ::GetLocalTime(&local_now);
+  if (!visible_items_.empty() && visible_items_.front().start_utc_ms > 0) {
+    UtcMsToLocalSystemTime(visible_items_.front().start_utc_ms, local_now);
+  }
+  std::wstring date_prefix =
+      std::to_wstring(local_now.wMonth) + L"月" +
+      std::to_wstring(local_now.wDay) + L"日  ";
+  if (snapshot_.teaching_week > 0) {
+    date_prefix +=
+        L"第" + std::to_wstring(snapshot_.teaching_week) + L"周  ";
+  }
+  std::wstring weekday_text = FormatChineseWeekday(local_now.wDayOfWeek);
+
+  Gdiplus::FontFamily font_family(L"Microsoft YaHei UI");
+  Gdiplus::Font date_font(&font_family, ScalePxF(13.0f),
+                          Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+  Gdiplus::SolidBrush on_surface_brush(ArgbToGdiColor(on_surface_argb));
+  Gdiplus::SolidBrush primary_brush(ArgbToGdiColor(primary_argb));
+
+  Gdiplus::StringFormat measure_fmt(Gdiplus::StringFormat::GenericTypographic());
+  measure_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap |
+                             Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+  measure_fmt.SetAlignment(Gdiplus::StringAlignmentNear);
+  measure_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+  Gdiplus::RectF prefix_bounds;
+  g.MeasureString(date_prefix.c_str(), static_cast<INT>(date_prefix.size()),
+                  &date_font, Gdiplus::PointF(0.0f, 0.0f), &measure_fmt,
+                  &prefix_bounds);
+
+  float date_center_y = header_h * 0.5f + ScalePxF(1.0f);
+  Gdiplus::RectF prefix_rect(h_pad, 0.0f, static_cast<float>(width) - h_pad * 2,
+                             header_h);
+  (void)date_center_y;
+  g.DrawString(date_prefix.c_str(), static_cast<INT>(date_prefix.size()),
+               &date_font, prefix_rect, &measure_fmt, &on_surface_brush);
+
+  Gdiplus::RectF weekday_rect(h_pad + prefix_bounds.Width, 0.0f,
+                              static_cast<float>(width) - h_pad * 2 -
+                                  prefix_bounds.Width,
+                              header_h);
+  g.DrawString(weekday_text.c_str(), static_cast<INT>(weekday_text.size()),
+               &date_font, weekday_rect, &measure_fmt, &primary_brush);
+
+  // Clip scrollable list area below fixed header.
+  const float bottom_pad = ScalePxF(static_cast<float>(kLogicalBottomPad));
+  Gdiplus::RectF list_clip(0.0f, header_h, static_cast<float>(width),
+                           static_cast<float>(height) - header_h - bottom_pad);
+  g.SetClip(list_clip);
+
+  if (visible_items_.empty()) {
+    std::wstring empty_text = snapshot_.empty_state_text.empty()
+                                  ? L"暂无后续日程"
+                                  : snapshot_.empty_state_text;
+    Gdiplus::Font empty_font(&font_family, ScalePxF(13.0f),
+                             Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush muted_brush(WithAlpha(on_surface_argb, 165));
+    Gdiplus::StringFormat center_fmt;
+    center_fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+    center_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    g.DrawString(empty_text.c_str(), static_cast<INT>(empty_text.size()),
+                 &empty_font, list_clip, &center_fmt, &muted_brush);
+  } else {
+    const BYTE tint_alpha = dark ? 51 : 26;  // ~20% dark, ~10% light
+    Gdiplus::SolidBrush card_brush(WithAlpha(primary_argb, tint_alpha));
+    Gdiplus::SolidBrush sub_brush(WithAlpha(on_surface_argb, 178));
+    Gdiplus::SolidBrush time_end_brush(WithAlpha(on_surface_argb, 165));
+
+    Gdiplus::FontFamily time_font_family(L"Consolas");
+    Gdiplus::Font title_font(&font_family, ScalePxF(13.0f),
+                             Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::Font sub_font(&font_family, ScalePxF(11.5f),
+                           Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font time_start_font(&time_font_family, ScalePxF(12.5f),
+                                  Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::Font time_end_font(&time_font_family, ScalePxF(11.5f),
+                                Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+
+    Gdiplus::StringFormat left_fmt(Gdiplus::StringFormat::GenericTypographic());
+    left_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    left_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+    left_fmt.SetAlignment(Gdiplus::StringAlignmentNear);
+    left_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+    Gdiplus::StringFormat right_fmt(
+        Gdiplus::StringFormat::GenericTypographic());
+    right_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    right_fmt.SetAlignment(Gdiplus::StringAlignmentFar);
+    right_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+    const float card_h = ScalePxF(static_cast<float>(kLogicalCardHeight));
+    const float card_gap = ScalePxF(static_cast<float>(kLogicalCardGap));
+    const float card_radius = ScalePxF(static_cast<float>(kLogicalCardRadius));
+    const float card_w = static_cast<float>(width) - h_pad * 2.0f;
+    const float inner_pad_x = ScalePxF(12.0f);
+    const float inner_pad_y = ScalePxF(7.0f);
+    const float time_col_w = ScalePxF(48.0f);
+    const float col_gap = ScalePxF(8.0f);
+
+    Gdiplus::GraphicsPath card_path;
+    for (size_t i = 0; i < visible_items_.size(); ++i) {
+      float card_y =
+          header_h + static_cast<float>(i) * (card_h + card_gap) -
+          scroll_offset_;
+      if (card_y + card_h < header_h ||
+          card_y > static_cast<float>(height) - bottom_pad) {
+        continue;
+      }
+
+      Gdiplus::RectF card_rect(h_pad, card_y, card_w, card_h);
+      AddRoundedRectPath(card_path, card_rect, card_radius);
+      g.FillPath(&card_brush, &card_path);
+
+      const auto& item = visible_items_[i];
+      float content_x = card_rect.X + inner_pad_x;
+      float content_w = card_rect.Width - inner_pad_x * 2.0f;
+      float left_w = std::max(10.0f, content_w - time_col_w - col_gap);
+      float right_x = card_rect.X + card_rect.Width - inner_pad_x - time_col_w;
+
+      float row_h = (card_rect.Height - inner_pad_y * 2.0f) * 0.5f;
+      float row1_y = card_rect.Y + inner_pad_y;
+      float row2_y = row1_y + row_h;
+
+      std::wstring sub_line;
+      if (!item.location.empty() && !item.teacher.empty()) {
+        sub_line = item.location + L"  " + item.teacher;
+      } else if (!item.location.empty()) {
+        sub_line = item.location;
+      } else {
+        sub_line = item.teacher;
+      }
+
+      if (sub_line.empty()) {
+        Gdiplus::RectF title_rect(content_x, card_rect.Y + inner_pad_y, left_w,
+                                  card_rect.Height - inner_pad_y * 2.0f);
+        g.DrawString(item.title.c_str(), static_cast<INT>(item.title.size()),
+                     &title_font, title_rect, &left_fmt, &on_surface_brush);
+      } else {
+        Gdiplus::RectF title_rect(content_x, row1_y, left_w, row_h);
+        g.DrawString(item.title.c_str(), static_cast<INT>(item.title.size()),
+                     &title_font, title_rect, &left_fmt, &on_surface_brush);
+
+        Gdiplus::RectF sub_rect(content_x, row2_y, left_w, row_h);
+        g.DrawString(sub_line.c_str(), static_cast<INT>(sub_line.size()),
+                     &sub_font, sub_rect, &left_fmt, &sub_brush);
+      }
+
+      if (!item.start_time_text.empty()) {
+        Gdiplus::RectF start_rect(right_x, row1_y, time_col_w, row_h);
+        g.DrawString(item.start_time_text.c_str(),
+                     static_cast<INT>(item.start_time_text.size()),
+                     &time_start_font, start_rect, &right_fmt,
+                     &on_surface_brush);
+      }
+      if (!item.end_time_text.empty()) {
+        Gdiplus::RectF end_rect(right_x, row2_y, time_col_w, row_h);
+        g.DrawString(item.end_time_text.c_str(),
+                     static_cast<INT>(item.end_time_text.size()),
+                     &time_end_font, end_rect, &right_fmt, &time_end_brush);
+      }
+    }
+  }
+
+  Gdiplus::Graphics screen(hdc);
+  screen.DrawImage(&offscreen, 0, 0);
+}
+
+// static
+LRESULT CALLBACK ScheduleWidgetWindow::WndProc(HWND hwnd, UINT message,
+                                               WPARAM wparam,
+                                               LPARAM lparam) noexcept {
+  ScheduleWidgetWindow* self = nullptr;
+  if (message == WM_NCCREATE) {
+    auto* cs = reinterpret_cast<CREATESTRUCTW*>(lparam);
+    self = static_cast<ScheduleWidgetWindow*>(cs->lpCreateParams);
+    ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+    if (self != nullptr) {
+      self->hwnd_ = hwnd;
+    }
+  } else {
+    self = reinterpret_cast<ScheduleWidgetWindow*>(
+        ::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  }
+
+  if (self != nullptr) {
+    return self->HandleMessage(hwnd, message, wparam, lparam);
+  }
+  return ::DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+LRESULT ScheduleWidgetWindow::HandleMessage(HWND hwnd, UINT message,
+                                            WPARAM wparam,
+                                            LPARAM lparam) noexcept {
+  switch (message) {
+    case WM_MOUSEACTIVATE:
+      return MA_NOACTIVATE;
+
+    case WM_ERASEBKGND:
+      return 1;
+
+    case WM_WINDOWPOSCHANGING: {
+      auto* wp = reinterpret_cast<WINDOWPOS*>(lparam);
+      if (wp != nullptr && !(wp->flags & SWP_NOZORDER)) {
+        wp->hwndInsertAfter = HWND_BOTTOM;
+      }
+      return 0;
+    }
+
+    case WM_ACTIVATE:
+      EnforceBottomZOrder();
+      return 0;
+
+    case WM_DPICHANGED: {
+      UINT new_dpi = HIWORD(wparam);
+      ApplyDpiAndSize(new_dpi);
+      ClampToWorkArea(false);
+      ::InvalidateRect(hwnd, nullptr, FALSE);
+      return 0;
+    }
+
+    case WM_DISPLAYCHANGE:
+      ClampToWorkArea(true);
+      ::InvalidateRect(hwnd, nullptr, FALSE);
+      return 0;
+
+    case WM_SETTINGCHANGE:
+      ::InvalidateRect(hwnd, nullptr, FALSE);
+      return 0;
+
+    case WM_TIMECHANGE:
+      RebuildVisibleItemsAndTimer();
+      ::InvalidateRect(hwnd, nullptr, FALSE);
+      return 0;
+
+    case WM_POWERBROADCAST:
+      if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
+        RebuildVisibleItemsAndTimer();
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+      }
+      return TRUE;
+
+    case WM_TIMER:
+      if (wparam == kRefreshTimerId) {
+        RebuildVisibleItemsAndTimer();
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+      }
+      return 0;
+
+    case WM_MOUSEWHEEL:
+      HandleMouseWheel(wparam);
+      return 0;
+
+    case WM_LBUTTONDOWN:
+      HandleLeftButtonDown(lparam);
+      return 0;
+
+    case WM_MOUSEMOVE:
+      HandleMouseMove(lparam);
+      return 0;
+
+    case WM_LBUTTONUP:
+      HandleLeftButtonUp(lparam);
+      return 0;
+
+    case WM_CAPTURECHANGED:
+      pointer_down_ = false;
+      pointer_in_header_ = false;
+      is_dragging_ = false;
+      return 0;
+
+    case WM_PAINT: {
+      PAINTSTRUCT ps{};
+      HDC hdc = ::BeginPaint(hwnd, &ps);
+      RECT rc{};
+      ::GetClientRect(hwnd, &rc);
+      Paint(hdc, rc);
+      ::EndPaint(hwnd, &ps);
+      return 0;
+    }
+
+    case WM_DESTROY:
+      ::KillTimer(hwnd, kRefreshTimerId);
+      hwnd_ = nullptr;
+      return 0;
+
+    default:
+      return ::DefWindowProcW(hwnd, message, wparam, lparam);
+  }
+}

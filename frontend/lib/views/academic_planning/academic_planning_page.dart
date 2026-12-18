@@ -217,6 +217,7 @@ class _AcademicPlanningPageState extends ConsumerState<AcademicPlanningPage> {
                       if (showTabs) ...[
                         const SizedBox(height: 14),
                         SectionSwitch<AcademicPlanningTab>(
+                          expand: true,
                           sections: const [
                             (
                               value: AcademicPlanningTab.progress,

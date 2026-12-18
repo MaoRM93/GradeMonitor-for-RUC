@@ -219,7 +219,7 @@ class ActivitySectionPage extends StatelessWidget {
       builder: (context, gates, _) {
         final enabled = gates[FeatureGateService.flag1105Activities] ?? true;
         if (!enabled) return const SizedBox.shrink();
-        return _ActivityShell(
+        final shell = _ActivityShell(
           embedded: embedded,
           onScanQr: onScanQr,
           onOpenOfficial: onOpenOfficial,
@@ -229,6 +229,12 @@ class ActivitySectionPage extends StatelessWidget {
           initialTab: initialTab,
           allowDemoFallback: allowDemoFallback,
           gates: gates,
+        );
+        if (isCompactLayout(context)) return shell;
+        return Navigator(
+          onGenerateRoute: (_) => MaterialPageRoute<void>(
+            builder: (_) => shell,
+          ),
         );
       },
     );
@@ -543,29 +549,26 @@ class _ActivityShellState extends ConsumerState<_ActivityShell>
               ),
               Padding(
                 padding: EdgeInsets.fromLTRB(hPad, 14, hPad, 12),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: AnimatedBuilder(
-                    animation: _tabs,
-                    builder: (context, _) => SectionSwitch<int>(
-                      expand: compact,
-                      scrollable: compact,
-                      selected: _tabs.index,
-                      onSelected: _tabs.animateTo,
-                      sections: [
-                        (value: 0, label: '形策讲座', icon: Icons.explore_outlined),
-                        (
-                          value: 1,
-                          label: '职业实践',
-                          icon: Icons.workspace_premium_outlined,
-                        ),
-                        (
-                          value: 2,
-                          label: '我的成绩',
-                          icon: Icons.event_available_rounded,
-                        ),
-                      ],
-                    ),
+                child: AnimatedBuilder(
+                  animation: _tabs,
+                  builder: (context, _) => SectionSwitch<int>(
+                    expand: true,
+                    scrollable: false,
+                    selected: _tabs.index,
+                    onSelected: _tabs.animateTo,
+                    sections: [
+                      (value: 0, label: '形策讲座', icon: Icons.explore_outlined),
+                      (
+                        value: 1,
+                        label: '职业实践',
+                        icon: Icons.workspace_premium_outlined,
+                      ),
+                      (
+                        value: 2,
+                        label: '我的成绩',
+                        icon: Icons.event_available_rounded,
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -847,7 +850,7 @@ class _DiscoverTabState extends State<_DiscoverTab>
                     crossAxisCount: cross,
                     mainAxisSpacing: 12,
                     crossAxisSpacing: 12,
-                    childAspectRatio: activityCardAspectRatio(cross),
+                    mainAxisExtent: activityCardMainAxisExtent(context),
                   ),
                   delegate: SliverChildBuilderDelegate((context, index) {
                     final a = visible[index];
@@ -919,17 +922,23 @@ int activityGridColumns(double width) {
 }
 
 double activityCardAspectRatio(int columns) {
-  // 目标卡宽 240–300：海报 5:7 + 文本区。
+  // 横向卡片布局：左侧 96x134 海报 + 右侧信息与底部按钮。
   switch (columns) {
     case 5:
-      return 0.62;
+      return 1.40;
     case 4:
-      return 0.66;
+      return 1.42;
     case 3:
-      return 0.68;
+      return 1.45;
     default:
       return 1.35;
   }
+}
+
+double activityCardMainAxisExtent(BuildContext context) {
+  final scale = MediaQuery.textScalerOf(context).scale(1.0);
+  final extra = scale > 1.0 ? (scale - 1.0).clamp(0.0, 1.0) * 110.0 : 0.0;
+  return 188.0 + extra;
 }
 
 // ====================== 搜索与快捷筛选 ======================
@@ -1374,7 +1383,9 @@ class ActivityCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final timeRange = formatBeijingRange(activity.startTime, activity.endTime);
+    final timeRange = horizontal
+        ? formatBeijingRange(activity.startTime, activity.endTime)
+        : formatBeijingCardRange(activity.startTime, activity.endTime);
     final meta = joinActivityMeta([
       if (activity.category.isNotEmpty) activity.category,
       if (activity.partakeScore != null)
@@ -1431,11 +1442,11 @@ class _RegistrationAction extends StatelessWidget {
         action = () => _toggleReminder(context);
       case RegistrationState.full:
         final on = controller.isReminderOn(activity.aid);
-        label = on ? '已设余位提醒' : '满员 余位提醒';
+        label = on ? '已设余位提醒' : '候补';
         filled = on;
         action = () => _toggleReminder(context);
       case RegistrationState.registered:
-        label = '已报名 查看';
+        label = '已报名';
         action = () => _showRegistration(context);
       case RegistrationState.closed:
         label = '已截止';
@@ -1484,11 +1495,6 @@ class _RegistrationAction extends StatelessWidget {
     if (controller.monitorEnabled) {
       final on = controller.isReminderOn(activity.aid);
       controller.setReminder(activity.aid, enabled: !on);
-    }
-    if (FeatureGateService.instance.isEnabled(
-      FeatureGateService.flag1118MonitorDevNotice,
-    )) {
-      ToastHost().show('紧锣密鼓开发中，敬请期待！');
     }
   }
 
@@ -1802,7 +1808,7 @@ class _MineTabState extends State<_MineTab> with AutomaticKeepAliveClientMixin {
                     service: widget.service,
                     signedIn:
                         items[index].attended || _signedIn(items[index].aid),
-                    nativeEnrollEnabled: controller.nativeEnrollEnabled,
+                    nativeEnrollEnabled: true,
                     onOpenOfficial: widget.onOpenOfficial,
                     onScanQr: widget.onScanQr,
                   ),
@@ -2041,9 +2047,6 @@ class _MyActivityCard extends StatelessWidget {
     if (ok != true) return;
     final result = await controller.cancel(activity);
     if (!context.mounted) return;
-    if (result.isUnsupported) {
-      onOpenOfficial(activity.aid);
-    }
     _snack(context, result.message);
   }
 }

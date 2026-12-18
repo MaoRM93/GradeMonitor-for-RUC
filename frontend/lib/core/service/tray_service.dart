@@ -64,13 +64,6 @@ class TrayService {
   }
 
   bool get initialized => _initialized;
-
-  Future<void> _quitApp() async {
-    _log.info('退出程序');
-    await BackendService().stop();
-    await trayManager.destroy();
-    exit(0);
-  }
 }
 
 class _TrayHandler implements TrayListener {

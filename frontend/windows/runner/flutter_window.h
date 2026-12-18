@@ -9,6 +9,7 @@
 
 #include <memory>
 
+#include "schedule_widget_channel.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -38,6 +39,9 @@ class FlutterWindow : public Win32Window {
   // Native QR image input channel (grademonitor/qr_input).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       qr_input_channel_;
+
+  // Native desktop timetable widget channel (com.grademonitor.app/schedule_widget).
+  std::unique_ptr<ScheduleWidgetChannel> schedule_widget_channel_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

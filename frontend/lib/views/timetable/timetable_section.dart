@@ -1,6 +1,7 @@
 /// 课表主面板 TimetableSection：供仪表板嵌入（填满剩余高度）与整页包装。
 library;
 
+import 'dart:async';
 import 'dart:io';
 import '../../widgets/toast_host.dart';
 
@@ -8,13 +9,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
+import '../../backend/service/activities/activity_models.dart';
+import '../../backend/service/career_lectures/career_lecture_models.dart';
 import '../../backend/service/timetable/timetable.dart';
 import '../../backend/storage/app_prefs_storage.dart';
 import '../../backend/storage/cache_storage.dart';
 import '../../backend/storage/timetable_storage.dart';
+import '../../core/service/nav_signal.dart';
+import '../../core/service/platform_info.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/meta_separator.dart';
+import '../../providers/activities_provider.dart';
+import '../../providers/career_lectures_provider.dart';
 import '../../providers/timetable_provider.dart';
+import '../activities/activity_common_widgets.dart';
+import '../activities/activity_detail_page.dart';
+import '../career_lectures/career_lectures_page.dart';
 import 'course_detail_sheet.dart';
 import 'custom_schedule_dialog.dart';
 import 'timetable_day_view.dart';
@@ -55,6 +65,7 @@ class TimetableSection extends ConsumerStatefulWidget {
 
   final DateTime Function()? clock;
   final bool showDebugEmptyState;
+  final void Function(TimetableOverlayItem item)? onActivityTap;
 
   const TimetableSection({
     super.key,
@@ -69,6 +80,7 @@ class TimetableSection extends ConsumerStatefulWidget {
     this.overlayLoader,
     this.clock,
     this.showDebugEmptyState = false,
+    this.onActivityTap,
   });
 
   @override
@@ -77,10 +89,12 @@ class TimetableSection extends ConsumerStatefulWidget {
 
 class _TimetableSectionState extends ConsumerState<TimetableSection> {
   bool _insideFullscreen = false;
+  DateTime? _deepLinkSelectedDate;
 
   @override
   void initState() {
     super.initState();
+    scheduleDeepLinkSignal.addListener(_onDeepLinkSignal);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       // 使用 post-frame 写入外部叠加（不会在 build 中更改 provider）。
@@ -90,7 +104,224 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
         final controller = ref.read(timetableControllerProvider.notifier);
         if (items.isNotEmpty) controller.refreshOverlays(extras: items);
       }
+      _consumeDeepLinkSignal();
     });
+  }
+
+  @override
+  void dispose() {
+    scheduleDeepLinkSignal.removeListener(_onDeepLinkSignal);
+    super.dispose();
+  }
+
+  void _onDeepLinkSignal() {
+    if (!mounted) return;
+    // 信号可能在没有其他重建来源时写入（首页已在前台），这里主动请求一帧，
+    // 否则 post-frame 回调要等到下一次外部触发的帧才执行。
+    WidgetsBinding.instance.ensureVisualUpdate();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _consumeDeepLinkSignal();
+    });
+  }
+
+  Future<void> _consumeDeepLinkSignal() async {
+    if (!mounted || widget.isFullscreen) return;
+    final target = scheduleDeepLinkSignal.value;
+    if (target == null) return;
+    scheduleDeepLinkSignal.value = null;
+
+    final activeAccount = (CacheStorage.activeAccount ?? '').trim();
+    if (activeAccount.isEmpty) return;
+    final targetHash = (target.accountHash ?? '').trim();
+    if (targetHash.isNotEmpty &&
+        CacheStorage.accountHash(activeAccount) != targetHash) {
+      return;
+    }
+
+    DateTime? targetDate;
+    final dateIso = (target.dateIso ?? '').trim();
+    if (dateIso.isNotEmpty) {
+      final parsed = DateTime.tryParse(dateIso);
+      if (parsed != null) {
+        targetDate = DateTime(parsed.year, parsed.month, parsed.day);
+      }
+    }
+
+    final controller = ref.read(timetableControllerProvider.notifier);
+    final state = ref.read(timetableControllerProvider);
+    int? week = target.teachingWeek;
+    if ((week == null || week <= 0) &&
+        targetDate != null &&
+        state.snapshot?.weekStartDate != null) {
+      week = weekNumberForDate(targetDate, state.snapshot!.weekStartDate!);
+    }
+    if (week != null && week > 0) {
+      controller.selectWeek(week);
+    }
+    if (targetDate != null) {
+      setState(() => _deepLinkSelectedDate = targetDate);
+    }
+
+    final id = (target.id ?? '').trim();
+    final effectiveWeek =
+        (week != null && week > 0) ? week : state.selectedWeek;
+    switch (target.route) {
+      case 'course':
+        if (id.isNotEmpty && state.snapshot != null) {
+          for (final c in state.snapshot!.courses) {
+            if (c.id == id) {
+              await showCourseDetailSheet(
+                context,
+                c,
+                week: effectiveWeek,
+                weekStartDate: state.snapshot?.weekStartDate,
+              );
+              break;
+            }
+          }
+        }
+      case 'custom':
+        if (id.isNotEmpty) {
+          for (final item in state.customItems) {
+            if (item.id == id) {
+              await _handleCustomTap(item, targetDate: targetDate);
+              break;
+            }
+          }
+        }
+      case 'activity':
+        if (id.isNotEmpty) {
+          await _openActivityDetailById(id);
+        }
+      case 'lecture':
+        if (id.isNotEmpty) {
+          await _openLectureDetailById(id);
+        }
+      case 'timetable':
+      default:
+        break;
+    }
+  }
+
+  Future<void> _handleCustomTap(
+    CustomScheduleItem item, {
+    DateTime? targetDate,
+  }) async {
+    final shouldEdit = await showCustomScheduleDetailSheet(
+      context,
+      item,
+      targetDate: targetDate,
+    );
+    if (shouldEdit == true && mounted) {
+      await _openCustomDialog(item);
+    }
+  }
+
+  Future<void> _openCustomDialog([CustomScheduleItem? existing]) async {
+    final state = ref.read(timetableControllerProvider);
+    final controller = ref.read(timetableControllerProvider.notifier);
+    final nowWall = beijingWallClock((widget.clock ?? state.clock)());
+    final result = await showCustomScheduleDialog(
+      context,
+      existing: existing,
+      initialDate: nowWall,
+    );
+    if (result == null) return;
+    if (result is CustomScheduleDelete) {
+      controller.deleteCustomItem(result.id);
+      ToastHost().show('已删除日程');
+    } else if (result is CustomScheduleItem) {
+      controller.saveCustomItem(result);
+      ToastHost().show('已保存日程');
+    }
+  }
+
+  Future<void> _handleActivityTap(TimetableOverlayItem item) async {
+    if (widget.onActivityTap != null) {
+      widget.onActivityTap!(item);
+      return;
+    }
+    if (item.kind == 'lecture') {
+      final lid = item.id.startsWith('lecture-')
+          ? item.id.substring('lecture-'.length)
+          : item.id;
+      await _openLectureDetailById(lid);
+      return;
+    }
+    await _openActivityDetailById(item.id, overlay: item);
+  }
+
+  Future<void> _openActivityDetailById(
+    String rawId, {
+    TimetableOverlayItem? overlay,
+  }) async {
+    final aid = rawId.startsWith('activity-')
+        ? rawId.substring('activity-'.length)
+        : rawId;
+    if (aid.isEmpty || !mounted) return;
+    final controller = ref.read(activityControllerProvider.notifier);
+    final service = ref.read(activityServiceProvider);
+    final activities = ref.read(activityControllerProvider).activities;
+    SchoolActivity? found;
+    for (final a in activities) {
+      if (a.aid == aid) {
+        found = a;
+        break;
+      }
+    }
+    final activity = found ??
+        SchoolActivity(
+          aid: aid,
+          name: overlay?.title ?? '活动详情',
+          startTime: overlay?.start,
+          endTime: overlay?.end,
+          location: overlay?.location ?? '',
+          category: overlay?.note ?? '',
+        );
+    unawaited(controller.selectAndLoad(aid));
+    await Navigator.of(context, rootNavigator: isCompactLayout(context)).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ActivityDetailPage(
+          activity: activity,
+          controller: controller,
+          service: service,
+          onOpenOfficial: (id) {
+            unawaited(openActivityOfficialPage(id));
+          },
+        ),
+      ),
+    );
+    if (controller.current.selectedAid == aid) {
+      controller.select(null);
+    }
+  }
+
+  Future<void> _openLectureDetailById(String rawId) async {
+    final lid = rawId.startsWith('lecture-')
+        ? rawId.substring('lecture-'.length)
+        : rawId;
+    if (lid.isEmpty || !mounted) return;
+    final controller = ref.read(careerLectureControllerProvider.notifier);
+    final records = ref.read(careerLectureControllerProvider).records;
+    CareerLecture? found;
+    for (final l in records) {
+      if (l.id == lid) {
+        found = l;
+        break;
+      }
+    }
+    if (found == null) return;
+    await Navigator.of(context, rootNavigator: isCompactLayout(context)).push(
+      MaterialPageRoute<void>(
+        builder: (_) => CareerLectureDetailPage(
+          lecture: found!,
+          controller: controller,
+          onOpenOfficial: (id) {
+            unawaited(launchCareerLectureOfficial(id));
+          },
+        ),
+      ),
+    );
   }
 
   @override
@@ -131,21 +362,8 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
       ToastHost().show(text);
     }
 
-    Future<void> openCustomDialog([CustomScheduleItem? existing]) async {
-      final result = await showCustomScheduleDialog(
-        context,
-        existing: existing,
-        initialDate: nowWall,
-      );
-      if (result == null) return;
-      if (result is CustomScheduleDelete) {
-        controller.deleteCustomItem(result.id);
-        showMessage('已删除日程');
-      } else if (result is CustomScheduleItem) {
-        controller.saveCustomItem(result);
-        showMessage('已保存日程');
-      }
-    }
+    Future<void> openCustomDialog([CustomScheduleItem? existing]) =>
+        _openCustomDialog(existing);
 
     Future<void> exportIcs() async {
       final snap = state.snapshot;
@@ -197,6 +415,20 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
     final mode = state.viewMode;
     final useDay = widget.daily || mode == TimetableViewMode.day;
 
+    // 首页宽屏紧凑课表：周末列按策略自动增减。
+    final visibleDays = state.snapshot == null
+        ? const <int>[1, 2, 3, 4, 5]
+        : visibleWeekdaysFor(
+            snapshot: state.snapshot!,
+            week: state.selectedWeek,
+            display: state.weekendDisplay,
+            nowWall: nowWall,
+            showNonCurrentWeek: state.showNonCurrentWeek,
+            overlays: effectiveOverlays
+                .where((o) => o.isCustom ? state.showCustom : state.showLectures)
+                .toList(growable: false),
+          );
+
     final toolbar = ValueListenableBuilder<int>(
       valueListenable: appPrefsRevisionProvider,
       builder: (context, _, _) => TimetableToolbar(
@@ -224,10 +456,11 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
         onAddCustom: () => openCustomDialog(),
         onExportIcs: exportIcs,
         onToggleFullscreen: toggleFullscreen,
-        onToggleViewMode: widget.plainTable || widget.daily ? null : () => controller.setViewMode(mode == TimetableViewMode.week ? TimetableViewMode.day : TimetableViewMode.week),
-        onToggleWeekend: widget.plainTable || widget.daily ? null : controller.toggleWeekend,
+        onToggleViewMode: widget.daily ? null : () => controller.setViewMode(mode == TimetableViewMode.week ? TimetableViewMode.day : TimetableViewMode.week),
+        onSetWeekendDisplay: widget.daily ? null : controller.setWeekendDisplay,
         onToggleNonCurrent: controller.toggleNonCurrentWeek,
         onToggleLectures: controller.toggleLectures,
+        onToggleCustom: controller.toggleCustom,
       ),
     );
 
@@ -246,15 +479,22 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
         onAction: (state.error != null || canRefresh) ? () => controller.refresh() : null,
       );
     } else if (widget.plainTable) {
-      body = _PlainTimetable(
-        snapshot: snap,
-        week: state.selectedWeek,
-        showNonCurrentWeek: state.showNonCurrentWeek,
-        overlays: visibleOverlays,
-        onCourseTap: (course) => showCourseDetailSheet(
-          context, course, week: state.selectedWeek, weekStartDate: snap.weekStartDate,
+      body = Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        child: TimetableGrid(
+          snapshot: snap,
+          week: state.selectedWeek,
+          nowWall: nowWall,
+          visibleDays: visibleDays,
+          density: TimetableDensity.compact,
+          showNonCurrentWeek: state.showNonCurrentWeek,
+          overlays: visibleOverlays,
+          onCourseTap: (c) => showCourseDetailSheet(
+            context, c, week: state.selectedWeek, weekStartDate: snap.weekStartDate,
+          ),
+          onCustomTap: _handleCustomTap,
+          onActivityTap: _handleActivityTap,
         ),
-        onCustomTap: openCustomDialog,
       );
     } else if (useDay) {
       body = TimetableDayView(
@@ -264,9 +504,12 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
         scrollWithParent: widget.scrollWithParent,
         showNonCurrentWeek: state.showNonCurrentWeek,
         showCustom: state.showCustom,
+        todayRequestId: state.todayRequestId,
         overlays: visibleOverlays,
+        selectedDate: _deepLinkSelectedDate,
         onCourseTap: (c) => showCourseDetailSheet(context, c, week: state.selectedWeek, weekStartDate: snap.weekStartDate),
-        onCustomTap: openCustomDialog,
+        onCustomTap: _handleCustomTap,
+        onActivityTap: _handleActivityTap,
         onAddCustom: () => openCustomDialog(),
       );
     } else {
@@ -274,11 +517,13 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
         snapshot: snap,
         week: state.selectedWeek,
         nowWall: nowWall,
-        showWeekend: state.showWeekend,
+        visibleDays: visibleDays,
         showNonCurrentWeek: state.showNonCurrentWeek,
         overlays: visibleOverlays,
+        selectedDate: _deepLinkSelectedDate,
         onCourseTap: (c) => showCourseDetailSheet(context, c, week: state.selectedWeek, weekStartDate: snap.weekStartDate),
-        onCustomTap: openCustomDialog,
+        onCustomTap: _handleCustomTap,
+        onActivityTap: _handleActivityTap,
       );
       Widget grid = rawGrid;
       if (width < 680) {
@@ -396,105 +641,5 @@ class _EmptyState extends StatelessWidget {
         ),
       ),
     );
-  }
-}
-
-
-class _PlainTimetable extends StatelessWidget {
-  const _PlainTimetable({
-    required this.snapshot,
-    required this.week,
-    required this.showNonCurrentWeek,
-    required this.overlays,
-    required this.onCourseTap,
-    required this.onCustomTap,
-  });
-
-  final TimetableSnapshot snapshot;
-  final int week;
-  final bool showNonCurrentWeek;
-  final List<TimetableOverlayItem> overlays;
-  final ValueChanged<TimetableCourse> onCourseTap;
-  final ValueChanged<CustomScheduleItem> onCustomTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final monday = snapshot.weekStartDate == null
-        ? null
-        : addDays(snapshot.weekStartDate!, (week - 1) * 7);
-    final entries = <({int day, DateTime start, DateTime end, String title,
-        String place, VoidCallback? onTap})>[
-      for (final course in coursesForWeek(snapshot, week, includeNonCurrent: showNonCurrentWeek))
-        (
-          day: course.explicitDate?.weekday ?? course.weekday,
-          start: course.startTime,
-          end: course.endTime,
-          title: course.isCancelled ? joinMeta([course.kcName, '停课']) :
-              (!isCourseInWeek(course, week) ? joinMeta([course.kcName, '非本周']) : course.kcName),
-          place: course.classroom,
-          onTap: () => onCourseTap(course),
-        ),
-      if (monday != null)
-        for (final item in overlays)
-          if (!wallDate(item.start).isBefore(monday) && wallDate(item.start).isBefore(addDays(monday, 7)))
-            (day: item.start.weekday, start: item.start, end: item.end,
-              title: item.title, place: item.location,
-              onTap: item.isCustom ? () => onCustomTap(item.toCustomItem()) : null),
-    ]..sort((a, b) {
-      final dayOrder = a.day.compareTo(b.day);
-      return dayOrder != 0 ? dayOrder : formatHm(a.start).compareTo(formatHm(b.start));
-    });
-    if (entries.isEmpty) return const Center(child: Text('本周暂无课程'));
-
-    final byDay = List.generate(7, (index) =>
-        entries.where((entry) => entry.day == index + 1).toList());
-    final rows = byDay.fold<int>(0, (count, items) => items.length > count ? items.length : count);
-    return LayoutBuilder(builder: (context, constraints) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-        child: FittedBox(
-          alignment: Alignment.topCenter,
-          fit: BoxFit.scaleDown,
-          child: SizedBox(
-            width: (constraints.maxWidth - 16).clamp(1.0, double.infinity),
-            child: Table(
-              border: TableBorder.all(color: theme.colorScheme.outlineVariant),
-              defaultVerticalAlignment: TableCellVerticalAlignment.top,
-              children: [
-                TableRow(children: [
-                  for (final label in const ['周一', '周二', '周三', '周四', '周五', '周六', '周日'])
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 5),
-                      child: Text(label, textAlign: TextAlign.center, style: theme.textTheme.labelLarge),
-                    ),
-                ]),
-                for (var row = 0; row < rows; row++)
-                  TableRow(children: [
-                    for (final day in byDay)
-                      if (row >= day.length)
-                        const SizedBox.shrink()
-                      else
-                        InkWell(
-                          onTap: day[row].onTap,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
-                            child: Text(
-                              [
-                                '${formatHm(day[row].start)}–${formatHm(day[row].end)}',
-                                day[row].title,
-                                if (day[row].place.isNotEmpty) day[row].place,
-                              ].join('\n'),
-                              style: theme.textTheme.bodySmall?.copyWith(height: 1.18),
-                            ),
-                          ),
-                        ),
-                  ]),
-              ],
-            ),
-          ),
-        ),
-      );
-    });
   }
 }

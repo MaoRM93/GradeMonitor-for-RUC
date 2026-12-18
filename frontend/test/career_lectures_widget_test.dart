@@ -267,7 +267,8 @@ void main() {
       final widget = tester.widget<SectionSwitch<int>>(tabSwitch);
       final labels = ['形策讲座', '职业实践', '我的成绩'];
       expect(widget.sections.map((s) => s.label).toList(), labels);
-      expect(widget.scrollable, isTrue);
+      expect(widget.expand, isTrue);
+      expect(widget.scrollable, isFalse);
       for (var i = 0; i < labels.length; i++) {
         final finder = find.descendant(
           of: tabSwitch,
@@ -428,10 +429,14 @@ void main() {
         find.descendant(of: card, matching: find.byType(ActivityPoster)),
         findsOneWidget,
       );
-      expect(
-        find.descendant(of: card, matching: find.byType(Image)),
-        findsNothing,
+      final imgFinder = find.descendant(
+        of: card,
+        matching: find.byType(Image),
       );
+      expect(imgFinder, findsOneWidget);
+      final img = tester.widget<Image>(imgFinder).image;
+      expect(img, isA<AssetImage>());
+      expect((img as AssetImage).assetName, 'assets/error.png');
     }
     expect(find.byKey(const ValueKey('career-card-2')), findsOneWidget);
     expect(
@@ -475,13 +480,14 @@ void main() {
           .onPressed,
       isNotNull,
     );
-    expect(
-      find.descendant(
-        of: find.byType(ActivityDetailLayout),
-        matching: find.byType(Image),
-      ),
-      findsNothing,
+    final detailImgFinder = find.descendant(
+      of: find.byType(ActivityDetailLayout),
+      matching: find.byType(Image),
     );
+    expect(detailImgFinder, findsOneWidget);
+    final detailImg = tester.widget<Image>(detailImgFinder).image;
+    expect(detailImg, isA<AssetImage>());
+    expect((detailImg as AssetImage).assetName, 'assets/error.png');
     pending.completeError(const SocketException('offline'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('career-detail-loading')), findsNothing);

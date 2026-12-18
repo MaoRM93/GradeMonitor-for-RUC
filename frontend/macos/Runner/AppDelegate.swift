@@ -3,7 +3,7 @@ import FlutterMacOS
 import UserNotifications
 
 @main
-class AppDelegate: FlutterAppDelegate {
+class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
   private var flutterHasRenderedFirstFrame = false
   private var startupAttentionRequest: Int?
 
@@ -17,6 +17,7 @@ class AppDelegate: FlutterAppDelegate {
 
     // 请求 macOS 通知权限（仅一次，用户拒绝也不影响 App 运行）
     let center = UNUserNotificationCenter.current()
+    center.delegate = self
     center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
       if let error = error {
         NSLog("GradeMonitor: 通知权限请求失败: \(error.localizedDescription)")
@@ -47,6 +48,52 @@ class AppDelegate: FlutterAppDelegate {
 
   override func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
     return true
+  }
+
+  override func application(_ application: NSApplication, open urls: [URL]) {
+    guard let url = urls.first(where: { $0.scheme?.lowercased() == "grademonitor" }) else {
+      return
+    }
+    ScheduleWidgetChannel.handleDeepLink(url.absoluteString)
+    bringMainWindowToFront()
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    if #available(macOS 11.0, *) {
+      completionHandler([.banner, .sound])
+    } else {
+      completionHandler([.alert, .sound])
+    }
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    let request = response.notification.request
+    let userInfo = request.content.userInfo
+    if request.identifier.hasPrefix("sched_") || userInfo["deepLink"] != nil || userInfo["route"] != nil {
+      ScheduleWidgetChannel.handleNotificationResponse(userInfo)
+      bringMainWindowToFront()
+    }
+    completionHandler()
+  }
+
+  private func bringMainWindowToFront() {
+    DispatchQueue.main.async { [weak self] in
+      if let window = self?.mainFlutterWindow {
+        if window.isMiniaturized {
+          window.deminiaturize(nil)
+        }
+        window.makeKeyAndOrderFront(nil)
+      }
+      NSApplication.shared.activate(ignoringOtherApps: true)
+    }
   }
 
   private func configureLaunchChannel() {

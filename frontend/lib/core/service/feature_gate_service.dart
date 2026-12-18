@@ -115,7 +115,6 @@ class FeatureGateService {
   static const String flag1103Timetable = 'Flag-1103';
   static const String flag1104TimetableMonitor = 'Flag-1104';
   static const String flag1105Activities = 'Flag-1105';
-  static const String flag1106ActivitiesNativeEnroll = 'Flag-1106';
   static const String flag1107ActivitiesMonitor = 'Flag-1107';
   static const String flag1108ActivityPoints = 'Flag-1108';
   static const String flag1109QrRecognition = 'Flag-1109';
@@ -154,7 +153,7 @@ class FeatureGateService {
 
   /// 单个开关是否开启；未知编号视为开启。
   bool isEnabled(String id) => states.value[id] ??
-      (id != flag1104TimetableMonitor && id != flag1107ActivitiesMonitor);
+      (id != flag1104TimetableMonitor);
 
   /// 拉取开关表。并发调用共享同一次请求。
   Future<void> ensureLoaded({bool force = false}) {

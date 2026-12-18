@@ -1,6 +1,11 @@
 import '../../widgets/secondary_app_bar.dart';
 import '../../backend/auth/login_manager.dart' show TeachingAuth, AuthState;
+import '../../backend/service/schedule/schedule_reminder_service.dart';
+import '../../backend/service/schedule/schedule_widget_bridge.dart';
+import '../../backend/service/schedule/unified_schedule_service.dart';
 import '../../backend/storage/app_prefs_storage.dart';
+import '../../backend/storage/cache_storage.dart';
+import '../../backend/storage/settings_storage.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -12,6 +17,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../../core/network/api_client.dart';
+import '../../core/service/notification_service.dart';
 import '../../core/service/platform_info.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/service/tray_service.dart';
@@ -34,6 +40,8 @@ import '../navigation/developer_login_dialog.dart';
 import '../forwarders/notification_forwarders_page.dart';
 import 'developer_options.dart';
 import 'settings_banner_background.dart';
+import '../oobe/oobe_screen.dart';
+import '../oobe/testing/oobe_test_controller.dart';
 
 /// 系统设置页面（所有开关即时生效）
 class SettingsPage extends ConsumerStatefulWidget {
@@ -90,10 +98,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
   // 通知设置
   String _notifyMode = '详细';
+  bool _scheduleReminderEnabled = false;
+  int _scheduleReminderLeadMinutes = 20;
+  bool _scheduleReminderCourseEnabled = true;
+  bool _scheduleReminderLectureEnabled = true;
+  bool _scheduleReminderCustomEnabled = true;
+  bool _desktopWidgetEnabled = false;
   bool _autoStart = false;
   bool _showMenubarIcon = true;
   bool _hideUnknownCourses = true;
-  bool _prevShowMenubarIcon = true;
   bool _loaded = false;
   bool _checkingAuth = false;
 
@@ -159,6 +172,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     TeachingAuth.state.addListener(_onAuth);
     developerOptionsEnabled.addListener(_onDeveloperEnabled);
     FeatureGateService.instance.states.addListener(_onFeatureGatesChanged);
+    // 内部测试入口独立于真实功能开关；读取本地值，默认关闭。
+    OobeTestController.instance.addListener(_onOobeTestChanged);
+    OobeTestController.instance.load();
     Future.microtask(_loadSettings);
   }
 
@@ -166,6 +182,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     if (!mounted) return;
     setState(() {});
   }
+
+  void _onOobeTestChanged() {
+    if (mounted) setState(() {});
+  }
+
+
 
   void _onDeveloperEnabled() {
     if (mounted)
@@ -236,10 +258,22 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _startTime = start;
     _endTime = end;
     _notifyMode = s.notifyMode;
+    final rawSettings = SettingsStorage.loadSettings();
+    _scheduleReminderEnabled = rawSettings['schedule_reminder_enabled'] == true;
+    final rawLead = rawSettings['schedule_reminder_lead_minutes'];
+    _scheduleReminderLeadMinutes =
+        (rawLead is int ? rawLead : int.tryParse('$rawLead') ?? 20)
+            .clamp(0, 1440);
+    _scheduleReminderCourseEnabled =
+        rawSettings['schedule_reminder_course_enabled'] != false;
+    _scheduleReminderLectureEnabled =
+        rawSettings['schedule_reminder_lecture_enabled'] != false;
+    _scheduleReminderCustomEnabled =
+        rawSettings['schedule_reminder_custom_enabled'] != false;
+    _desktopWidgetEnabled = rawSettings['desktop_widget_enabled'] == true;
     _autoStart = s.autoStart;
     _showMenubarIcon = s.showMenubarIcon;
     _hideUnknownCourses = s.hideUnknownCourses;
-    _prevShowMenubarIcon = s.showMenubarIcon;
     _loginMode = s.loginMode;
     _workMode = s.workMode;
     _loaded = true;
@@ -276,137 +310,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     );
     developerOptionsEnabled.value = _developerEnabled;
     if (mounted) setState(() {});
-  }
-
-  Future<void> _showThemePicker() async {
-    final controller = ThemeController.instance;
-    await controller.load();
-    if (!mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final colorScheme = Theme.of(context).colorScheme;
-          String modeLabel(ThemeMode mode) => switch (mode) {
-            ThemeMode.system => '跟随系统',
-            ThemeMode.light => '浅色',
-            ThemeMode.dark => '深色',
-          };
-          return AlertDialog(
-            title: const Text('选择一套主题吧'),
-            content: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 520),
-              child: SizedBox(
-                width: double.maxFinite,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '外观模式',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: colorScheme.onSurface,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        children: ThemeMode.values.map((mode) {
-                          return ChoiceChip(
-                            label: Text(modeLabel(mode)),
-                            selected: controller.mode == mode,
-                            side: BorderSide.none,
-                            backgroundColor:
-                                colorScheme.surfaceContainerHighest,
-                            selectedColor: colorScheme.primary.withValues(
-                              alpha: .16,
-                            ),
-                            onSelected: (_) async {
-                              await controller.setMode(mode);
-                              setDialogState(() {});
-                            },
-                          );
-                        }).toList(),
-                      ),
-                      const SizedBox(height: 18),
-                      Text(
-                        '主题色',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: colorScheme.onSurface,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      ...AppTheme.availablePresets.map((preset) {
-                        final selected = controller.preset == preset;
-                        final preview = AppTheme.previewColor(preset);
-                        final subtitle =
-                            preset == ThemePreset.dynamic &&
-                                !AppTheme.hasDynamicPalette
-                            ? '跟随系统取色（当前设备未提供色板，已自动回退人大红）'
-                            : preset.description;
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: Material(
-                            color: selected
-                                ? preview.withValues(alpha: .12)
-                                : colorScheme.surfaceContainerHighest
-                                      .withValues(alpha: .55),
-                            borderRadius: AppShape.inner,
-                            child: ListTile(
-                              dense: true,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: AppShape.inner,
-                              ),
-                              leading: Container(
-                                width: selected ? 34 : 28,
-                                height: 28,
-                                decoration: BoxDecoration(
-                                  color: preview,
-                                  borderRadius: AppShape.inner,
-                                ),
-                                child: preset == ThemePreset.dynamic
-                                    ? Icon(
-                                        Icons.auto_awesome_rounded,
-                                        size: 15,
-                                        color: preview.computeLuminance() > .45
-                                            ? Colors.black
-                                            : Colors.white,
-                                      )
-                                    : null,
-                              ),
-                              title: Text(preset.label),
-                              subtitle: Text(
-                                subtitle,
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                              onTap: () async {
-                                await controller.setPreset(preset);
-                                setDialogState(() {});
-                              },
-                            ),
-                          ),
-                        );
-                      }),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('完成'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
   }
 
   Widget _modeChip(String label, ThemeMode mode, ThemeController controller) {
@@ -829,6 +732,167 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _notifyMode = mode;
     setState(() {});
     _saveSettings({'notify_mode': mode});
+    SettingsStorage.updateSettings({'notify_mode': mode});
+    unawaited(_reconcileScheduleReminders());
+  }
+
+  Future<void> _reconcileScheduleReminders() async {
+    try {
+      final snapshot = await UnifiedScheduleService().refreshFromLocalStorage();
+      await ScheduleReminderService().reconcileAndCheck(
+        account: CacheStorage.activeAccount,
+        items: snapshot.items,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _onScheduleReminderEnabledChanged(bool v) async {
+    _scheduleReminderEnabled = v;
+    setState(() {});
+    SettingsStorage.updateSettings({'schedule_reminder_enabled': v});
+    if (v && Platform.isAndroid) {
+      final granted = await NotificationService().requestAndroidPermission();
+      if (!granted && mounted) {
+        ToastHost().show('系统通知权限未开启，本地提醒可能无法弹出');
+      }
+    }
+    await _reconcileScheduleReminders();
+  }
+
+  Future<void> _onScheduleReminderSubSwitchChanged(String key, bool v) async {
+    switch (key) {
+      case 'schedule_reminder_course_enabled':
+        _scheduleReminderCourseEnabled = v;
+      case 'schedule_reminder_lecture_enabled':
+        _scheduleReminderLectureEnabled = v;
+      case 'schedule_reminder_custom_enabled':
+        _scheduleReminderCustomEnabled = v;
+    }
+    setState(() {});
+    SettingsStorage.updateSettings({key: v});
+    await _reconcileScheduleReminders();
+  }
+
+  String _formatLeadMinutes(int minutes) =>
+      minutes == 0 ? '开始时' : '$minutes分钟';
+
+  Future<void> _pickScheduleReminderLeadMinutes() async {
+    const presets = <int>[0, 5, 10, 15, 20, 30, 45, 60];
+    final selected = await showDialog<int>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          title: const Text('提前时间'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final minutes in presets)
+                  RadioListTile<int>(
+                    value: minutes,
+                    groupValue: presets.contains(_scheduleReminderLeadMinutes)
+                        ? _scheduleReminderLeadMinutes
+                        : null,
+                    title: Text(_formatLeadMinutes(minutes)),
+                    onChanged: (value) => Navigator.of(ctx).pop(value),
+                  ),
+                ListTile(
+                  title: const Text('自定义'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(ctx).pop(-1),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消'),
+            ),
+          ],
+        );
+      },
+    );
+    if (selected == null || !mounted) return;
+    int? finalMinutes = selected;
+    if (selected == -1) {
+      finalMinutes = await _promptCustomLeadMinutes();
+    }
+    if (finalMinutes == null || !mounted) return;
+    _scheduleReminderLeadMinutes = finalMinutes;
+    setState(() {});
+    SettingsStorage.updateSettings({
+      'schedule_reminder_lead_minutes': finalMinutes,
+    });
+    await _reconcileScheduleReminders();
+  }
+
+  Future<int?> _promptCustomLeadMinutes() async {
+    final ctrl = TextEditingController(
+      text: _scheduleReminderLeadMinutes.toString(),
+    );
+    String? errorText;
+    final result = await showDialog<int>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              title: const Text('自定义提前时间'),
+              content: TextField(
+                controller: ctrl,
+                autofocus: true,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                  labelText: '提前分钟数（0 到 1440）',
+                  suffixText: '分钟',
+                  errorText: errorText,
+                ),
+                onChanged: (_) {
+                  if (errorText != null) {
+                    setDialogState(() => errorText = null);
+                  }
+                },
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    final raw = ctrl.text.trim();
+                    if (raw.isEmpty || raw.contains('.')) {
+                      setDialogState(() => errorText = '请输入 0 到 1440 之间的整数');
+                      return;
+                    }
+                    final parsed = int.tryParse(raw);
+                    if (parsed == null || parsed < 0 || parsed > 1440) {
+                      setDialogState(() => errorText = '请输入 0 到 1440 之间的整数');
+                      return;
+                    }
+                    Navigator.of(ctx).pop(parsed);
+                  },
+                  child: const Text('确定'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    ctrl.dispose();
+    return result;
+  }
+
+  Future<void> _onDesktopWidgetChanged(bool v) async {
+    _desktopWidgetEnabled = v;
+    setState(() {});
+    SettingsStorage.updateSettings({'desktop_widget_enabled': v});
+    await ScheduleWidgetBridge.instance.setDesktopWidgetEnabled(v);
+    if (v) {
+      await UnifiedScheduleService().refreshFromLocalStorage();
+    }
   }
 
   void _onAutoStartChanged(bool v) {
@@ -1073,6 +1137,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     TeachingAuth.state.removeListener(_onAuth);
     developerOptionsEnabled.removeListener(_onDeveloperEnabled);
     FeatureGateService.instance.states.removeListener(_onFeatureGatesChanged);
+    OobeTestController.instance.removeListener(_onOobeTestChanged);
     _subPageRev.dispose();
     _usernameCtrl.dispose();
     _passwordCtrl.dispose();
@@ -1165,7 +1230,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         width: double.infinity,
         height: compact ? 236 : 216,
         child: Material(
-          color: const Color(0xFFC7DAF4),
+          color: colorScheme.surface,
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -1181,8 +1246,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         width: compact ? 188 : 220,
                         height: compact ? 28 : 34,
                         fit: BoxFit.contain,
-                        colorFilter: const ColorFilter.mode(
-                          Color(0xFF0E2340),
+                        colorFilter: ColorFilter.mode(
+                          colorScheme.onSurface,
                           BlendMode.srcIn,
                         ),
                       ),
@@ -1191,11 +1256,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         _versionDisplay,
                         key: const ValueKey('settings_about_version'),
                         textAlign: TextAlign.center,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w600,
                           letterSpacing: 0.4,
-                          color: Color(0xFF1A365D),
+                          color: colorScheme.onSurface,
                         ),
                       ),
                     ],
@@ -1216,18 +1281,20 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       style: FilledButton.styleFrom(
                         backgroundColor: colorScheme.primary,
                         foregroundColor: colorScheme.onPrimary,
+                        shape: const StadiumBorder(),
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 20,
-                          vertical: 10,
+                          horizontal: 26,
+                          vertical: 8,
                         ),
-                        minimumSize: const Size(0, 36),
+                        minimumSize: const Size(148, 40),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                       child: Text(
                         _updateStatus == _UpdateStatus.checking
                             ? '检查中…'
                             : '检查更新',
                         style: const TextStyle(
-                          fontSize: 13.5,
+                          fontSize: 14,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -1956,6 +2023,82 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               );
             }).toList(),
           ),
+          const SizedBox(height: 12),
+          _SegmentedSettingsGroup(
+            children: [
+              _SettingsToggleItem(
+                key: const ValueKey('settings_schedule_reminder_enabled'),
+                title: '日程提醒',
+                value: _scheduleReminderEnabled,
+                onChanged: _onScheduleReminderEnabledChanged,
+              ),
+              if (_scheduleReminderEnabled) ...[
+                InkWell(
+                  key: const ValueKey('settings_schedule_reminder_lead_time'),
+                  onTap: _pickScheduleReminderLeadMinutes,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 13,
+                    ),
+                    child: Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            '提前时间',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          _formatLeadMinutes(_scheduleReminderLeadMinutes),
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: colorScheme.onSurface.withValues(alpha: .62),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 20,
+                          color: colorScheme.onSurface.withValues(alpha: .45),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                _SettingsToggleItem(
+                  key: const ValueKey('settings_schedule_reminder_course'),
+                  title: '课程提醒',
+                  value: _scheduleReminderCourseEnabled,
+                  onChanged: (v) => _onScheduleReminderSubSwitchChanged(
+                    'schedule_reminder_course_enabled',
+                    v,
+                  ),
+                ),
+                _SettingsToggleItem(
+                  key: const ValueKey('settings_schedule_reminder_lecture'),
+                  title: '讲座提醒',
+                  value: _scheduleReminderLectureEnabled,
+                  onChanged: (v) => _onScheduleReminderSubSwitchChanged(
+                    'schedule_reminder_lecture_enabled',
+                    v,
+                  ),
+                ),
+                _SettingsToggleItem(
+                  key: const ValueKey('settings_schedule_reminder_custom'),
+                  title: '自定义日程提醒',
+                  value: _scheduleReminderCustomEnabled,
+                  onChanged: (v) => _onScheduleReminderSubSwitchChanged(
+                    'schedule_reminder_custom_enabled',
+                    v,
+                  ),
+                ),
+              ],
+            ],
+          ),
           if (isCompactLayout(context) &&
               featureEnabled(FeatureGateService.flag1051SideNav)) ...[
             const SizedBox(height: 12),
@@ -2041,6 +2184,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   title: '隐藏未知课程',
                   value: _hideUnknownCourses,
                   onChanged: _onHideUnknownChanged,
+                ),
+              if (Platform.isWindows)
+                _SettingsToggleItem(
+                  key: const ValueKey('settings_desktop_widget_enabled'),
+                  title: '桌面课表',
+                  value: _desktopWidgetEnabled,
+                  onChanged: _onDesktopWidgetChanged,
                 ),
             ],
           ),
@@ -2469,6 +2619,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 
   List<Widget> _buildModuleGatesSection() {
+    final oobe = OobeTestController.instance;
     const modules = {
       'Flag-1103': '课表',
       'Flag-1104': '课表变动监控',
@@ -2492,6 +2643,27 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ),
         ],
       ),
+      const SizedBox(height: 16),
+      _SectionTitle(
+        key: const ValueKey('flag-oobe-test'),
+        title: 'flag-oobe-test',
+        icon: Icons.science_outlined,
+      ),
+      const SizedBox(height: 10),
+      _SegmentedSettingsGroup(children: [
+        _SettingsToggleItem(
+          key: const ValueKey('flag-oobe-test_enable'),
+          title: '启用 OOBE 测试',
+          value: oobe.isEnabled,
+          onChanged: oobe.setEnabled,
+        ),
+        _SettingsToggleItem(
+          key: const ValueKey('flag-oobe-test_immediate'),
+          title: '立即预览',
+          value: oobe.immediatePreview,
+          onChanged: oobe.isEnabled ? (_) => launchOobePreview(context: context) : null,
+        ),
+      ]),
     ];
   }
 }
@@ -3734,7 +3906,7 @@ class _SectionTitle extends StatelessWidget {
   final String title;
   final IconData icon;
 
-  const _SectionTitle({required this.title, required this.icon});
+  const _SectionTitle({super.key, required this.title, required this.icon});
 
   @override
   Widget build(BuildContext context) {

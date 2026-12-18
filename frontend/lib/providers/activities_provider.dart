@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../backend/service/activities/activity_demo_data.dart';
 import '../backend/service/activities/activity_models.dart';
+import '../backend/service/activities/activity_background_monitor.dart';
 import '../backend/service/activities/activity_filter.dart';
 import '../backend/service/activities/activity_monitor.dart';
 import '../backend/service/activities/activity_service.dart';
@@ -18,7 +19,6 @@ import '../core/service/feature_gate_service.dart';
 import 'settings_provider.dart';
 import 'timetable_provider.dart';
 
-const String flag1106ActivitiesNativeEnroll = 'Flag-1106';
 const String flag1107ActivitiesMonitor = 'Flag-1107';
 const String flag1108ActivityPoints = 'Flag-1108';
 const String flag1105Activities = 'Flag-1105';
@@ -74,7 +74,6 @@ final activityServiceProvider = Provider<ActivityService>((ref) {
 
   final service = ActivityService(
     transport: XwzxLiveTransport(account: account),
-    enableRegistrationWrites: account.isNotEmpty,
     account: account,
     conflictChecker: checkConflict,
   );
@@ -198,7 +197,6 @@ class ActivityController extends StateNotifier<ActivityState> {
   /// 供 AnimatedBuilder 等 Listenable 场景使用。
   Listenable get listenable => _listenable;
 
-  bool get nativeEnrollEnabled => _gateEnabled(flag1106ActivitiesNativeEnroll);
   bool get monitorEnabled => _gateEnabled(flag1107ActivitiesMonitor);
   bool get pointsEnabled => _gateEnabled(flag1108ActivityPoints);
 
@@ -372,7 +370,53 @@ class ActivityController extends StateNotifier<ActivityState> {
         reminderAids: sub.reminderAids,
         joinedAids: sub.joinedAids,
         filter: filter,
+        newLectureEnabled: sub.newLectureEnabled,
       );
+
+  void setNewLectureSubscription({required bool enabled, ActivityFilter? filter}) {
+    final sub = ActivitySubscription(
+      reminderAids: state.subscription.reminderAids,
+      joinedAids: state.subscription.joinedAids,
+      filter: filter ?? state.subscription.filter,
+      newLectureEnabled: enabled,
+    );
+    _persist(sub: sub);
+    state = state.copyWith(subscription: sub);
+  }
+
+  Map<String, WaitlistEntry> get waitlistItems =>
+      service.store.readBackgroundState().waitlistItems;
+
+  bool isWaitlistOn(String aid) => waitlistItems.containsKey(aid);
+
+  bool addWaitlist(SchoolActivity activity) {
+    final bg = service.store.readBackgroundState();
+    if (bg.waitlistItems.containsKey(activity.aid)) return true;
+    if (bg.waitlistItems.length >= ActivityBackgroundState.maxWaitlistCount) {
+      return false;
+    }
+    final next = Map<String, WaitlistEntry>.from(bg.waitlistItems);
+    next[activity.aid] = WaitlistEntry(
+      aid: activity.aid,
+      name: activity.name,
+      lastState: RegistrationState.full,
+      addedAt: service.clock().toUtc(),
+    );
+    service.store.writeBackgroundState(bg.copyWith(waitlistItems: next));
+    setReminder(activity.aid, enabled: true);
+    return true;
+  }
+
+  void removeWaitlist(String aid) {
+    final bg = service.store.readBackgroundState();
+    if (bg.waitlistItems.containsKey(aid)) {
+      final next = Map<String, WaitlistEntry>.from(bg.waitlistItems)..remove(aid);
+      service.store.writeBackgroundState(bg.copyWith(waitlistItems: next));
+    }
+    if (isReminderOn(aid)) {
+      setReminder(aid, enabled: false);
+    }
+  }
 
   void setReminder(String aid, {required bool enabled}) {
     final rem = {...state.subscription.reminderAids};
@@ -381,7 +425,12 @@ class ActivityController extends StateNotifier<ActivityState> {
     } else {
       rem.remove(aid);
     }
-    final sub = ActivitySubscription(reminderAids: rem, joinedAids: state.subscription.joinedAids, filter: state.subscription.filter);
+    final sub = ActivitySubscription(
+      reminderAids: rem,
+      joinedAids: state.subscription.joinedAids,
+      filter: state.subscription.filter,
+      newLectureEnabled: state.subscription.newLectureEnabled,
+    );
     _persist(sub: sub);
     final list = state.activities.map((a) {
       if (a.aid != aid) return a;
@@ -406,9 +455,6 @@ class ActivityController extends StateNotifier<ActivityState> {
       _changeRegistration(activity, cancel: true);
 
   Future<ActivityWriteResult> _changeRegistration(SchoolActivity activity, {required bool cancel}) async {
-    if (!nativeEnrollEnabled) {
-      return const ActivityWriteResult(ActivityWriteOutcome.unsupported, '请在官方页面办理');
-    }
     final result = await (cancel ? service.cancel(activity) : service.register(activity));
     if (_disposed || result.info == null || result.info!.state == RegistrationState.unknown) return result;
     final current = state.activities.where((item) => item.aid == activity.aid).firstOrNull ?? activity;
@@ -418,10 +464,18 @@ class ActivityController extends StateNotifier<ActivityState> {
       final existing = state.myItems.where((item) => item.aid == activity.aid).firstOrNull;
       final mine = state.myItems.where((item) => item.aid != activity.aid).toList();
       final joined = {...state.subscription.joinedAids};
+      final reminders = {...state.subscription.reminderAids};
       if (cancel) {
         joined.remove(activity.aid);
       } else {
         joined.add(activity.aid);
+        reminders.remove(activity.aid);
+        final bg = service.store.readBackgroundState();
+        if (bg.waitlistItems.containsKey(activity.aid)) {
+          final nextWaitlist = Map<String, WaitlistEntry>.from(bg.waitlistItems)
+            ..remove(activity.aid);
+          service.store.writeBackgroundState(bg.copyWith(waitlistItems: nextWaitlist));
+        }
         mine.add(existing ?? MyActivityItem(
           aid: updated.aid, name: updated.name, category: updated.category,
           posterUrl: updated.posterUrl, startTime: updated.startTime, endTime: updated.endTime,
@@ -429,8 +483,10 @@ class ActivityController extends StateNotifier<ActivityState> {
         ));
       }
       final sub = ActivitySubscription(
-        reminderAids: state.subscription.reminderAids,
-        joinedAids: joined, filter: state.subscription.filter,
+        reminderAids: reminders,
+        joinedAids: joined,
+        filter: state.subscription.filter,
+        newLectureEnabled: state.subscription.newLectureEnabled,
       );
       _persist(activities: state.activities, myItems: mine, sub: sub);
       state = state.copyWith(myItems: mine, subscription: sub);

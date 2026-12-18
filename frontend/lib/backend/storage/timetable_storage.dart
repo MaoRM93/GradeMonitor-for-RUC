@@ -4,19 +4,14 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import 'cache_storage.dart';
 import '../service/timetable/timetable_models.dart';
 import '../service/timetable/timetable_time.dart';
 
-/// 账号 hash（缓存隔离用，不暴露明文）。
-String timetableAccountHash(String account) {
-  final normalized = account.trim();
-  if (normalized.isEmpty) return 'anonymous';
-  return sha256.convert(utf8.encode(normalized)).toString().substring(0, 24);
-}
+/// 账号 hash（缓存隔离用，复用 [CacheStorage.accountHash]，不暴露明文）。
+String timetableAccountHash(String account) => CacheStorage.accountHash(account);
 
 /// 缓存条目：快照 + 监控基线 + 去重状态 + 刷新时间。
 class TimetableCacheEntry {
@@ -256,12 +251,22 @@ class TimetableStorage {
     return File(p.join(_baseDir, '${hash}_semesters.json'));
   }
 
-  /// 读缓存条目；文件不存在或损坏返回 null。
+  /// 读缓存条目；文件不存在或损坏返回 null（支持备份恢复）。
   TimetableCacheEntry? loadEntry(String account, String semesterId) {
     try {
       final file = _entryFile(account, semesterId);
-      if (!file.existsSync()) return null;
-      final decoded = jsonDecode(file.readAsStringSync(encoding: utf8));
+      final raw = CacheStorage.readTextWithRecovery(
+        file.path,
+        validator: (text) {
+          try {
+            return jsonDecode(text) is Map;
+          } catch (_) {
+            return false;
+          }
+        },
+      );
+      if (raw == null) return null;
+      final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
       return TimetableCacheEntry.fromJson(Map<String, dynamic>.from(decoded));
     } catch (_) {
@@ -310,8 +315,19 @@ class TimetableStorage {
   List<Semester> loadSemesters(String account) {
     try {
       final file = _semestersFile(account);
-      if (!file.existsSync()) return const <Semester>[];
-      final decoded = jsonDecode(file.readAsStringSync(encoding: utf8));
+      final raw = CacheStorage.readTextWithRecovery(
+        file.path,
+        validator: (text) {
+          try {
+            final d = jsonDecode(text);
+            return d is Map && d['semesters'] is List;
+          } catch (_) {
+            return false;
+          }
+        },
+      );
+      if (raw == null) return const <Semester>[];
+      final decoded = jsonDecode(raw);
       if (decoded is! Map || decoded['semesters'] is! List) return const <Semester>[];
       return (decoded['semesters'] as List)
           .whereType<Map>()
@@ -323,12 +339,22 @@ class TimetableStorage {
     }
   }
 
-  /// 自定义日程。
+  /// 自定义日程（支持备份恢复，防止写入中断丢失用户手工日程）。
   List<CustomScheduleItem> loadCustomItems(String account) {
     try {
       final file = _customFile(account);
-      if (!file.existsSync()) return <CustomScheduleItem>[];
-      final decoded = jsonDecode(file.readAsStringSync(encoding: utf8));
+      final raw = CacheStorage.readTextWithRecovery(
+        file.path,
+        validator: (text) {
+          try {
+            return jsonDecode(text) is List;
+          } catch (_) {
+            return false;
+          }
+        },
+      );
+      if (raw == null) return <CustomScheduleItem>[];
+      final decoded = jsonDecode(raw);
       if (decoded is! List) return <CustomScheduleItem>[];
       return decoded
           .whereType<Map>()
@@ -362,20 +388,6 @@ class TimetableStorage {
 
   void _atomicWrite(File file, Object? data) {
     _ensureDir();
-    final tmp = File(p.join(file.parent.path, '.tmp_${file.uri.pathSegments.last}_${DateTime.now().microsecondsSinceEpoch}.json'));
-    try {
-      tmp.writeAsStringSync(jsonEncode(data), encoding: utf8, flush: true);
-      try {
-        tmp.renameSync(file.path);
-      } on FileSystemException {
-        if (file.existsSync()) file.deleteSync();
-        tmp.renameSync(file.path);
-      }
-    } catch (_) {
-      try {
-        if (tmp.existsSync()) tmp.deleteSync();
-      } catch (_) {}
-      rethrow;
-    }
+    CacheStorage.atomicWriteJson(file.path, data);
   }
 }

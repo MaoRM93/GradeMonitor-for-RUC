@@ -29,6 +29,11 @@
 		33CC10F62044A3C60003C045 /* MainMenu.xib in Resources */ = {isa = PBXBuildFile; fileRef = 33CC10F42044A3C60003C045 /* MainMenu.xib */; };
 		33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC11122044BFA00003C045 /* MainFlutterWindow.swift */; };
 		A1B2C3D4E5F60718293A4B5D /* QrInputBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5C /* QrInputBridge.swift */; };
+		B1C2D3E4F5061728394A0002 /* ScheduleWidgetChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A0001 /* ScheduleWidgetChannel.swift */; };
+		B1C2D3E4F5061728394A0009 /* GradeMonitorWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A0004 /* GradeMonitorWidget.swift */; };
+		B1C2D3E4F5061728394A000A /* ScheduleSnapshotLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A0005 /* ScheduleSnapshotLoader.swift */; };
+		B1C2D3E4F5061728394A000B /* PaginationIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A0006 /* PaginationIntent.swift */; };
+		B1C2D3E4F5061728394A000C /* GradeMonitorWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A0003 /* GradeMonitorWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		FD3257418A2A5E00C390E815 /* Pods_RunnerTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = EB40BB0641A70597CB1BC416 /* Pods_RunnerTests.framework */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 /* End PBXBuildFile section */
@@ -48,6 +53,13 @@
 			remoteGlobalIDString = 33CC111A2044C6BA0003C045;
 			remoteInfo = FLX;
 		};
+		B1C2D3E4F5061728394A000D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 33CC10E52044A3C60003C045 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B1C2D3E4F5061728394A0011;
+			remoteInfo = GradeMonitorWidget;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -59,6 +71,17 @@
 			files = (
 			);
 			name = "Bundle Framework";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B1C2D3E4F5061728394A000F /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				B1C2D3E4F5061728394A000C /* GradeMonitorWidget.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -75,6 +98,13 @@
 		33CC10F72044A3C60003C045 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Runner/Info.plist; sourceTree = "<group>"; };
 		33CC11122044BFA00003C045 /* MainFlutterWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainFlutterWindow.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B5C /* QrInputBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QrInputBridge.swift; sourceTree = "<group>"; };
+		B1C2D3E4F5061728394A0001 /* ScheduleWidgetChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduleWidgetChannel.swift; sourceTree = "<group>"; };
+		B1C2D3E4F5061728394A0003 /* GradeMonitorWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = GradeMonitorWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B1C2D3E4F5061728394A0004 /* GradeMonitorWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GradeMonitorWidget.swift; sourceTree = "<group>"; };
+		B1C2D3E4F5061728394A0005 /* ScheduleSnapshotLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduleSnapshotLoader.swift; sourceTree = "<group>"; };
+		B1C2D3E4F5061728394A0006 /* PaginationIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaginationIntent.swift; sourceTree = "<group>"; };
+		B1C2D3E4F5061728394A0007 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B1C2D3E4F5061728394A0008 /* GradeMonitorWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = GradeMonitorWidget.entitlements; sourceTree = "<group>"; };
 		33CEB47222A05771004F2AC0 /* Flutter-Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Debug.xcconfig"; sourceTree = "<group>"; };
 		33CEB47422A05771004F2AC0 /* Flutter-Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Release.xcconfig"; sourceTree = "<group>"; };
 		33CEB47722A0578A004F2AC0 /* Flutter-Generated.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = "Flutter-Generated.xcconfig"; path = "ephemeral/Flutter-Generated.xcconfig"; sourceTree = "<group>"; };
@@ -109,6 +139,13 @@
 			files = (
 				78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */,
 				08E3A38A5A4FE5FE3AA5A6D1 /* Pods_Runner.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B1C2D3E4F5061728394A0013 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -152,6 +189,7 @@
 			isa = PBXGroup;
 			children = (
 				33FAB671232836740065AC1E /* Runner */,
+				B1C2D3E4F5061728394A0010 /* GradeMonitorWidget */,
 				33CEB47122A05771004F2AC0 /* Flutter */,
 				331C80D6294CF71000263BE5 /* RunnerTests */,
 				33CC10EE2044A3C60003C045 /* Products */,
@@ -165,6 +203,7 @@
 			children = (
 				33CC10ED2044A3C60003C045 /* frontend.app */,
 				331C80D5294CF71000263BE5 /* RunnerTests.xctest */,
+				B1C2D3E4F5061728394A0003 /* GradeMonitorWidget.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -198,6 +237,7 @@
 				33CC10F02044A3C60003C045 /* AppDelegate.swift */,
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
 				A1B2C3D4E5F60718293A4B5C /* QrInputBridge.swift */,
+				B1C2D3E4F5061728394A0001 /* ScheduleWidgetChannel.swift */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
 				33CC11242044D66E0003C045 /* Resources */,
@@ -213,6 +253,18 @@
 				EB40BB0641A70597CB1BC416 /* Pods_RunnerTests.framework */,
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		B1C2D3E4F5061728394A0010 /* GradeMonitorWidget */ = {
+			isa = PBXGroup;
+			children = (
+				B1C2D3E4F5061728394A0004 /* GradeMonitorWidget.swift */,
+				B1C2D3E4F5061728394A0005 /* ScheduleSnapshotLoader.swift */,
+				B1C2D3E4F5061728394A0006 /* PaginationIntent.swift */,
+				B1C2D3E4F5061728394A0007 /* Info.plist */,
+				B1C2D3E4F5061728394A0008 /* GradeMonitorWidget.entitlements */,
+			);
+			path = GradeMonitorWidget;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -263,6 +315,23 @@
 			productReference = 33CC10ED2044A3C60003C045 /* frontend.app */;
 			productType = "com.apple.product-type.application";
 		};
+		B1C2D3E4F5061728394A0011 /* GradeMonitorWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B1C2D3E4F5061728394A0015 /* Build configuration list for PBXNativeTarget "GradeMonitorWidget" */;
+			buildPhases = (
+				B1C2D3E4F5061728394A0012 /* Sources */,
+				B1C2D3E4F5061728394A0013 /* Frameworks */,
+				B1C2D3E4F5061728394A0014 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = GradeMonitorWidget;
+			productName = GradeMonitorWidget;
+			productReference = B1C2D3E4F5061728394A0003 /* GradeMonitorWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -295,6 +364,10 @@
 						CreatedOnToolsVersion = 9.2;
 						ProvisioningStyle = Manual;
 					};
+					B1C2D3E4F5061728394A0011 = {
+						CreatedOnToolsVersion = 15.0;
+						ProvisioningStyle = Automatic;
+					};
 				};
 			};
 			buildConfigurationList = 33CC10E82044A3C60003C045 /* Build configuration list for PBXProject "Runner" */;
@@ -313,6 +386,7 @@
 				33CC10EC2044A3C60003C045 /* Runner */,
 				331C80D4294CF70F00263BE5 /* RunnerTests */,
 				33CC111A2044C6BA0003C045 /* Flutter Assemble */,
+				B1C2D3E4F5061728394A0011 /* GradeMonitorWidget */,
 			);
 		};
 /* End PBXProject section */
@@ -331,6 +405,13 @@
 			files = (
 				33CC10F32044A3C60003C045 /* Assets.xcassets in Resources */,
 				33CC10F62044A3C60003C045 /* MainMenu.xib in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B1C2D3E4F5061728394A0014 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -464,8 +545,19 @@
 			files = (
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
 				A1B2C3D4E5F60718293A4B5D /* QrInputBridge.swift in Sources */,
+				B1C2D3E4F5061728394A0002 /* ScheduleWidgetChannel.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B1C2D3E4F5061728394A0012 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B1C2D3E4F5061728394A0009 /* GradeMonitorWidget.swift in Sources */,
+				B1C2D3E4F5061728394A000A /* ScheduleSnapshotLoader.swift in Sources */,
+				B1C2D3E4F5061728394A000B /* PaginationIntent.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -481,6 +573,11 @@
 			isa = PBXTargetDependency;
 			target = 33CC111A2044C6BA0003C045 /* Flutter Assemble */;
 			targetProxy = 33CC111F2044C79F0003C045 /* PBXContainerItemProxy */;
+		};
+		B1C2D3E4F5061728394A000E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B1C2D3E4F5061728394A0011 /* GradeMonitorWidget */;
+			targetProxy = B1C2D3E4F5061728394A000D /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -778,6 +875,84 @@
 			};
 			name = Release;
 		};
+		B1C2D3E4F5061728394A0016 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = GradeMonitorWidget/GradeMonitorWidget.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = GradeMonitorWidget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.grademonitor.app.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		B1C2D3E4F5061728394A0017 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = GradeMonitorWidget/GradeMonitorWidget.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = GradeMonitorWidget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.grademonitor.app.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		B1C2D3E4F5061728394A0018 /* Profile */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = GradeMonitorWidget/GradeMonitorWidget.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = GradeMonitorWidget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.grademonitor.app.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Profile;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -817,6 +992,16 @@
 				33CC111C2044C6BA0003C045 /* Debug */,
 				33CC111D2044C6BA0003C045 /* Release */,
 				338D0CEB231458BD00FA5F75 /* Profile */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B1C2D3E4F5061728394A0015 /* Build configuration list for PBXNativeTarget "GradeMonitorWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B1C2D3E4F5061728394A0016 /* Debug */,
+				B1C2D3E4F5061728394A0017 /* Release */,
+				B1C2D3E4F5061728394A0018 /* Profile */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

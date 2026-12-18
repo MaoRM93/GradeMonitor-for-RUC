@@ -9,6 +9,13 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         AndroidPlatformBridge.attach(this, flutterEngine)
         QrInputBridge.attach(this, flutterEngine)
+        ScheduleWidgetChannel.attach(this, flutterEngine, intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        ScheduleWidgetChannel.handleNewIntent(intent)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -22,6 +29,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        ScheduleWidgetChannel.dispose()
         QrInputBridge.dispose()
         super.onDestroy()
     }

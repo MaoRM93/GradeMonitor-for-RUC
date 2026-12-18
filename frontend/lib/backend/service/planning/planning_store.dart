@@ -124,83 +124,41 @@ class PlanningOverlayStore {
     return '$dir$sep$_prefix${accountKey(account)}.json';
   }
 
-  /// 同步读取；文件不存在、损坏或格式不符时返回空覆盖。
+  /// 同步读取（支持备份恢复）；文件不存在、损坏或格式不符时返回空覆盖。
   PlanningOverlay load() {
     try {
-      final file = File(filePath);
-      if (!file.existsSync()) return PlanningOverlay();
-      final raw = file.readAsStringSync();
-      if (raw.trim().isEmpty) return PlanningOverlay();
+      final raw = CacheStorage.readTextWithRecovery(
+        filePath,
+        validator: (text) {
+          if (text.trim().isEmpty) return false;
+          try {
+            return jsonDecode(text) is Map;
+          } catch (_) {
+            return false;
+          }
+        },
+      );
+      if (raw == null || raw.trim().isEmpty) return PlanningOverlay();
       return PlanningOverlay.fromJson(jsonDecode(raw));
     } catch (_) {
       return PlanningOverlay();
     }
   }
 
-  /// 原子写入：同目录临时文件写入并 flush，再替换目标文件。
+  /// 原子写入：复用统一原子写与备份回滚保护。
   /// 不触碰 local_grades.json 等正式缓存。
   Future<void> save(PlanningOverlay overlay) async {
     await writeAsync(overlay);
   }
 
   Future<void> writeAsync(PlanningOverlay overlay) async {
-    final dir = Directory(directory);
-    if (!dir.existsSync()) dir.createSync(recursive: true);
-    final target = filePath;
-    final stamp = DateTime.now().microsecondsSinceEpoch;
-    final tmp = File('$target.$pid.$stamp.tmp');
-    final encoded = const JsonEncoder.withIndent('  ').convert(overlay.toJson());
-    try {
-      final raf = tmp.openSync(mode: FileMode.writeOnly);
-      try {
-        raf.writeFromSync(utf8.encode(encoded));
-        raf.flushSync();
-      } finally {
-        raf.closeSync();
-      }
-      try {
-        tmp.renameSync(target);
-      } on FileSystemException {
-        final existing = File(target);
-        if (existing.existsSync()) existing.deleteSync();
-        tmp.renameSync(target);
-      }
-    } catch (_) {
-      try {
-        if (tmp.existsSync()) tmp.deleteSync();
-      } catch (_) {}
-      rethrow;
-    }
+    saveSync(overlay);
   }
 
   /// 同步写入（供需要立即落盘的简单场景使用）。
   void saveSync(PlanningOverlay overlay) {
     final dir = Directory(directory);
     if (!dir.existsSync()) dir.createSync(recursive: true);
-    final target = filePath;
-    final stamp = DateTime.now().microsecondsSinceEpoch;
-    final tmp = File('$target.$pid.$stamp.tmp');
-    final encoded = const JsonEncoder.withIndent('  ').convert(overlay.toJson());
-    try {
-      final raf = tmp.openSync(mode: FileMode.writeOnly);
-      try {
-        raf.writeFromSync(utf8.encode(encoded));
-        raf.flushSync();
-      } finally {
-        raf.closeSync();
-      }
-      try {
-        tmp.renameSync(target);
-      } on FileSystemException {
-        final existing = File(target);
-        if (existing.existsSync()) existing.deleteSync();
-        tmp.renameSync(target);
-      }
-    } catch (_) {
-      try {
-        if (tmp.existsSync()) tmp.deleteSync();
-      } catch (_) {}
-      rethrow;
-    }
+    CacheStorage.atomicWriteJson(filePath, overlay.toJson());
   }
 }

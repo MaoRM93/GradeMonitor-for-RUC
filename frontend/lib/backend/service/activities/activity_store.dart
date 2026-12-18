@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../../storage/cache_storage.dart';
+import 'activity_background_monitor.dart';
 import 'activity_filter.dart';
 import 'activity_monitor.dart';
 import 'activity_models.dart';
@@ -101,6 +102,7 @@ class ActivityLocalStore {
   String get cachePath => p.join(baseDir, 'activity_${accountKey}_cache.json');
   String get subscriptionPath => p.join(baseDir, 'activity_${accountKey}_subscription.json');
   String get monitorPath => p.join(baseDir, 'activity_${accountKey}_monitor.json');
+  String get bgMonitorPath => p.join(baseDir, 'activity_${accountKey}_bg_monitor.json');
   String get goalPath => p.join(baseDir, 'activity_${accountKey}_goal.json');
 
   Map<String, dynamic>? _readJson(String path) {
@@ -162,9 +164,18 @@ class ActivityLocalStore {
 
   void writePersonalGoal(double? goal) => _writeJson(goalPath, {'goal': goal});
 
+  ActivityBackgroundState readBackgroundState() {
+    final json = _readJson(bgMonitorPath);
+    if (json == null) return const ActivityBackgroundState();
+    return ActivityBackgroundState.fromJson(json);
+  }
+
+  void writeBackgroundState(ActivityBackgroundState state) =>
+      _writeJson(bgMonitorPath, state.toJson());
+
   void clearAll() {
     if (inMemory) return;
-    for (final path in [cachePath, subscriptionPath, monitorPath, goalPath]) {
+    for (final path in [cachePath, subscriptionPath, monitorPath, bgMonitorPath, goalPath]) {
       try {
         final f = File(path);
         if (f.existsSync()) f.deleteSync();

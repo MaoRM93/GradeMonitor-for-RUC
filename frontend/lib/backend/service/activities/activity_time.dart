@@ -80,6 +80,25 @@ String formatBeijingRange(DateTime? start, DateTime? end) {
   return '${_beijingString(start)} – ${_beijingString(end)}';
 }
 
+/// 活动卡片用的起止时间：年月日与时刻换行展示，避免窄卡片截断时间。
+String formatBeijingCardRange(DateTime? start, DateTime? end) {
+  if (start == null && end == null) return '';
+  if (start == null) {
+    return '至 ${formatBeijingDate(end)}\n${formatBeijingClock(end)}';
+  }
+  if (end == null) {
+    return '${formatBeijingDate(start)}\n${formatBeijingClock(start)}';
+  }
+  final sb = start.toUtc().add(beijingOffset);
+  final eb = end.toUtc().add(beijingOffset);
+  final sameDay =
+      sb.year == eb.year && sb.month == eb.month && sb.day == eb.day;
+  if (sameDay) {
+    return '${formatBeijingDate(start)}\n${formatBeijingClock(start)}–${formatBeijingClock(end)}';
+  }
+  return '${_beijingString(start)}\n至 ${_beijingString(end)}';
+}
+
 /// 报名截止时间（北京时间）。
 String formatBeijingDeadline(DateTime? utc) =>
     utc == null ? '' : _beijingString(utc);

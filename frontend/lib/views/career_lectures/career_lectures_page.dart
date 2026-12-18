@@ -86,13 +86,13 @@ class CareerLecturesTab extends StatelessWidget {
                 ),
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 12),
-                sliver: SliverList.builder(
-                  itemCount: state.records.length,
-                  itemBuilder: (context, index) {
-                    final lecture = state.records[index];
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: ActivityCardLayout(
+                sliver: SliverLayoutBuilder(
+                  builder: (context, constraints) {
+                    final w = constraints.crossAxisExtent;
+                    final cross = w >= 1080 ? 3 : (w >= 680 ? 2 : 1);
+                    Widget buildCard(BuildContext context, int index) {
+                      final lecture = state.records[index];
+                      return ActivityCardLayout(
                         key: ValueKey('career-card-${lecture.id}'),
                         posterUrl: lecture.posterUrl,
                         title: lecture.title,
@@ -116,6 +116,29 @@ class CareerLecturesTab extends StatelessWidget {
                             style: TextStyle(fontWeight: FontWeight.normal),
                           ),
                         ),
+                      );
+                    }
+
+                    if (cross <= 1) {
+                      return SliverList.builder(
+                        itemCount: state.records.length,
+                        itemBuilder: (context, index) => Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: buildCard(context, index),
+                        ),
+                      );
+                    }
+
+                    return SliverGrid(
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: cross,
+                        mainAxisSpacing: 12,
+                        crossAxisSpacing: 12,
+                        mainAxisExtent: 236.0,
+                      ),
+                      delegate: SliverChildBuilderDelegate(
+                        buildCard,
+                        childCount: state.records.length,
                       ),
                     );
                   },

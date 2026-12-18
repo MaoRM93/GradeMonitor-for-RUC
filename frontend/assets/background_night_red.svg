@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="600" height="440" viewBox="0 0 600 440">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2=".8" y2="1"><stop stop-color="#24141d"/><stop offset=".58" stop-color="#2c1822"/><stop offset="1" stop-color="#321c28"/></linearGradient>
+<radialGradient id="left" cx=".65" cy=".42" r=".7"><stop stop-color="#45202e"/><stop offset=".48" stop-color="#532337"/><stop offset="1" stop-color="#74263f"/></radialGradient>
+<linearGradient id="top" x1="0" y1=".5" x2="1" y2=".8"><stop stop-color="#79233e"/><stop offset=".55" stop-color="#642039"/><stop offset="1" stop-color="#43202e"/></linearGradient>
+<filter id="blur" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="12"/></filter>
+<filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="14"/></filter>
+<radialGradient id="bottom" cx=".35" cy=".28" r=".78"><stop stop-color="#4b2332"/><stop offset=".48" stop-color="#62263c"/><stop offset="1" stop-color="#802b46"/></radialGradient>
+<filter id="bottomSoft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="7"/></filter>
+</defs>
+<g id="background" inkscape:groupmode="layer" inkscape:label="Background"><rect width="600" height="440" fill="url(#bg)"/></g>
+<g id="sphere-left" inkscape:groupmode="layer" inkscape:label="Sphere 1 - Left" transform="translate(24 275)"><ellipse cx="0" cy="0" rx="99" ry="108" fill="url(#left)" filter="url(#blur)"/></g>
+<g id="sphere-top" inkscape:groupmode="layer" inkscape:label="Sphere 2 - Top" transform="translate(475 -79)"><ellipse cx="0" cy="0" rx="190" ry="177" transform="rotate(19)" fill="url(#top)" filter="url(#soft)"/></g>
+<g id="sphere-bottom" inkscape:groupmode="layer" inkscape:label="Sphere 3 - Lower right" transform="translate(393 467)"><circle cx="0" cy="0" r="162" fill="url(#bottom)" filter="url(#bottomSoft)"/></g>
+</svg>

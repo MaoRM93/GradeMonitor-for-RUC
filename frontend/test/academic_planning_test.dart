@@ -248,14 +248,36 @@ void main() {
         DefaultTextStyle.of(tester.element(labelFinder)).style.fontWeight;
     expect(renderedFontWeight, isNot(FontWeight.w600));
     expect(renderedFontWeight, isNot(FontWeight.w700));
-    final dropdown = find.byType(DropdownButton<String?>);
-    expect(dropdown, findsOneWidget);
-    await tester.ensureVisible(dropdown);
-    await tester.tap(dropdown);
+    final pickerTrigger = find.byKey(const ValueKey('planning-category-picker-trigger'));
+    expect(pickerTrigger, findsOneWidget);
+    await tester.ensureVisible(pickerTrigger);
+    await tester.tap(pickerTrigger);
     await _settle(tester);
-    await tester.tap(find.text(picked!.label).last);
+
+    // 新弹窗标题为“归类”，带搜索按钮，不出现“要求”二字，且有浅色圆角选中与勾选图标。
+    final pickerDialog = find.byType(Dialog);
+    expect(pickerDialog, findsOneWidget);
+    expect(find.descendant(of: pickerDialog, matching: find.text('归类')), findsOneWidget);
+    expect(find.byKey(const ValueKey('category-picker-search-btn')), findsOneWidget);
+    expect(find.descendant(of: pickerDialog, matching: find.textContaining('要求')), findsNothing);
+    expect(find.descendant(of: pickerDialog, matching: find.text(picked!.module)), findsOneWidget);
+    expect(find.descendant(of: pickerDialog, matching: find.byIcon(Icons.check_rounded)), findsOneWidget);
+    final dialogHeight = tester.getSize(find.byKey(const ValueKey('category-picker-card'))).height;
+    final viewHeight = tester.view.physicalSize.height / tester.view.devicePixelRatio;
+    expect(dialogHeight, lessThanOrEqualTo(viewHeight * 0.75 + 0.5));
+
+    // 即时搜索定位目标类别
+    await tester.tap(find.byKey(const ValueKey('category-picker-search-btn')));
+    await _settle(tester);
+    await tester.enterText(
+      find.byKey(const ValueKey('category-picker-search-field')),
+      picked.item,
+    );
+    await _settle(tester);
+    await tester.tap(find.descendant(of: pickerDialog, matching: find.text(picked.item)).last);
     await _settle(tester);
     expect(find.text('取消手动关联'), findsOneWidget);
+    expect(find.text('免修与课程替代'), findsNothing);
     final remaining = official.allItems.where((it) => it.key == pickKey).first.required -
         official.allItems.where((it) => it.key == pickKey).first.earned;
     expect(remaining, greaterThan(0));

@@ -438,11 +438,6 @@ class FeatureGatesStorage {
       'desc': '讲座发现、详情、我的活动与官方入口；关闭后隐藏入口与页面。',
       'group': '讲座',
     },
-    'Flag-1106': {
-      'name': '讲座原生报名与退报',
-      'desc': '用户确认后提交普通活动报名或退报，复杂报名可前往官方页面。',
-      'group': '讲座',
-    },
     'Flag-1107': {
       'name': '讲座订阅提醒',
       'desc': '后台按周期匹配新发布、开放报名、满员释放、即将截止、改期与积分到账；首轮只建基线。',
@@ -510,7 +505,6 @@ class FeatureGatesStorage {
   static const Set<String> defaultGatesOff = {
     'Flag-1026',
     'Flag-1104',
-    'Flag-1107',
     'Flag-1110',
   };
 

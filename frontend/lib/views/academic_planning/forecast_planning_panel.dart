@@ -345,26 +345,13 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
             ],
           ),
           const SizedBox(height: 8),
-          _dropdown(
+          _categoryPickerField(
             context,
             cs,
             label: '匹配课程类别',
             value: validLinked,
-            options: [
-              const DropdownMenuItem<String?>(
-                value: null,
-                child: Text('未匹配（不计入）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w400)),
-              ),
-              for (final option in options)
-                DropdownMenuItem<String?>(
-                  value: option.key,
-                  child: Text(
-                    option.label,
-                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w400),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-            ],
+            options: options,
+            unmatchedLabel: '未匹配（不计入）',
             onChanged: (value) => notifier.link(course.kth, value, major: widget.major),
           ),
           if (validLinked != null && course.manuallyLinked) ...[
@@ -388,43 +375,22 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
     );
   }
 
-  Widget _dropdown<T>(
+  Widget _categoryPickerField(
     BuildContext context,
     ColorScheme cs, {
     required String label,
-    required T value,
-    required List<DropdownMenuItem<T>> options,
-    required ValueChanged<T?> onChanged,
+    required String? value,
+    required List<RequirementOption> options,
+    required String unmatchedLabel,
+    required ValueChanged<String?> onChanged,
   }) {
-    return InputDecorator(
-      decoration: InputDecoration(
-        labelText: label,
-        labelStyle: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w400,
-          color: cs.onSurface.withValues(alpha: .58),
-        ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppShape.cornerSmall)),
-        isDense: true,
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<T>(
-          value: value,
-          isExpanded: true,
-          isDense: true,
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w400,
-            color: cs.onSurface,
-          ),
-          icon: const Icon(Icons.expand_more_rounded, size: 20),
-          dropdownColor: AppShape.overlayFill(cs),
-          elevation: 8,
-          items: options,
-          onChanged: onChanged,
-        ),
-      ),
+    return _RequirementCategoryField(
+      cs: cs,
+      label: label,
+      value: value,
+      options: options,
+      unmatchedLabel: unmatchedLabel,
+      onChanged: onChanged,
     );
   }
 
@@ -444,7 +410,411 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
   }
 }
 
-/// 添加在修课程对话框：自持输入控制器与下拉选择状态。
+class _RequirementCategorySelection {
+  const _RequirementCategorySelection(this.key);
+  final String? key;
+}
+
+class _RequirementCategoryField extends StatelessWidget {
+  const _RequirementCategoryField({
+    required this.cs,
+    required this.label,
+    required this.value,
+    required this.options,
+    required this.unmatchedLabel,
+    required this.onChanged,
+  });
+
+  final ColorScheme cs;
+  final String label;
+  final String? value;
+  final List<RequirementOption> options;
+  final String unmatchedLabel;
+  final ValueChanged<String?> onChanged;
+
+  RequirementOption? get _selectedOption {
+    if (value == null) return null;
+    for (final o in options) {
+      if (o.key == value) return o;
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = _selectedOption;
+    final fillColor = cs.brightness == Brightness.dark
+        ? cs.surfaceContainerHigh
+        : cs.surface;
+    final borderSide = BorderSide(
+      color: cs.outlineVariant.withValues(alpha: .75),
+    );
+    return Material(
+      color: fillColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppShape.cornerSmall),
+        side: borderSide,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: const ValueKey('planning-category-picker-trigger'),
+        onTap: () async {
+          final result = await _showRequirementCategoryPicker(
+            context,
+            options: options,
+            currentKey: selected?.key,
+            unmatchedLabel: unmatchedLabel,
+          );
+          if (result != null) {
+            onChanged(result.key);
+          }
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w400,
+                        color: cs.onSurface.withValues(alpha: .58),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      selected == null
+                          ? unmatchedLabel
+                          : '${selected.item}（${selected.module}）',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w400,
+                        color: selected == null
+                            ? cs.onSurface.withValues(alpha: .65)
+                            : cs.onSurface,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(
+                Icons.expand_more_rounded,
+                size: 20,
+                color: cs.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 课程归类选择弹窗：按模块分组展示、弱化并右对齐学分、支持搜索与 75% 最大高度约束。
+Future<_RequirementCategorySelection?> _showRequirementCategoryPicker(
+  BuildContext context, {
+  required List<RequirementOption> options,
+  required String? currentKey,
+  String unmatchedLabel = '未匹配（不计入）',
+}) {
+  return showDialog<_RequirementCategorySelection>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: .35),
+    builder: (ctx) => _RequirementCategoryDialog(
+      options: options,
+      currentKey: currentKey,
+      unmatchedLabel: unmatchedLabel,
+    ),
+  );
+}
+
+class _RequirementCategoryDialog extends StatefulWidget {
+  const _RequirementCategoryDialog({
+    required this.options,
+    required this.currentKey,
+    required this.unmatchedLabel,
+  });
+
+  final List<RequirementOption> options;
+  final String? currentKey;
+  final String unmatchedLabel;
+
+  @override
+  State<_RequirementCategoryDialog> createState() =>
+      _RequirementCategoryDialogState();
+}
+
+class _RequirementCategoryDialogState extends State<_RequirementCategoryDialog> {
+  bool _searching = false;
+  String _query = '';
+  final TextEditingController _searchCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  void _toggleSearch() {
+    setState(() {
+      if (_searching) {
+        _searching = false;
+        _query = '';
+        _searchCtrl.clear();
+      } else {
+        _searching = true;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final media = MediaQuery.of(context);
+    final availableHeight =
+        (media.size.height - media.viewInsets.bottom - media.padding.vertical)
+            .clamp(240.0, media.size.height);
+    final maxHeight = availableHeight * 0.75;
+    final q = _query.trim().toLowerCase();
+
+    final showUnmatched = q.isEmpty ||
+        widget.unmatchedLabel.toLowerCase().contains(q) ||
+        '未匹配'.contains(q);
+
+    final grouped = <String, List<RequirementOption>>{};
+    for (final option in widget.options) {
+      if (q.isNotEmpty) {
+        final hitItem = option.item.toLowerCase().contains(q);
+        final hitModule = option.module.toLowerCase().contains(q);
+        if (!hitItem && !hitModule) continue;
+      }
+      grouped.putIfAbsent(option.module, () => <RequirementOption>[]).add(option);
+    }
+
+    final rows = <Widget>[];
+    if (showUnmatched) {
+      rows.add(
+        _optionRow(
+          cs,
+          title: widget.unmatchedLabel,
+          creditText: null,
+          selected: widget.currentKey == null,
+          onTap: () => Navigator.of(context).pop(
+            const _RequirementCategorySelection(null),
+          ),
+        ),
+      );
+    }
+    for (final entry in grouped.entries) {
+      rows.add(
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+          child: Text(
+            entry.key,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: cs.primary,
+            ),
+          ),
+        ),
+      );
+      for (final option in entry.value) {
+        rows.add(
+          _optionRow(
+            cs,
+            title: option.item,
+            creditText: '${_fmt(option.credits)} 学分',
+            selected: widget.currentKey == option.key,
+            onTap: () => Navigator.of(context).pop(
+              _RequirementCategorySelection(option.key),
+            ),
+          ),
+        );
+      }
+    }
+
+    return Dialog(
+      backgroundColor: AppShape.overlayFill(cs),
+      surfaceTintColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      shape: RoundedRectangleBorder(borderRadius: AppShape.outer),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        key: const ValueKey('category-picker-card'),
+        constraints: BoxConstraints(maxWidth: 440, maxHeight: maxHeight),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 10, 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '归类',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    key: const ValueKey('category-picker-search-btn'),
+                    tooltip: _searching ? '收起搜索' : '搜索',
+                    onPressed: _toggleSearch,
+                    icon: Icon(
+                      _searching ? Icons.search_off_rounded : Icons.search_rounded,
+                      size: 20,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                  ),
+                ],
+              ),
+            ),
+            if (_searching)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: TextField(
+                  key: const ValueKey('category-picker-search-field'),
+                  controller: _searchCtrl,
+                  autofocus: true,
+                  style: TextStyle(fontSize: 13.5, color: cs.onSurface),
+                  decoration: InputDecoration(
+                    hintText: '搜索课程类别或模块',
+                    isDense: true,
+                    filled: true,
+                    fillColor: AppShape.insetFill(cs),
+                    prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                    suffixIcon: _query.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: '清空',
+                            icon: const Icon(Icons.clear_rounded, size: 16),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() => _query = '');
+                            },
+                          ),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(AppShape.cornerSmall),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                  onChanged: (value) => setState(() => _query = value),
+                ),
+              ),
+            Flexible(
+              child: rows.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 28,
+                      ),
+                      child: Center(
+                        child: Text(
+                          '未找到匹配的课程类别',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: cs.onSurface.withValues(alpha: .55),
+                          ),
+                        ),
+                      ),
+                    )
+                  : SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(10, 2, 10, 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: rows,
+                      ),
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _optionRow(
+    ColorScheme cs, {
+    required String title,
+    required String? creditText,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final selectedBg = cs.primary.withValues(
+      alpha: cs.brightness == Brightness.dark ? .18 : .10,
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 1.5),
+      child: Material(
+        color: selected ? selectedBg : Colors.transparent,
+        borderRadius: BorderRadius.circular(AppShape.cornerSmall),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                      color: selected ? cs.primary : cs.onSurface,
+                    ),
+                  ),
+                ),
+                if (creditText != null) ...[
+                  const SizedBox(width: 12),
+                  Text(
+                    creditText,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: cs.onSurface.withValues(alpha: .52),
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 18,
+                  child: selected
+                      ? Icon(Icons.check_rounded, size: 17, color: cs.primary)
+                      : null,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 添加在修课程对话框：自持输入控制器与类别选择状态。
 class _AddCourseDialog extends StatefulWidget {
   const _AddCourseDialog({required this.options});
 
@@ -499,6 +869,7 @@ class _AddCourseDialogState extends State<_AddCourseDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     return AlertDialog(
       title: const Text('添加在修课程', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
       content: SingleChildScrollView(
@@ -538,40 +909,20 @@ class _AddCourseDialogState extends State<_AddCourseDialog> {
                 isDense: true,
               ),
             ),
-            const SizedBox(height: 8),
-            DropdownButtonFormField<String?>(
-              initialValue: _selectedKey,
-              dropdownColor: AppShape.overlayFill(Theme.of(context).colorScheme),
-              elevation: 8,
-              isExpanded: true,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w400,
-                color: Theme.of(context).colorScheme.onSurface,
-              ),
-              decoration: const InputDecoration(
-                labelText: '匹配课程类别（可稍后设置）',
-                labelStyle: TextStyle(fontWeight: FontWeight.w400),
-                isDense: true,
-              ),
-              items: [
-                const DropdownMenuItem<String?>(
-                  value: null,
-                  child: Text('不手动指定', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w400)),
-                ),
-                for (final option in widget.options)
-                  DropdownMenuItem<String?>(
-                    value: option.key,
-                    child: Text(option.label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w400), overflow: TextOverflow.ellipsis),
-                  ),
-              ],
+            const SizedBox(height: 12),
+            _RequirementCategoryField(
+              cs: cs,
+              label: '匹配课程类别（可稍后设置）',
+              value: _selectedKey,
+              options: widget.options,
+              unmatchedLabel: '不手动指定',
               onChanged: (value) => setState(() => _selectedKey = value),
             ),
             if (_errorText != null) ...[
               const SizedBox(height: 8),
               Text(
                 _errorText!,
-                style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.error),
+                style: TextStyle(fontSize: 12, color: cs.error),
               ),
             ],
           ],

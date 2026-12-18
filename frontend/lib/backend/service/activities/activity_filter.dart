@@ -217,16 +217,19 @@ class ActivitySubscription {
   final Set<String> reminderAids;
   final Set<String> joinedAids;
   final ActivityFilter filter;
+  final bool newLectureEnabled;
   const ActivitySubscription({
     this.reminderAids = const <String>{},
     this.joinedAids = const <String>{},
     this.filter = ActivityFilter.empty,
+    this.newLectureEnabled = false,
   });
 
   Map<String, dynamic> toJson() => {
     'reminderAids': reminderAids.toList(),
     'joinedAids': joinedAids.toList(),
     'filter': filter.toJson(),
+    'newLectureEnabled': newLectureEnabled,
   };
 
   static ActivitySubscription fromJson(Map<String, dynamic> json) {
@@ -236,6 +239,7 @@ class ActivitySubscription {
       reminderAids: toSet(json['reminderAids']),
       joinedAids: toSet(json['joinedAids']),
       filter: f is Map ? ActivityFilter.fromJson(Map<String, dynamic>.from(f)) : ActivityFilter.empty,
+      newLectureEnabled: json['newLectureEnabled'] == true,
     );
   }
 }

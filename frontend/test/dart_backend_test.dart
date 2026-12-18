@@ -7,8 +7,11 @@ import 'package:cryptography/cryptography.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grademonitor/backend/local_backend.dart';
+import 'package:grademonitor/backend/service/account_lifecycle_service.dart';
 import 'package:grademonitor/backend/service/curriculum_service.dart';
+import 'package:grademonitor/backend/service/data_cleanup_service.dart';
 import 'package:grademonitor/backend/service/monitor_service.dart';
+import 'package:grademonitor/backend/service/notification_scheduler.dart';
 import 'package:grademonitor/backend/service/notification_service.dart';
 import 'package:grademonitor/backend/storage/cache_storage.dart';
 import 'package:grademonitor/backend/storage/feature_gates_storage.dart';
@@ -32,6 +35,8 @@ void main() {
   });
 
   tearDown(() {
+    NotificationScheduler.instance.cancelAll();
+    CacheStorage.setActiveAccount(null);
     CacheStorage.testDataDirOverride = null;
     CacheStorage.testAcademicCacheKey = null;
     CacheStorage.resetDataDirCache();
@@ -127,14 +132,42 @@ void main() {
   });
 
   group('FeatureGates & RemoteGates Ed25519', () {
-    test('loads all 81 feature gates and respects default-off Flag-1026', () {
+    test('enforces registry integrity, default-off gates, and remote override boundaries', () {
+      final registry = FeatureGatesStorage.gateRegistry;
       final gates = FeatureGatesStorage.loadGates();
-      expect(gates.length, 81);
+      expect(gates.length, registry.length);
+      expect(gates.keys.toSet().length, registry.length);
+
+      // 关键核心与新增业务开关必须存在
+      const requiredFlags = <String>[
+        'Flag-1001', 'Flag-1002', 'Flag-1005', 'Flag-1026', 'Flag-1068',
+        'Flag-1070', 'Flag-1071', 'Flag-1072', 'Flag-1080', 'Flag-1081',
+        'Flag-1090', 'Flag-1091', 'Flag-1102',
+        'Flag-1113', 'Flag-1114', 'Flag-1115', 'Flag-1116', 'Flag-1117', 'Flag-1118',
+      ];
+      for (final flag in requiredFlags) {
+        expect(registry.containsKey(flag), isTrue, reason: 'Missing $flag');
+        expect((registry[flag]?['name'] ?? '').isNotEmpty, isTrue);
+      }
+
+      // 默认关闭清单必须全部为 false
+      for (final offId in FeatureGatesStorage.defaultGatesOff) {
+        expect(gates[offId], isFalse, reason: '$offId should default to false');
+      }
       expect(gates['Flag-1001'], isTrue);
       expect(gates['Flag-1005'], isTrue);
-      expect(gates['Flag-1026'], isFalse);
       expect(gates['Flag-1068'], isTrue);
       expect(gates['Flag-1102'], isTrue);
+
+      // 远程覆盖不能注入注册表外的不存在开关
+      final effective = FeatureGatesStorage.effectiveGates(
+        remoteOverrides: const <String, bool>{
+          'Flag-9999': true,
+          'Flag-1010': false,
+        },
+      );
+      expect(effective.containsKey('Flag-9999'), isFalse);
+      expect(effective['Flag-1010'], isFalse);
     });
 
     test('signs and verifies control block with Ed25519', () async {
@@ -348,7 +381,10 @@ void main() {
 
       final featuresResp = await api.getFeatures();
       expect(featuresResp.statusCode, 200);
-      expect(((featuresResp.data as Map)['features'] as List).length, 81);
+      final apiFeatures = (featuresResp.data as Map)['features'] as List;
+      final apiIds = apiFeatures.map((e) => (e as Map)['id'].toString()).toSet();
+      expect(apiFeatures.length, FeatureGatesStorage.gateRegistry.length);
+      expect(apiIds, FeatureGatesStorage.gateRegistry.keys.toSet());
 
       // 校验 interval_seconds 边界拒绝 400
       await expectLater(
@@ -600,6 +636,141 @@ void main() {
       expect(
         MonitorService.rankNotificationDelayAfterGrades,
         const Duration(seconds: 5),
+      );
+    });
+  });
+
+  group('Multi-account isolation, atomic recovery & lifecycle', () {
+    test('isolates grades/ranks/recent_change per account and ignores legacy root cache', () async {
+      // 旧版未归属根目录缓存绝不能自动归入新登录账号
+      File(CacheStorage.getDataFilePath('local_grades.json')).writeAsStringSync(
+        jsonEncode(<String, dynamic>{
+          'OLD': <String, dynamic>{'kth': 'OLD', 'kcname': '遗留旧课'},
+        }),
+      );
+
+      // 未登录状态下通过 LocalBackend 读取必须全部为空
+      await LocalBackend.instance.start();
+      addTearDown(LocalBackend.instance.stop);
+      final unauthGrades = await LocalBackend.instance.dispatch(
+        method: 'GET',
+        path: '/api/grades',
+      );
+      expect(unauthGrades.body['data'], isEmpty);
+
+      // 登录账号 A 并写入数据，路径不得包含明文学号
+      const acctA = '2024000001';
+      const acctB = '2024000002';
+      AccountLifecycleService.instance.onLoginSuccess(
+        acctA,
+        clearInMemoryCache: () {},
+        reloadAccountCache: () {},
+      );
+      expect(CacheStorage.localGradesFile, isNot(contains(acctA)));
+      expect(CacheStorage.localGradesFile, contains('accounts'));
+      expect(CacheStorage.loadLocalGrades(), isEmpty);
+
+      CacheStorage.saveLocalGrades(<String, dynamic>{
+        'K_A': <String, dynamic>{'kth': 'K_A', 'kcname': '甲的课程'},
+      });
+      CacheStorage.saveLocalRank(<String, dynamic>{'pm': '5'});
+      CacheStorage.saveRecentChange(title: '甲动态', message: '出分');
+
+      // 切换到账号 B，看不到 A 的成绩、排名或最近动态
+      AccountLifecycleService.instance.onLoginSuccess(
+        acctB,
+        clearInMemoryCache: () {},
+        reloadAccountCache: () {},
+      );
+      expect(CacheStorage.loadLocalGrades(), isEmpty);
+      expect(CacheStorage.loadLocalRank(), isNull);
+      expect(CacheStorage.loadRecentChange(), isNull);
+
+      // 切回账号 A，仍可恢复 A 自己的加密缓存
+      AccountLifecycleService.instance.onLoginSuccess(
+        acctA,
+        clearInMemoryCache: () {},
+        reloadAccountCache: () {},
+      );
+      expect(CacheStorage.loadLocalGrades().containsKey('K_A'), isTrue);
+      expect(CacheStorage.loadLocalRank()?['pm'], '5');
+      expect(CacheStorage.loadRecentChange()?['title'], '甲动态');
+    });
+
+    test('recovers missing or corrupted files from valid backups without deleting sole copy', () {
+      final targetPath = '${tempDir.path}/sample.json';
+      final bakValid = File('$targetPath.bak.1.200.1');
+      bakValid.writeAsStringSync(jsonEncode(<String, dynamic>{'ok': true}));
+
+      // 正式文件缺失时自动从有效备份恢复
+      final recovered = CacheStorage.readTextWithRecovery(
+        targetPath,
+        validator: (raw) => jsonDecode(raw) is Map,
+      );
+      expect(recovered, isNotNull);
+      expect(File(targetPath).existsSync(), isTrue);
+      expect(bakValid.existsSync(), isFalse);
+
+      // 正式文件损坏时若无有效备份，仅有的损坏备份不得被删除
+      File(targetPath).writeAsStringSync('{corrupt');
+      final bakCorrupt = File('$targetPath.bak.1.300.1');
+      bakCorrupt.writeAsStringSync('{also_corrupt');
+      final failedRecovery = CacheStorage.readTextWithRecovery(
+        targetPath,
+        validator: (raw) {
+          try {
+            return jsonDecode(raw) is Map;
+          } catch (_) {
+            return false;
+          }
+        },
+      );
+      expect(failedRecovery, isNull);
+      expect(bakCorrupt.existsSync(), isTrue);
+    });
+
+    test('clearCache invalidates in-flight epoch and cancels delayed notifications', () async {
+      const acct = '2024000003';
+      AccountLifecycleService.instance.onLoginSuccess(
+        acct,
+        clearInMemoryCache: () {},
+        reloadAccountCache: () {},
+      );
+      CacheStorage.saveRecentChange(title: '旧变更', message: '旧消息');
+
+      final sessionEpoch = AccountLifecycleService.instance.sessionEpoch;
+      final cacheEpoch = AccountLifecycleService.instance.cacheEpoch;
+      var sent = false;
+
+      NotificationScheduler.instance.scheduleDelayedRank(
+        gradesNotifiedAt: DateTime.now(),
+        targetDelay: const Duration(seconds: 10),
+        isStillValid: () => AccountLifecycleService.instance.isValid(
+          sessionEpoch: sessionEpoch,
+          cacheEpoch: cacheEpoch,
+          expectedAccount: acct,
+        ),
+        sendRank: () {
+          sent = true;
+        },
+      );
+      expect(NotificationScheduler.instance.hasPendingDelayedRank, isTrue);
+
+      final report = DataCleanupService.instance.clearCurrentCache(
+        clearInMemoryCache: () {},
+      );
+      expect(report.success, isTrue);
+      expect(report.cleaned, contains('recent_change.json'));
+      expect(CacheStorage.loadRecentChange(), isNull);
+      expect(NotificationScheduler.instance.hasPendingDelayedRank, isFalse);
+      expect(sent, isFalse);
+      expect(
+        AccountLifecycleService.instance.isValid(
+          sessionEpoch: sessionEpoch,
+          cacheEpoch: cacheEpoch,
+          expectedAccount: acct,
+        ),
+        isFalse,
       );
     });
   });

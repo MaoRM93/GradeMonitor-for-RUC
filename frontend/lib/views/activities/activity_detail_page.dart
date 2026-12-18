@@ -159,26 +159,6 @@ class ActivityDetailContent extends StatelessWidget {
             ),
             if (a.category.isNotEmpty)
               ActivityStatusChip(label: a.category, color: scheme.primary),
-            if (controller.monitorEnabled)
-              IconButton(
-                tooltip: controller.isReminderOn(a.aid) ? '取消提醒' : '设置提醒',
-                icon: Icon(
-                  controller.isReminderOn(a.aid)
-                      ? Icons.notifications_active_rounded
-                      : Icons.notifications_none_rounded,
-                ),
-                onPressed: () {
-                  controller.setReminder(
-                    a.aid,
-                    enabled: !controller.isReminderOn(a.aid),
-                  );
-                  if (FeatureGateService.instance.isEnabled(
-                    FeatureGateService.flag1118MonitorDevNotice,
-                  )) {
-                    ToastHost().show('紧锣密鼓开发中，敬请期待！');
-                  }
-                },
-              ),
           ],
         ),
         if (conflict == true)
@@ -238,6 +218,7 @@ class ActivityDetailContent extends StatelessWidget {
     );
     return ActivityDetailLayout(
       posterUrl: a.posterUrl,
+      showPosterPlaceholder: true,
       metadata: metadata,
       abstractText: abstract,
       descriptionText: desc,
@@ -276,7 +257,6 @@ class _ActivityDetailActionRow extends StatelessWidget {
 
   bool get _canNativeCancel =>
       activity.isRegistered &&
-      controller.nativeEnrollEnabled &&
       service.nativeWritesAvailable;
   bool get _canScan =>
       onScanQr != null &&
@@ -288,20 +268,21 @@ class _ActivityDetailActionRow extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final state = activity.effectiveRegistrationState;
     final buttons = <Widget>[
-      Expanded(
-        child: OutlinedButton.icon(
-          key: const ValueKey('activity-detail-open-official'),
-          onPressed: () => onOpenOfficial(activity.aid),
-          icon: const Icon(Icons.open_in_new_rounded, size: 16),
-          label: const Text(
-            '在学务中心中查看',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+      if (!activity.isRegistered)
+        Expanded(
+          child: OutlinedButton.icon(
+            key: const ValueKey('activity-detail-open-official'),
+            onPressed: () => onOpenOfficial(activity.aid),
+            icon: const Icon(Icons.open_in_new_rounded, size: 16),
+            label: const Text(
+              '在学务中心中查看',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         ),
-      ),
       if (_canScan) ...[
-        const SizedBox(width: 8),
+        if (!activity.isRegistered) const SizedBox(width: 8),
         Expanded(
           child: OutlinedButton.icon(
             onPressed: () => onScanQr!(activity.aid),
@@ -354,7 +335,7 @@ class _ActivityDetailActionRow extends StatelessWidget {
       case RegistrationState.available:
         return '立即报名';
       case RegistrationState.full:
-        return controller.isReminderOn(activity.aid) ? '已设余位提醒' : '满员 余位提醒';
+        return controller.isWaitlistOn(activity.aid) ? '候补提醒中' : '候补提醒';
       case RegistrationState.notOpen:
         return controller.isReminderOn(activity.aid) ? '已设提醒' : '未开放 提醒我';
       default:
@@ -363,23 +344,94 @@ class _ActivityDetailActionRow extends StatelessWidget {
   }
 
   Future<void> _primary(BuildContext context, RegistrationState state) async {
+    if (state == RegistrationState.full) {
+      if (!controller.monitorEnabled) return;
+      if (controller.isWaitlistOn(activity.aid)) {
+        controller.removeWaitlist(activity.aid);
+        ToastHost().show('已取消候补提醒');
+        return;
+      }
+      final count = controller.waitlistItems.length;
+      if (count >= 2) {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('候补数量已达上限'),
+            content: const Text('每人最多同时候补2个讲座，请先取消已有候补。'),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('知道了'),
+              ),
+            ],
+          ),
+        );
+        return;
+      }
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('开启候补提醒'),
+          content: Text(
+            '系统将在每天08:30—18:30期间，每30分钟检查一次剩余名额，有余位时通知您。\n\n'
+            '候补提醒不会自动报名，也不保证获得名额。\n\n'
+            '当前候补数量：$count/2',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('确认'),
+            ),
+          ],
+        ),
+      );
+      if (ok == true) {
+        final added = controller.addWaitlist(activity);
+        ToastHost().show(added ? '已开启候补提醒' : '每人最多同时候补2个讲座，请先取消已有候补。');
+      }
+      return;
+    }
     if (state != RegistrationState.available) {
       if (controller.monitorEnabled) {
         final on = controller.isReminderOn(activity.aid);
         controller.setReminder(activity.aid, enabled: !on);
       }
-      if (FeatureGateService.instance.isEnabled(
-        FeatureGateService.flag1118MonitorDevNotice,
-      )) {
-        ToastHost().show('紧锣密鼓开发中，敬请期待！');
-      }
       return;
     }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('确认报名？'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(activity.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            Text('时间：${activity.startTime?.toLocal().toString().substring(0, 16) ?? '待定'}'),
+            const SizedBox(height: 4),
+            Text('地点：${activity.location.isEmpty ? '待定' : activity.location}'),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认报名'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
     final result = await controller.register(activity);
     ToastHost().show(result.message);
-    if (result.isUnsupported) {
-      onOpenOfficial(activity.aid);
-    }
   }
 
   Future<void> _confirmCancel(BuildContext context) async {
@@ -403,6 +455,5 @@ class _ActivityDetailActionRow extends StatelessWidget {
     if (confirmed != true || !context.mounted) return;
     final result = await controller.cancel(activity);
     ToastHost().show(result.message);
-    if (result.isUnsupported) onOpenOfficial(activity.aid);
   }
 }

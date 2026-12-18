@@ -1,4 +1,4 @@
-/// 周视图：左侧节次时间列 + 7 列日期，真实起止时间定位，冲突并排，当前时间线。
+/// 周视图：左侧时间列 + 可见日期列，真实起止时间定位，冲突并排，当前时间线。
 library;
 
 import 'package:flutter/material.dart';
@@ -7,25 +7,43 @@ import '../../backend/service/timetable/timetable_models.dart';
 import '../../backend/service/timetable/timetable_schedule.dart';
 import '../../backend/service/timetable/timetable_time.dart';
 import '../../backend/storage/timetable_storage.dart';
-import '../../core/utils/meta_separator.dart';
+import '../../core/theme/app_theme.dart';
 import '../../providers/timetable_provider.dart';
 import 'course_block.dart';
+import 'course_detail_sheet.dart';
 import 'timetable_palette.dart';
 
 const double kWeekGridColumnHeaderHeight = 46;
 const double kWeekGridTimeColumnWidth = 54;
 
+/// 首页紧凑模式：表头高、时间列宽、空闲时段折叠条高与最小像素密度。
+const double kCompactColumnHeaderHeight = 40;
+const double kCompactTimeColumnWidth = 44;
+const double kCompactFoldHeight = 16;
+const double kCompactMinPxPerMinute = 0.6;
+
+/// 周视图密度：整页课表用 regular，首页嵌入用 compact。
+enum TimetableDensity { regular, compact }
+
 class TimetableGrid extends StatelessWidget {
   final TimetableSnapshot snapshot;
   final int week;
   final DateTime nowWall;
+
+  /// 是否显示周末；仅在未提供 [visibleDays] 时作为兜底。
   final bool showWeekend;
+
+  /// 可见星期（1..7），由上层按周末策略计算。
+  final List<int>? visibleDays;
+  final TimetableDensity density;
   final bool showNonCurrentWeek;
   final List<TimetableOverlayItem> overlays;
   final void Function(TimetableCourse course)? onCourseTap;
   final void Function(CustomScheduleItem item)? onCustomTap;
+  final void Function(TimetableOverlayItem item)? onActivityTap;
   final double? hourHeight;
   final void Function(DateTime date)? onDateTap;
+  final DateTime? selectedDate;
 
   const TimetableGrid({
     super.key,
@@ -33,48 +51,62 @@ class TimetableGrid extends StatelessWidget {
     required this.week,
     required this.nowWall,
     this.showWeekend = true,
+    this.visibleDays,
+    this.density = TimetableDensity.regular,
     this.showNonCurrentWeek = false,
     this.overlays = const <TimetableOverlayItem>[],
     this.onCourseTap,
     this.onCustomTap,
+    this.onActivityTap,
     this.hourHeight,
     this.onDateTap,
+    this.selectedDate,
   });
+
+  bool get _compact => density == TimetableDensity.compact;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final nowDay = wallDate(nowWall);
+    final nowDate = wallDate(nowWall);
     final monday = snapshot.mondayOfWeek(week) ??
-        addDays(addDays(nowDay, -(nowDay.weekday - 1)), (week - 1) * 7);
-    final allDays = <DateTime>[for (var i = 0; i < 7; i++) addDays(monday, i)];
+        addDays(addDays(nowDate, -(nowDate.weekday - 1)), (week - 1) * 7);
     final weekEnd = addDays(monday, 7);
+    final dayNumbers = visibleDays ??
+        (showWeekend ? const <int>[1, 2, 3, 4, 5, 6, 7] : const <int>[1, 2, 3, 4, 5]);
+    final days = <DateTime>[for (final n in dayNumbers) addDays(monday, n - 1)];
 
     // 数据周内包含课程（含非本周/调停/周末），用于决定显示与空态提示。
     final weekCourses = <TimetableCourse>[
       ..._coursesInGridWeek(snapshot, monday, week),
       if (showNonCurrentWeek)
-        ...snapshot.courses.where((c) => c.explicitDate == null && c.weeks.isNotEmpty && !c.weeks.contains(week)),
+        ...snapshot.courses.where((c) =>
+            c.explicitDate == null && c.weeks.isNotEmpty && !c.weeks.contains(week)),
     ];
     final weekOverlays = overlays.where((o) {
       final sd = wallDate(o.start);
       final ed = wallDate(o.end);
       return ed.isAfter(monday.subtract(const Duration(days: 1))) && sd.isBefore(weekEnd);
     }).toList();
-    final hasWeekendCourse = weekCourses.any((c) => c.weekday == 6 || c.weekday == 7) ||
-        weekOverlays.any((o) {
-          final sat = allDays[5];
-          final sun = allDays[6];
-          final sd = wallDate(o.start);
-          final ed = wallDate(o.end);
-          return (!sat.isBefore(sd) && !sat.isAfter(ed)) ||
-              (!sun.isBefore(sd) && !sun.isAfter(ed));
-        });
-    final showWeekendEffective = showWeekend || hasWeekendCourse;
-    final days = showWeekendEffective ? allDays : allDays.sublist(0, 5);
 
-    // 当前周定位需要 weekStartDate；没有日历数据时退化。
+    if (_compact) {
+      return _buildCompact(context, days: days, weekCourses: weekCourses, weekOverlays: weekOverlays, nowDate: nowDate);
+    }
+    return _buildRegular(context, days: days, weekCourses: weekCourses, weekOverlays: weekOverlays, nowDate: nowDate, scheme: scheme);
+  }
+
+  // ---------------------------------------------------------------- 整页
+
+  Widget _buildRegular(
+    BuildContext context, {
+    required List<DateTime> days,
+    required List<TimetableCourse> weekCourses,
+    required List<TimetableOverlayItem> weekOverlays,
+    required DateTime nowDate,
+    required ColorScheme scheme,
+  }) {
+    final theme = Theme.of(context);
     final axisCourses = weekCourses.where((c) {
       final inCurrent = isCourseInWeek(c, week);
       if (!inCurrent && !showNonCurrentWeek) return false;
@@ -87,15 +119,14 @@ class TimetableGrid extends StatelessWidget {
     final axisHeight = totalHeight < 420 ? 420.0 : totalHeight;
     final pxPerMinute = axisHeight / (axis.endMinute - axis.startMinute);
 
-    // 当前时间线（仅当今天位于该网格周内）。
-    final nowDate = wallDate(nowWall);
-    final today = nowDate.weekday <= days.length ? nowDate : null;
+    final today = nowDate.weekday <= 7 ? nowDate : null;
     final nowMinutes = nowWall.hour * 60 + nowWall.minute;
-    final showNowLine = nowDate.isAtSameMomentAs(wallDate(days.first)) || days.any((d) => sameWallDate(d, nowDate));
+    final showNowLine = days.any((d) => sameWallDate(d, nowDate));
 
     final header = _GridHeader(
       days: days,
       today: today,
+      selectedDate: selectedDate,
       week: week,
       onDateTap: onDateTap,
     );
@@ -105,9 +136,7 @@ class TimetableGrid extends StatelessWidget {
         final gridWidth = constraints.maxWidth - kWeekGridTimeColumnWidth;
         final colWidth = gridWidth / days.length;
         final children = <Widget>[];
-        final bgColor = scheme.surface;
 
-        // 背景与节次横向淡网格线；无阴影。
         children.add(Positioned.fill(
           child: CustomPaint(
             painter: _GridPainter(
@@ -119,12 +148,11 @@ class TimetableGrid extends StatelessWidget {
               lineColor: scheme.outlineVariant,
               todayColumn: days.indexWhere((d) => sameWallDate(d, nowDate)),
               todayColor: scheme.primary,
-              surface: bgColor,
+              surface: scheme.surface,
             ),
           ),
         ));
 
-        // 左侧节次时间列
         for (final section in axis.sections) {
           if (section.startMinute < axis.startMinute || section.endMinute > axis.endMinute) continue;
           final top = (section.startMinute - axis.startMinute) * pxPerMinute;
@@ -161,25 +189,9 @@ class TimetableGrid extends StatelessWidget {
           ));
         }
 
-        // 课程块：按真实开始/结束时间定位，同时间重叠并排。
         for (var i = 0; i < days.length; i++) {
           final date = days[i];
-          final weekday = date.weekday;
-          final dayCourses = weekCourses.where((c) {
-            if (c.explicitDate != null) {
-              return sameWallDate(wallDate(c.explicitDate!), date);
-            }
-            if (c.weekday != weekday) return false;
-            final inCurrent = isCourseInWeek(c, week);
-            if (!showNonCurrentWeek && !inCurrent) return false;
-            if (c.isCancelled) {
-              // 停课记录仅在本周（含停课周）显示，否则不显示。
-              return c.weeks.contains(week) || c.weeks.isEmpty;
-            }
-            return true;
-          }).toList();
-
-          // 停课记录若与同记录的非停课重复，去掉非停课（调停覆盖优先）。
+          final dayCourses = _dayCourses(weekCourses, date);
           final cancelledKeys = dayCourses.where((c) => c.isCancelled).map(_recordKey).toSet();
           final visible = dayCourses.where((c) => c.isCancelled || !cancelledKeys.contains(_recordKey(c))).toList();
           final laidOut = layoutDayCourses(visible.where((c) => !c.isCancelled).toList());
@@ -197,7 +209,7 @@ class TimetableGrid extends StatelessWidget {
             if (top >= axisHeight) return;
             if (height < 22) height = 22;
             if (top + height > axisHeight) height = axisHeight - top;
-            final gap = 2.0;
+            const gap = 2.0;
             final available = colWidth - gap * 2;
             final width = (available / colCount).clamp(24.0, available);
             final left = kWeekGridTimeColumnWidth + i * colWidth + gap + col * width;
@@ -222,27 +234,19 @@ class TimetableGrid extends StatelessWidget {
           }
           var ci = 0;
           for (final c in cancelledList) {
-            final inWeek = isCourseInWeek(c, week);
-            placeBlock(c, ci % 2, 2, inWeek: inWeek);
+            placeBlock(c, ci % 2, 2, inWeek: isCourseInWeek(c, week));
             ci++;
           }
 
-          // 叠加日程（讲座/自定义）：按时间排成半透明小条（不溢出列宽）。
-          final dayOverlays = weekOverlays.where((o) {
-            final sd = wallDate(o.start);
-            final ed = wallDate(o.end);
-            return !date.isBefore(sd) && !date.isAfter(ed);
-          }).toList()
-            ..sort((a, b) => a.start.compareTo(b.start));
+          final dayOverlays = _dayOverlays(weekOverlays, date);
           var oy = 0;
           for (final o in dayOverlays.take(4)) {
             final startMin = o.start.hour * 60 + o.start.minute;
             final endMin = o.end.day != o.start.day ? 24 * 60 : o.end.hour * 60 + o.end.minute;
             final top = ((startMin - axis.startMinute) * pxPerMinute).clamp(0.0, axisHeight - 28);
             final height = ((endMin - startMin).abs() * pxPerMinute).clamp(28.0, 90.0);
-            final bg = overlayBackground(scheme, custom: o.isCustom);
-            final fg = overlayForeground(scheme, custom: o.isCustom);
-            final accent = overlayAccent(scheme, custom: o.isCustom);
+            final bg = scheme.primaryContainer;
+            final fg = scheme.onPrimaryContainer;
             final inset = (colWidth * 0.14).clamp(4.0, 20.0) + (oy % 2) * 3.0;
             final overlayW = (colWidth - inset - 4).clamp(24.0, colWidth - 4);
             children.add(Positioned(
@@ -255,25 +259,38 @@ class TimetableGrid extends StatelessWidget {
                 borderRadius: BorderRadius.circular(9),
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(
-                  onTap: o.isCustom ? () => onCustomTap?.call(o.toCustomItem()) : null,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      border: Border(left: BorderSide(color: accent, width: 3)),
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
-                    child: Row(
+                  onTap: o.isCustom
+                      ? () => onCustomTap?.call(o.toCustomItem())
+                      : (onActivityTap != null ? () => onActivityTap!(o) : null),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(o.isCustom ? Icons.event_note_rounded : Icons.campaign_rounded, size: 12, color: fg),
-                        const SizedBox(width: 2),
-                        Expanded(
-                          child: Text(
-                            o.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelSmall?.copyWith(fontSize: 10.5, color: fg, fontWeight: FontWeight.w600),
-                          ),
+                        Text(
+                          o.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(fontSize: 10.5, color: fg, fontWeight: FontWeight.w600),
                         ),
+                        if (o.location.isNotEmpty && height >= 42) ...[
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
+                              Icon(Icons.location_on_outlined, size: 11, color: fg.withValues(alpha: 0.85)),
+                              const SizedBox(width: 2),
+                              Expanded(
+                                child: Text(
+                                  o.location.replaceAll('中关村校区', '村').replaceAll('通州校区', '通').replaceAll('苏州校区', '苏'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(fontSize: 10, color: fg.withValues(alpha: 0.85)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -284,7 +301,6 @@ class TimetableGrid extends StatelessWidget {
           }
         }
 
-        // 当前时间水平线
         if (showNowLine && nowMinutes >= axis.startMinute && nowMinutes <= axis.endMinute) {
           final y = (nowMinutes - axis.startMinute) * pxPerMinute;
           final todayIndex = days.indexWhere((d) => sameWallDate(d, nowDate));
@@ -349,8 +365,117 @@ class TimetableGrid extends StatelessWidget {
     );
   }
 
+  // ---------------------------------------------------------------- 首页紧凑
+
+  Widget _buildCompact(
+    BuildContext context, {
+    required List<DateTime> days,
+    required List<TimetableCourse> weekCourses,
+    required List<TimetableOverlayItem> weekOverlays,
+    required DateTime nowDate,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final nowMinutes = nowWall.hour * 60 + nowWall.minute;
+    final todayIndex = days.indexWhere((d) => sameWallDate(d, nowDate));
+
+    final layout = _CompactLayout.compute(
+      days: days,
+      week: week,
+      courses: weekCourses,
+      overlays: weekOverlays,
+      showNonCurrentWeek: showNonCurrentWeek,
+    );
+
+    final header = _CompactHeader(days: days, todayIndex: todayIndex);
+
+    if (layout == null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          header,
+          Expanded(
+            child: Center(
+              child: Text(
+                snapshot.confirmedEmpty ? '本周无课' : '本周暂无课程',
+                style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        header,
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final available = constraints.maxHeight.isFinite && constraints.maxHeight > 0
+                  ? constraints.maxHeight
+                  : 320.0;
+              final pxPerMinute = layout.pxPerMinuteFor(available);
+              final axisHeight = layout.heightFor(pxPerMinute);
+              final body = SizedBox(
+                height: axisHeight,
+                child: _CompactCanvas(
+                  layout: layout,
+                  days: days,
+                  week: week,
+                  pxPerMinute: pxPerMinute,
+                  axisHeight: axisHeight,
+                  courses: weekCourses,
+                  overlays: weekOverlays,
+                  todayIndex: todayIndex,
+                  nowMinutes: nowMinutes,
+                  showNonCurrentWeek: showNonCurrentWeek,
+                  onCourseTap: onCourseTap,
+                  onCustomTap: onCustomTap,
+                  onActivityTap: onActivityTap,
+                ),
+              );
+              if (axisHeight <= available + 0.5) return body;
+              return Scrollbar(
+                child: SingleChildScrollView(child: body),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
   static String _recordKey(TimetableCourse c) =>
       c.pkgl004id.isNotEmpty ? c.pkgl004id : (c.id.isNotEmpty ? c.id : c.rawId);
+
+  /// 某一天的课程：显式日期优先，其次按星期与本周次匹配，并按名称+起止时间去重。
+  static List<TimetableCourse> _dayCourses(List<TimetableCourse> courses, DateTime date) {
+    final matched = courses.where((c) {
+      if (c.explicitDate != null) return sameWallDate(wallDate(c.explicitDate!), date);
+      return c.weekday == date.weekday;
+    });
+    final byKey = <(String, DateTime, DateTime), TimetableCourse>{};
+    for (final c in matched) {
+      final key = (c.kcName, c.startTime, c.endTime);
+      final prev = byKey[key];
+      if (prev == null || (prev.classroom.isEmpty && c.classroom.isNotEmpty)) {
+        byKey[key] = c;
+      }
+    }
+    return byKey.values.toList();
+  }
+
+  static List<TimetableOverlayItem> _dayOverlays(List<TimetableOverlayItem> overlays, DateTime date) {
+    final list = overlays.where((o) {
+      final sd = wallDate(o.start);
+      final ed = wallDate(o.end);
+      return !date.isBefore(sd) && !date.isAfter(ed);
+    }).toList();
+    list.sort((a, b) => a.start.compareTo(b.start));
+    return list;
+  }
 
   /// 网格周内课程：本周有效课程 + 明确调停课（停课/补课）记录。
   static List<TimetableCourse> _coursesInGridWeek(
@@ -368,27 +493,27 @@ class TimetableGrid extends StatelessWidget {
       }
       if (c.weeks.isEmpty || c.weeks.contains(week)) {
         out.add(c);
-      } else if (c.isAdjusted && c.weeks.isNotEmpty) {
-        // 非本周的调停记录不显示在网格（非本周开关仅影响普通课程淡化）。
       }
     }
     return out;
   }
 }
 
-Widget _nowDot(Color color) => Container(
-      width: 7,
-      height: 7,
-      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-    );
 
 class _GridHeader extends StatelessWidget {
   final List<DateTime> days;
   final DateTime? today;
+  final DateTime? selectedDate;
   final int week;
   final void Function(DateTime date)? onDateTap;
 
-  const _GridHeader({required this.days, required this.today, required this.week, this.onDateTap});
+  const _GridHeader({
+    required this.days,
+    required this.today,
+    this.selectedDate,
+    required this.week,
+    this.onDateTap,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -402,27 +527,45 @@ class _GridHeader extends StatelessWidget {
           for (final day in days)
             Expanded(
               child: InkWell(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(AppShape.cornerSmall),
                 onTap: onDateTap == null ? null : () => onDateTap!(day),
                 child: Container(
                   decoration: BoxDecoration(
-                    color: today != null && sameWallDate(day, today!)
-                        ? scheme.primaryContainer.withValues(alpha: 0.65)
+                    color: selectedDate != null && sameWallDate(day, selectedDate!)
+                        ? scheme.secondaryContainer.withValues(alpha: 0.65)
                         : Colors.transparent,
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(AppShape.cornerSmall),
                   ),
                   margin: const EdgeInsets.symmetric(horizontal: 1, vertical: 3),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Text(
-                        joinMeta([['一', '二', '三', '四', '五', '六', '日'][day.weekday - 1], '${day.day}日']),
+                        '周${['一', '二', '三', '四', '五', '六', '日'][day.weekday - 1]}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          fontSize: 12,
+                          fontWeight: today != null && sameWallDate(day, today!)
+                              ? FontWeight.w700
+                              : FontWeight.w600,
+                          color: today != null && sameWallDate(day, today!)
+                              ? scheme.primary
+                              : scheme.onSurface,
+                        ),
+                      ),
+                      Text(
+                        '${day.month}月${day.day}日',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.labelSmall?.copyWith(
-                          fontSize: 11,
-                          color: today != null && sameWallDate(day, today!) ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
-                          fontWeight: today != null && sameWallDate(day, today!) ? FontWeight.w700 : FontWeight.w500,
+                          fontSize: 10,
+                          fontWeight: today != null && sameWallDate(day, today!)
+                              ? FontWeight.w700
+                              : FontWeight.normal,
+                          color: today != null && sameWallDate(day, today!)
+                              ? scheme.primary.withValues(alpha: 0.9)
+                              : scheme.onSurfaceVariant,
                         ),
                       ),
                     ],
@@ -465,12 +608,6 @@ class _GridPainter extends CustomPainter {
     final gridWidth = size.width - timeColumnWidth;
     final colWidth = gridWidth / columns;
 
-    // 当前日列淡高亮。
-    if (todayColumn >= 0 && todayColumn < columns) {
-      final rect = Rect.fromLTWH(timeColumnWidth + todayColumn * colWidth, 0, colWidth, totalHeight);
-      canvas.drawRect(rect, Paint()..color = todayColor.withValues(alpha: 0.045));
-    }
-
     final linePaint = Paint()
       ..color = lineColor.withValues(alpha: 0.34)
       ..strokeWidth = 0.6;
@@ -478,7 +615,6 @@ class _GridPainter extends CustomPainter {
       ..color = lineColor.withValues(alpha: 0.16)
       ..strokeWidth = 0.5;
 
-    // 每半小时淡线 + 大节边界（默认节次表起止）。
     for (final section in DEFAULT_SECTION_TIMES) {
       for (final minute in [section.startMinute, section.endMinute]) {
         if (minute < startMinute || minute > endMinute) continue;
@@ -491,7 +627,6 @@ class _GridPainter extends CustomPainter {
         canvas.drawLine(Offset(timeColumnWidth, y), Offset(size.width, y), halfPaint);
       }
     }
-    // 列分隔线
     for (var i = 0; i <= columns; i++) {
       final x = timeColumnWidth + i * colWidth;
       canvas.drawLine(Offset(x, 0), Offset(x, totalHeight), linePaint);
@@ -507,4 +642,502 @@ class _GridPainter extends CustomPainter {
       old.todayColumn != todayColumn ||
       old.todayColor != todayColor ||
       old.lineColor != lineColor;
+}
+Widget _nowDot(Color color) => Container(
+      width: 7,
+      height: 7,
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+    );
+
+/// 紧凑网格的一段：正常时段按分钟映射，折叠时段固定高度。
+class _CompactSlot {
+  final int startMinute;
+  final int endMinute;
+  final bool folded;
+
+  const _CompactSlot({
+    required this.startMinute,
+    required this.endMinute,
+    this.folded = false,
+  });
+
+  int get minutes => endMinute - startMinute;
+}
+
+/// 紧凑网格的纵轴：只覆盖本周实际有课的时间范围，连续 2 小时以上的空档折叠。
+class _CompactLayout {
+  final List<_CompactSlot> slots;
+  final int startMinute;
+  final int endMinute;
+
+  const _CompactLayout({
+    required this.slots,
+    required this.startMinute,
+    required this.endMinute,
+  });
+
+  static const int foldThresholdMinutes = 120;
+
+  int get visibleMinutes {
+    var sum = 0;
+    for (final s in slots) {
+      if (!s.folded) sum += s.minutes;
+    }
+    return sum;
+  }
+
+  int get foldedCount => slots.where((s) => s.folded).length;
+
+  double pxPerMinuteFor(double available) {
+    final visible = visibleMinutes <= 0 ? 1 : visibleMinutes;
+    final raw = (available - foldedCount * kCompactFoldHeight) / visible;
+    return raw < kCompactMinPxPerMinute ? kCompactMinPxPerMinute : raw;
+  }
+
+  double heightFor(double pxPerMinute) {
+    var height = 0.0;
+    for (final s in slots) {
+      height += s.folded ? kCompactFoldHeight : s.minutes * pxPerMinute;
+    }
+    return height;
+  }
+
+  static _CompactLayout? compute({
+    required List<DateTime> days,
+    required int week,
+    required List<TimetableCourse> courses,
+    required List<TimetableOverlayItem> overlays,
+    required bool showNonCurrentWeek,
+  }) {
+    const fixedSlots = <_CompactSlot>[
+      _CompactSlot(startMinute: 480, endMinute: 570, folded: false),
+      _CompactSlot(startMinute: 600, endMinute: 690, folded: false),
+      _CompactSlot(startMinute: 720, endMinute: 810, folded: false),
+      _CompactSlot(startMinute: 840, endMinute: 930, folded: false),
+      _CompactSlot(startMinute: 960, endMinute: 1050, folded: false),
+      _CompactSlot(startMinute: 1080, endMinute: 1170, folded: false),
+      _CompactSlot(startMinute: 1180, endMinute: 1270, folded: false),
+    ];
+    return const _CompactLayout(
+      slots: fixedSlots,
+      startMinute: 480,
+      endMinute: 1270,
+    );
+  }
+}
+
+/// 紧凑网格画布：列底色 + 缝隙 + 课块 + 折叠条 + 当前时间线。
+class _CompactCanvas extends StatelessWidget {
+  final _CompactLayout layout;
+  final List<DateTime> days;
+  final int week;
+  final double pxPerMinute;
+  final double axisHeight;
+  final List<TimetableCourse> courses;
+  final List<TimetableOverlayItem> overlays;
+  final int todayIndex;
+  final int nowMinutes;
+  final bool showNonCurrentWeek;
+  final void Function(TimetableCourse course)? onCourseTap;
+  final void Function(CustomScheduleItem item)? onCustomTap;
+  final void Function(TimetableOverlayItem item)? onActivityTap;
+
+  const _CompactCanvas({
+    required this.layout,
+    required this.days,
+    required this.week,
+    required this.pxPerMinute,
+    required this.axisHeight,
+    required this.courses,
+    required this.overlays,
+    required this.todayIndex,
+    required this.nowMinutes,
+    required this.showNonCurrentWeek,
+    this.onCourseTap,
+    this.onCustomTap,
+    this.onActivityTap,
+  });
+
+  double _top(int minute) {
+    var top = 0.0;
+    for (final slot in layout.slots) {
+      if (minute >= slot.endMinute) {
+        top += slot.folded ? kCompactFoldHeight : slot.minutes * pxPerMinute;
+        continue;
+      }
+      if (minute <= slot.startMinute) break;
+      top += slot.folded
+          ? kCompactFoldHeight
+          : (minute - slot.startMinute) * pxPerMinute;
+      break;
+    }
+    return top;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final colWidth = (width - kCompactTimeColumnWidth) / days.length;
+        final children = <Widget>[];
+
+        // 列底色与缝隙：列之间 2px 露出卡片底色。
+        for (var i = 0; i < days.length; i++) {
+          children.add(Positioned(
+            left: kCompactTimeColumnWidth + i * colWidth,
+            top: 0,
+            width: (colWidth - AppShape.gapInner).clamp(0.0, colWidth),
+            height: axisHeight,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.only(
+                    topLeft: i == 0 ? AppShape.largeRadius : AppShape.smallRadius,
+                    bottomLeft: i == 0 ? AppShape.largeRadius : AppShape.smallRadius,
+                    topRight: i == days.length - 1 ? AppShape.largeRadius : AppShape.smallRadius,
+                    bottomRight: i == days.length - 1 ? AppShape.largeRadius : AppShape.smallRadius,
+                  ),
+                ),
+              ),
+            ),
+          ));
+        }
+
+        // 折叠条：连续 2 小时以上无课时压缩成一条细线。
+        var y = 0.0;
+        for (final slot in layout.slots) {
+          final slotHeight = slot.folded ? kCompactFoldHeight : slot.minutes * pxPerMinute;
+          if (slot.folded) {
+            children.add(Positioned(
+              left: kCompactTimeColumnWidth,
+              top: y,
+              right: 0,
+              height: slotHeight,
+              child: IgnorePointer(
+                child: Row(
+                  children: [
+                    Text(
+                      formatHm(DateTime.utc(2026, 1, 1, slot.startMinute ~/ 60, slot.startMinute % 60)),
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontSize: 9.5,
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.62),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: CustomPaint(
+                        painter: _DashedLinePainter(
+                          color: scheme.outlineVariant.withValues(alpha: 0.55),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      formatHm(DateTime.utc(2026, 1, 1, slot.endMinute ~/ 60, slot.endMinute % 60)),
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontSize: 9.5,
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.62),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ));
+          }
+          y += slotHeight;
+        }
+
+        // 时间列：仅展示每个大节的开始时间，避免起止时间重叠。
+        final labels = <int>{
+          for (final slot in layout.slots) slot.startMinute,
+        };
+        for (final minute in labels) {
+          if (minute < layout.startMinute || minute > layout.endMinute) continue;
+          final top = _top(minute);
+          children.add(Positioned(
+            left: 0,
+            top: (top - 7).clamp(0.0, axisHeight - 14),
+            width: kCompactTimeColumnWidth - 4,
+            height: 14,
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: Text(
+                formatHm(DateTime.utc(2026, 1, 1, minute ~/ 60, minute % 60)),
+                style: theme.textTheme.labelSmall?.copyWith(
+                  fontSize: 10,
+                  color: scheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ));
+        }
+
+        // 课块与叠加日程。
+        for (var i = 0; i < days.length; i++) {
+          final date = days[i];
+          final dayCourses = courses.where((c) {
+            if (c.explicitDate != null) return sameWallDate(wallDate(c.explicitDate!), date);
+            return c.weekday == date.weekday;
+          }).toList();
+          final cancelledKeys = dayCourses.where((c) => c.isCancelled).map(TimetableGrid._recordKey).toSet();
+          final visible = dayCourses
+              .where((c) => c.isCancelled || !cancelledKeys.contains(TimetableGrid._recordKey(c)))
+              .toList();
+          final slotGroups = <(int, int), List<TimetableCourse>>{};
+          for (final c in visible) {
+            final endM = c.endMinutes > c.startMinutes ? c.endMinutes : c.startMinutes + 45;
+            slotGroups.putIfAbsent((c.startMinutes, endM), () => []).add(c);
+          }
+
+          void placeBlock(
+            TimetableCourse c, {
+            required bool inWeek,
+            List<TimetableCourse> hidden = const [],
+          }) {
+            final topMinute = c.startMinutes;
+            final bottomMinute = c.endMinutes > topMinute ? c.endMinutes : topMinute + 45;
+            final top = _top(topMinute);
+            final height = (_top(bottomMinute) - top).clamp(22.0, axisHeight);
+            if (top >= axisHeight) return;
+            const gap = AppShape.gapInner;
+            final available = colWidth - gap * 2;
+            final left = kCompactTimeColumnWidth + i * colWidth + gap;
+            children.add(Positioned(
+              left: left,
+              top: top + 1,
+              width: (available - gap).clamp(20.0, double.infinity),
+              height: (height - gap).clamp(20.0, double.infinity),
+              child: CourseBlock(
+                course: c,
+                inCurrentWeek: inWeek,
+                radius: AppShape.cornerSmall,
+                onTap: hidden.isNotEmpty
+                    ? () => showCourseDetailSheet(
+                          context,
+                          c,
+                          week: week,
+                          hiddenCourses: hidden,
+                        )
+                    : () => onCourseTap?.call(c),
+              ),
+            ));
+          }
+
+          for (final group in slotGroups.values) {
+            group.sort((a, b) {
+              int rank(TimetableCourse c) {
+                if (!c.isCancelled && !c.isMakeup) return 0;
+                if (!c.isCancelled) return 1;
+                return 2;
+              }
+              return rank(a).compareTo(rank(b));
+            });
+            final primary = group.first;
+            final hidden = group.length > 1 ? group.sublist(1) : const <TimetableCourse>[];
+            placeBlock(
+              primary,
+              inWeek: primary.explicitDate != null || isCourseInWeek(primary, week),
+              hidden: hidden,
+            );
+          }
+
+          final dayOverlays = overlays.where((o) {
+            final sd = wallDate(o.start);
+            final ed = wallDate(o.end);
+            return !date.isBefore(sd) && !date.isAfter(ed);
+          }).toList()
+            ..sort((a, b) => a.start.compareTo(b.start));
+          for (final o in dayOverlays.take(4)) {
+            final startMin = o.start.hour * 60 + o.start.minute;
+            final endMin = o.end.day != o.start.day ? 24 * 60 : o.end.hour * 60 + o.end.minute;
+            final top = _top(startMin);
+            final height = (_top(endMin) - top).clamp(24.0, 90.0);
+            final bg = scheme.primaryContainer;
+            final fg = scheme.onPrimaryContainer;
+            children.add(Positioned(
+              left: kCompactTimeColumnWidth + i * colWidth + AppShape.gapInner,
+              top: top + 1,
+              width: (colWidth - AppShape.gapInner * 2).clamp(20.0, colWidth),
+              height: height,
+              child: Material(
+                color: bg.withValues(alpha: 0.94),
+                borderRadius: BorderRadius.circular(AppShape.cornerSmall),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: o.isCustom
+                      ? () => onCustomTap?.call(o.toCustomItem())
+                      : (onActivityTap != null ? () => onActivityTap!(o) : null),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          o.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontSize: 11,
+                            color: fg,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (o.location.isNotEmpty && height >= 42) ...[
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
+                              Icon(Icons.location_on_outlined, size: 11, color: fg.withValues(alpha: 0.85)),
+                              const SizedBox(width: 2),
+                              Expanded(
+                                child: Text(
+                                  o.location.replaceAll('中关村校区', '村').replaceAll('通州校区', '通').replaceAll('苏州校区', '苏'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    fontSize: 10,
+                                    color: fg.withValues(alpha: 0.85),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ));
+          }
+        }
+
+        // 当前时间线。
+        if (todayIndex >= 0 &&
+            nowMinutes >= layout.startMinute &&
+            nowMinutes <= layout.endMinute) {
+          final y = _top(nowMinutes);
+          final left = kCompactTimeColumnWidth + todayIndex * colWidth;
+          children.add(Positioned(
+            left: (left - 3.5).clamp(kCompactTimeColumnWidth - 3.5, double.infinity),
+            top: (y - 3).clamp(0.0, axisHeight),
+            width: colWidth + 3.5,
+            height: 7,
+            child: IgnorePointer(
+              child: Row(
+                children: [
+                  _nowDot(scheme.primary),
+                  Expanded(
+                    child: Container(
+                      height: 1.5,
+                      color: scheme.primary.withValues(alpha: 0.72),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ));
+        }
+
+        return Stack(children: children);
+      },
+    );
+  }
+}
+
+/// 紧凑表头：星期 + 日期，今天用主色底，列与网格对齐留出 2px 缝隙。
+class _CompactHeader extends StatelessWidget {
+  final List<DateTime> days;
+  final int todayIndex;
+
+  const _CompactHeader({required this.days, required this.todayIndex});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return SizedBox(
+      height: kCompactColumnHeaderHeight,
+      child: Row(
+        children: [
+          const SizedBox(width: kCompactTimeColumnWidth),
+          for (var i = 0; i < days.length; i++)
+            Expanded(
+              child: Padding(
+                padding: EdgeInsets.only(
+                  right: i == days.length - 1 ? 0 : AppShape.gapInner,
+                ),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.transparent,
+                    borderRadius: BorderRadius.only(
+                      topLeft: i == 0 ? AppShape.largeRadius : AppShape.smallRadius,
+                      topRight: i == days.length - 1 ? AppShape.largeRadius : AppShape.smallRadius,
+                      bottomLeft: AppShape.smallRadius,
+                      bottomRight: AppShape.smallRadius,
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        '周${['一', '二', '三', '四', '五', '六', '日'][days[i].weekday - 1]}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          fontSize: 12,
+                          fontWeight: i == todayIndex ? FontWeight.w700 : FontWeight.w600,
+                          color: i == todayIndex ? scheme.primary : scheme.onSurface,
+                        ),
+                      ),
+                      Text(
+                        '${days[i].month}月${days[i].day}日',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontSize: 10,
+                          fontWeight: i == todayIndex ? FontWeight.w700 : FontWeight.normal,
+                          color: i == todayIndex
+                              ? scheme.primary.withValues(alpha: 0.9)
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DashedLinePainter extends CustomPainter {
+  final Color color;
+
+  const _DashedLinePainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1;
+    final y = size.height / 2;
+    const dash = 4.0;
+    const gap = 4.0;
+    var x = 0.0;
+    while (x < size.width) {
+      canvas.drawLine(Offset(x, y), Offset((x + dash).clamp(0, size.width), y), paint);
+      x += dash + gap;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashedLinePainter old) => old.color != color;
 }

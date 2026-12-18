@@ -56,17 +56,36 @@ class SettingsStorage {
     'random_interval_enabled': true,
     'welcome_completed': false,
     'show_welcome_always': false,
+    'schedule_reminder_enabled': false,
+    'schedule_reminder_lead_minutes': 20,
+    'schedule_reminder_course_enabled': true,
+    'schedule_reminder_lecture_enabled': true,
+    'schedule_reminder_custom_enabled': true,
+    'desktop_widget_enabled': false,
   };
 
-  /// 读取 `settings.json` 原始内容（不做密码回填）。
+  /// 读取 `settings.json` 原始内容（支持备份恢复，不做密码回填）。
   static Map<String, dynamic> _readRaw() {
-    final file = File(settingsFile);
-    if (!file.existsSync()) {
-      _logger.debug('Settings file not found, using defaults');
+    final raw = CacheStorage.readTextWithRecovery(
+      settingsFile,
+      validator: (text) {
+        try {
+          return jsonDecode(text) is Map;
+        } catch (_) {
+          return false;
+        }
+      },
+    );
+    if (raw == null) {
+      if (!File(settingsFile).existsSync()) {
+        _logger.debug('Settings file not found, using defaults');
+      } else {
+        _logger.error('settings.json 损坏且无法从备份恢复，按空设置处理');
+      }
       return <String, dynamic>{};
     }
     try {
-      final data = jsonDecode(file.readAsStringSync(encoding: utf8));
+      final data = jsonDecode(raw);
       if (data is! Map) {
         _logger.error('settings.json 顶层结构异常，按空设置处理');
         return <String, dynamic>{};

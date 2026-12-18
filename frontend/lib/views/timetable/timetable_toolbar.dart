@@ -1,12 +1,18 @@
-/// 课表工具栏：左侧选学期，中间上周/周次/下周，右侧今天/刷新/更多。
+/// 课表工具栏：左侧选学期，中间周导航，右侧同步/全屏/视图菜单。
 library;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../../backend/service/schedule/schedule_widget_bridge.dart';
 
 import '../../backend/service/timetable/timetable_models.dart';
-import '../../core/theme/app_theme.dart';
-import '../../core/utils/meta_separator.dart';
+import '../../backend/service/timetable/timetable_time.dart';
 import '../../providers/timetable_provider.dart';
+
+const BoxConstraints _kIconConstraints = BoxConstraints(minWidth: 34, minHeight: 36);
+const EdgeInsets _kIconPadding = EdgeInsets.all(4);
+const BoxConstraints _kCompactIconConstraints = BoxConstraints(minWidth: 32, minHeight: 32);
+const EdgeInsets _kCompactIconPadding = EdgeInsets.all(2);
 
 class TimetableToolbar extends StatelessWidget {
   final TimetableState state;
@@ -19,9 +25,10 @@ class TimetableToolbar extends StatelessWidget {
   final VoidCallback? onExportIcs;
   final VoidCallback? onToggleFullscreen;
   final VoidCallback? onToggleViewMode;
-  final VoidCallback? onToggleWeekend;
+  final ValueChanged<WeekendDisplay>? onSetWeekendDisplay;
   final VoidCallback? onToggleNonCurrent;
   final VoidCallback? onToggleLectures;
+  final VoidCallback? onToggleCustom;
   final bool isFullscreen;
   final bool compact;
 
@@ -37,9 +44,10 @@ class TimetableToolbar extends StatelessWidget {
     this.onExportIcs,
     this.onToggleFullscreen,
     this.onToggleViewMode,
-    this.onToggleWeekend,
+    this.onSetWeekendDisplay,
     this.onToggleNonCurrent,
     this.onToggleLectures,
+    this.onToggleCustom,
     this.isFullscreen = false,
     this.compact = false,
   });
@@ -51,289 +59,603 @@ class TimetableToolbar extends StatelessWidget {
     final hasSnapshot = state.snapshot != null;
     final maxWeek = hasSnapshot ? state.snapshot!.teachingWeekCount : 0;
     final week = state.selectedWeek;
+    final refreshing = state.refreshing;
 
-    final center = _weekNavigator(context, theme, scheme, hasSnapshot, maxWeek, week);
-    final actions = _actions(context, compact);
+    final semesterButton = _SemesterButton(
+      state: state,
+      compact: compact,
+      onSelectSemester: onSelectSemester,
+    );
+
+    /// 紧凑模式下的固定尺寸图标按钮：IconButton 的 Material3 最小尺寸会
+    /// 撑到 40–48 逻辑像素，窄屏一行放不下，这里直接用 InkResponse 定尺寸。
+    Widget compactIcon({
+      required String tooltip,
+      required IconData icon,
+      required VoidCallback? onPressed,
+      Widget? child,
+    }) {
+      return Tooltip(
+        message: tooltip,
+        child: InkResponse(
+          onTap: onPressed,
+          radius: 20,
+          child: SizedBox(
+            width: 32,
+            height: 40,
+            child: Center(
+              child: child ?? Icon(icon, size: 20),
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget iconButton({
+      required String tooltip,
+      required IconData icon,
+      required VoidCallback? onPressed,
+      Widget? child,
+    }) {
+      return IconButton(
+        tooltip: tooltip,
+        visualDensity: VisualDensity.compact,
+        constraints: _kIconConstraints,
+        padding: _kIconPadding,
+        iconSize: 20,
+        onPressed: onPressed,
+        icon: child ?? Icon(icon, size: 20),
+      );
+    }
+
+    final weekNavigator = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (compact)
+          compactIcon(
+            tooltip: '上一周',
+            icon: Icons.chevron_left_rounded,
+            onPressed: onPreviousWeek,
+          )
+        else
+          iconButton(
+            tooltip: '上一周',
+            icon: Icons.chevron_left_rounded,
+            onPressed: onPreviousWeek,
+          ),
+        if (compact)
+          Expanded(
+            child: Text(
+              '第$week周',
+              maxLines: 1,
+              textAlign: TextAlign.center,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+                fontSize: 13,
+              ),
+            ),
+          )
+        else
+          Flexible(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        '第 $week 周',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (compact && _isCurrentWeek(state)) ...[
+                      const SizedBox(width: 6),
+                      const _CurrentWeekChip(),
+                    ],
+                  ],
+                ),
+                Text(
+                  _weekSubtitle(state, maxWeek),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    fontSize: 10.5,
+                    height: 1.15,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (compact)
+          compactIcon(
+            tooltip: '下一周',
+            icon: Icons.chevron_right_rounded,
+            onPressed: onNextWeek,
+          )
+        else
+          iconButton(
+            tooltip: '下一周',
+            icon: Icons.chevron_right_rounded,
+            onPressed: onNextWeek,
+          ),
+      ],
+    );
+
+    final syncChild = refreshing
+        ? const SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : null;
+
+    final actions = <Widget>[
+      if (!compact && !_isCurrentWeek(state))
+        TextButton.icon(
+          onPressed: onToday,
+          icon: const Icon(Icons.today_rounded, size: 17),
+          label: const Text('回到本周'),
+        ),
+      if (compact) ...[
+        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+          compactIcon(
+            tooltip: '一键添加到桌面',
+            icon: Icons.download_rounded,
+            onPressed: () => _pinSchedule(context),
+          ),
+        compactIcon(
+          tooltip: '选择学期',
+          icon: Icons.calendar_today_rounded,
+          onPressed: state.semesters.isEmpty
+              ? null
+              : () => _showSemesterDialog(context, state, onSelectSemester),
+        ),
+        compactIcon(tooltip: '添加日程', icon: Icons.add_rounded, onPressed: onAddCustom),
+        compactIcon(
+          tooltip: '从教务系统同步课表',
+          icon: Icons.sync_rounded,
+          onPressed: refreshing ? null : onRefresh,
+          child: syncChild,
+        ),
+      ] else
+        iconButton(
+          tooltip: '从教务系统同步课表',
+          icon: Icons.sync_rounded,
+          onPressed: refreshing ? null : onRefresh,
+          child: syncChild,
+        ),
+      if (false && !compact && !isFullscreen && onToggleFullscreen != null)
+        IconButton(
+          tooltip: '全屏查看',
+          visualDensity: VisualDensity.compact,
+          constraints: _kIconConstraints,
+          padding: _kIconPadding,
+          onPressed: onToggleFullscreen,
+          icon: const Icon(Icons.open_in_full_rounded, size: 19),
+        ),
+      _ViewMenuButton(
+        state: state,
+        compact: compact,
+        isFullscreen: isFullscreen,
+        onToggleViewMode: onToggleViewMode,
+        onSetWeekendDisplay: onSetWeekendDisplay,
+        onToggleNonCurrent: onToggleNonCurrent,
+        onToggleLectures: onToggleLectures,
+        onToggleCustom: onToggleCustom,
+        onAddCustom: onAddCustom,
+        onExportIcs: onExportIcs,
+        onToggleFullscreen: onToggleFullscreen,
+      ),
+    ];
 
     if (compact) {
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         child: Row(
           children: [
-            Expanded(child: Align(alignment: Alignment.centerLeft, child: center)),
-            actions,
+            Expanded(child: weekNavigator),
+            ...actions,
           ],
         ),
       );
     }
-    final semester = _semesterButton(context);
+
     return SizedBox(
       height: 52,
       child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 12),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         child: Row(
           children: [
-            Expanded(flex: compact ? 3 : 3, child: Align(alignment: Alignment.centerLeft, child: semester)),
-            const SizedBox(width: 4),
-            Expanded(flex: compact ? 4 : 4, child: Center(child: center)),
-            actions,
+            semesterButton,
+            const Spacer(),
+            weekNavigator,
+            const SizedBox(width: 8),
+            ...actions,
           ],
         ),
       ),
     );
   }
 
-  Widget _semesterButton(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final semesters = visibleTimetableSemesters(state.semesters);
-    final selectedId = state.selectedSemesterId;
-    final selected = state.semesters.where((s) => s.id == selectedId).map((s) => s.name).toList();
-    final label = selected.isNotEmpty
-        ? selected.first
-        : (state.snapshot?.semesterName.isNotEmpty == true ? state.snapshot!.semesterName : '选择学期');
+  static bool _isCurrentWeek(TimetableState state) {
+    final snapshot = state.snapshot;
+    if (snapshot == null) return true;
+    final monday = snapshot.mondayOfWeek(state.selectedWeek);
+    if (monday == null) return true;
+    final today = wallDate(beijingWallClock(state.clock()));
+    return !today.isBefore(monday) && today.isBefore(addDays(monday, 7));
+  }
 
-    if (compact) {
-      return IconButton(
-        tooltip: '选择学期',
-        visualDensity: VisualDensity.compact,
-        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-        icon: const Icon(Icons.calendar_month_rounded, size: 21),
-        onPressed: semesters.isEmpty ? null : () => _showSemesterDialog(context, semesters),
-      );
+  /// 周次下方的一行日期范围；无快照时退回教学周总数。
+  static String _weekSubtitle(TimetableState state, int maxWeek) {
+    final snapshot = state.snapshot;
+    if (snapshot != null) {
+      final monday = snapshot.mondayOfWeek(state.selectedWeek);
+      if (monday != null) {
+        final sunday = addDays(monday, 6);
+        return '${monday.month}月${monday.day}日 → ${sunday.month}月${sunday.day}日';
+      }
     }
-    final child = Container(
-      height: 36,
-      padding: EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHigh.withValues(alpha: 0.75),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.calendar_month_rounded, size: 17, color: scheme.onSurfaceVariant),
-          const SizedBox(width: 5),
-          Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600),
-            ),
-          ),
-          if (semesters.isNotEmpty) Icon(Icons.arrow_drop_down_rounded, size: 20, color: scheme.onSurfaceVariant),
-        ],
-      ),
-    );
+    return maxWeek > 0 ? '共 $maxWeek 教学周' : '教学周';
+  }
 
-    if (semesters.isEmpty) {
-      return Semantics(label: '学期 $label', child: child);
+  static Future<void> _pinSchedule(BuildContext context) async {
+    final result = await ScheduleWidgetBridge.instance.requestPin();
+    if (!context.mounted) return;
+    if (result == 'requested') {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('请在桌面确认添加。如未出现弹窗，可长按桌面空白处添加「课表日程」。'),
+      ));
+      return;
     }
-
-    return PopupMenuButton<String>(
-      tooltip: '选择学期',
-      onSelected: onSelectSemester,
-      itemBuilder: (context) => [
-        for (final s in semesters)
-          PopupMenuItem<String>(
-            value: s.id,
-            child: Row(
-              children: [
-                Icon(
-                  s.id == selectedId ? Icons.check_rounded : Icons.calendar_month_outlined,
-                  size: 18,
-                  color: s.id == selectedId ? scheme.primary : scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 8),
-                Flexible(child: Text(s.name, overflow: TextOverflow.ellipsis)),
-              ],
-            ),
-          ),
-      ],
-      child: child,
+    final steps = switch (result) {
+      'xiaomi' || 'redmi' || 'poco' => '双指捏合桌面，打开「添加小部件」，在全部或安卓小部件中查找。',
+      'huawei' || 'honor' => '双指捏合桌面，打开「窗口小工具」或「桌面卡片」中的小工具。',
+      'oppo' || 'realme' || 'oneplus' => '长按桌面空白处，打开「插件」或「小布组件」中的安卓组件。',
+      'vivo' || 'iqoo' => '长按桌面空白处，打开「原子组件」或「桌面挂件」。',
+      _ => '长按桌面空白处，打开「小组件」或「小工具」。',
+    };
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('手动添加到桌面'),
+        content: Text('$steps\n找到 GradeMonitor 的「课表日程」，长按拖到桌面空白处。'),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('知道了'))],
+      ),
     );
   }
 
-  Future<void> _showSemesterDialog(BuildContext context, List<Semester> semesters) async {
-    var pending = state.selectedSemesterId;
-    final result = await showDialog<String>(
+  static void _showSemesterDialog(
+    BuildContext context,
+    TimetableState state,
+    ValueChanged<String> onSelectSemester,
+  ) {
+    final semesters = state.semesters;
+    if (semesters.isEmpty) return;
+    final scheme = Theme.of(context).colorScheme;
+    showDialog<void>(
       context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final scheme = Theme.of(context).colorScheme;
-          return AlertDialog(
-            backgroundColor: scheme.surfaceContainerHighest,
-            surfaceTintColor: Colors.transparent,
-            title: Text(
-              '选择学期',
-              style: TextStyle(fontWeight: FontWeight.w800, color: scheme.onSurface),
-            ),
-            content: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420, maxHeight: 420),
-              child: SizedBox(
-                width: double.maxFinite,
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: semesters.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 2),
-                  itemBuilder: (context, index) {
-                    final semester = semesters[index];
-                    final selected = semester.id == pending;
-                    return Material(
-                      color: selected ? scheme.primary.withValues(alpha: .14) : scheme.surface,
-                      borderRadius: AppShape.inner,
-                      child: ListTile(
-                        selected: selected,
-                        shape: RoundedRectangleBorder(borderRadius: AppShape.inner),
-                        leading: Icon(selected ? Icons.radio_button_checked : Icons.radio_button_unchecked),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                        title: Text(semester.name, style: const TextStyle(fontFamily: AppTheme.sansFontFamily, fontSize: 13)),
-                        onTap: () => setDialogState(() => pending = semester.id),
-                      ),
-                    );
-                  },
-                ),
+      builder: (context) {
+        var selected = state.selectedSemesterId ?? semesters.first.id;
+        return StatefulBuilder(
+          builder: (context, setState) => AlertDialog(
+            title: const Text('选择学期'),
+            contentPadding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
+            content: SizedBox(
+              width: 340,
+              height: 380,
+              child: ListView.builder(
+                itemCount: semesters.length,
+                itemBuilder: (context, index) {
+                  final s = semesters[index];
+                  final active = s.id == selected;
+                  return ListTile(
+                    dense: true,
+                    selected: active,
+                    title: Text(s.name),
+                    trailing: active
+                        ? Icon(Icons.check_rounded, size: 18, color: scheme.primary)
+                        : null,
+                    onTap: () => setState(() => selected = s.id),
+                  );
+                },
               ),
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
+                onPressed: () => Navigator.of(context).pop(),
                 child: const Text('取消'),
               ),
               FilledButton(
-                onPressed: pending == null ? null : () => Navigator.of(dialogContext).pop(pending),
-                child: const Text('确认'),
+                onPressed: () {
+                  Navigator.of(context).pop();
+                  onSelectSemester(selected);
+                },
+                child: const Text('确定'),
               ),
             ],
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
-    if (context.mounted && result != null && result != state.selectedSemesterId) {
-      onSelectSemester(result);
-    }
   }
+}
 
-  Widget _weekNavigator(
-    BuildContext context,
-    ThemeData theme,
-    ColorScheme scheme,
-    bool hasSnapshot,
-    int maxWeek,
-    int week,
-  ) {
-    final weekLabel = compact ? '第$week周' : '第 $week 周';
-    final weekMeta = maxWeek > 0
-        ? '共 $maxWeek 教学周'
-        : joinMeta([state.snapshot == null ? '暂无数据' : null, '教学周未知']);
-    final canPrev = week > 1;
-    final canNext = maxWeek > 0 ? week < maxWeek : true;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        IconButton(
-          tooltip: '上一周',
-          visualDensity: VisualDensity.compact,
-          constraints: const BoxConstraints(minWidth: 34, minHeight: 36),
-          padding: const EdgeInsets.all(4),
-          onPressed: canPrev ? onPreviousWeek : null,
-          icon: const Icon(Icons.chevron_left_rounded),
-        ),
-        Flexible(
-          child: Column(
+class _SemesterButton extends StatelessWidget {
+  final TimetableState state;
+  final bool compact;
+  final ValueChanged<String> onSelectSemester;
+
+  const _SemesterButton({
+    required this.state,
+    required this.compact,
+    required this.onSelectSemester,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final semesters = state.semesters;
+    final selected = semesters.firstWhere(
+      (s) => s.id == state.selectedSemesterId,
+      orElse: () => Semester(id: '', name: '选择学期'),
+    );
+    if (compact) {
+      return IconButton(
+        tooltip: '选择学期',
+        visualDensity: VisualDensity.compact,
+        constraints: _kCompactIconConstraints,
+        padding: _kCompactIconPadding,
+        iconSize: 18,
+        onPressed: semesters.isEmpty
+            ? null
+            : () => TimetableToolbar._showSemesterDialog(context, state, onSelectSemester),
+        icon: const Icon(Icons.school_rounded, size: 20),
+      );
+    }
+    return Tooltip(
+      message: '选择学期',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: semesters.isEmpty
+            ? null
+            : () => TimetableToolbar._showSemesterDialog(context, state, onSelectSemester),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                weekLabel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700, fontSize: compact ? 13 : null),
-              ),
-              if (!compact && weekMeta.isNotEmpty)
-                Text(
-                  weekMeta,
+              Icon(Icons.calendar_today_rounded, size: 18, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  selected.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(fontSize: 10.5, color: scheme.onSurfaceVariant, height: 1.15),
+                  style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
                 ),
+              ),
+              Icon(Icons.arrow_drop_down_rounded, size: 18, color: scheme.onSurfaceVariant),
             ],
           ),
         ),
-        IconButton(
-          tooltip: '下一周',
-          visualDensity: VisualDensity.compact,
-          constraints: const BoxConstraints(minWidth: 34, minHeight: 36),
-          padding: const EdgeInsets.all(4),
-          onPressed: canNext ? onNextWeek : null,
-          icon: const Icon(Icons.chevron_right_rounded),
-        ),
-      ],
+      ),
     );
   }
+}
 
-  Widget _actions(BuildContext context, bool compact) {
+/// 周次旁的小胶囊，仅在浏览本周时出现。
+class _CurrentWeekChip extends StatelessWidget {
+  const _CurrentWeekChip();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+        color: scheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        '本周',
+        style: theme.textTheme.labelSmall?.copyWith(
+          color: scheme.onSecondaryContainer,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+class _ViewMenuButton extends StatelessWidget {
+  final TimetableState state;
+  final bool compact;
+  final bool isFullscreen;
+  final VoidCallback? onToggleViewMode;
+  final ValueChanged<WeekendDisplay>? onSetWeekendDisplay;
+  final VoidCallback? onToggleNonCurrent;
+  final VoidCallback? onToggleLectures;
+  final VoidCallback? onToggleCustom;
+  final VoidCallback? onAddCustom;
+  final VoidCallback? onExportIcs;
+  final VoidCallback? onToggleFullscreen;
+
+  const _ViewMenuButton({
+    required this.state,
+    required this.compact,
+    required this.isFullscreen,
+    this.onToggleViewMode,
+    this.onSetWeekendDisplay,
+    this.onToggleNonCurrent,
+    this.onToggleLectures,
+    this.onToggleCustom,
+    this.onAddCustom,
+    this.onExportIcs,
+    this.onToggleFullscreen,
+  });
+
+  @override
+  Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final iconSize = compact ? 21.0 : 22.0;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (!compact || onToggleViewMode != null) IconButton(
-          tooltip: '回到今天',
-          visualDensity: VisualDensity.compact,
-          constraints: const BoxConstraints(minWidth: 34, minHeight: 36),
-          padding: const EdgeInsets.all(4),
-          onPressed: onToday,
-          icon: Icon(Icons.today_rounded, size: iconSize),
-        ),
-        if (compact) _semesterButton(context),
-        if (compact && onAddCustom != null)
-          IconButton(
-            tooltip: '添加日程',
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints(minWidth: 34, minHeight: 36),
-            padding: const EdgeInsets.all(4),
-            onPressed: onAddCustom,
-            icon: Icon(Icons.add_rounded, size: iconSize),
+    return PopupMenuButton<String>(
+      tooltip: '视图',
+      clipBehavior: Clip.antiAlias,
+      padding: compact ? _kCompactIconPadding : const EdgeInsets.all(8),
+      iconSize: compact ? 18 : null,
+      icon: compact ? const Icon(Icons.more_vert_rounded) : null,
+      onSelected: _handle,
+      itemBuilder: (context) => [
+        if (onToggleViewMode != null)
+          PopupMenuItem<String>(
+            value: 'mode',
+            child: Row(
+              children: [
+                Icon(
+                  state.viewMode == TimetableViewMode.week
+                      ? Icons.view_day_rounded
+                      : Icons.calendar_view_week_rounded,
+                  size: 19,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    state.viewMode == TimetableViewMode.week ? '按日查看' : '按周查看',
+                  ),
+                ),
+              ],
+            ),
           ),
-        IconButton(
-          tooltip: '刷新课表',
-          visualDensity: VisualDensity.compact,
-          constraints: const BoxConstraints(minWidth: 34, minHeight: 36),
-          padding: const EdgeInsets.all(4),
-          onPressed: state.refreshing ? null : onRefresh,
-          icon: state.refreshing
-              ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary))
-              : Icon(Icons.refresh_rounded, size: iconSize),
+        if (onSetWeekendDisplay != null) ...[
+          const PopupMenuDivider(height: 8),
+          for (final option in WeekendDisplay.values)
+            PopupMenuItem<String>(
+              value: 'weekend:${option.name}',
+              child: Row(
+                children: [
+                  Icon(Icons.weekend_rounded, size: 19, color: scheme.onSurfaceVariant),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text(option.label)),
+                  if (state.weekendDisplay == option)
+                    Icon(Icons.check_rounded, size: 18, color: scheme.primary),
+                ],
+              ),
+            ),
+        ],
+        const PopupMenuDivider(height: 8),
+        PopupMenuItem<String>(
+          value: 'nonCurrent',
+          child: Row(
+            children: [
+              Icon(Icons.remove_red_eye_outlined, size: 19, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 10),
+              const Expanded(child: Text('显示非本周课程')),
+              Switch(
+                value: state.showNonCurrentWeek,
+                onChanged: onToggleNonCurrent == null ? null : (_) => onToggleNonCurrent!.call(),
+              ),
+            ],
+          ),
         ),
-        PopupMenuButton<String>(
-          tooltip: '更多',
-          padding: const EdgeInsets.all(4),
-          constraints: const BoxConstraints(minWidth: 34, minHeight: 36),
-          onSelected: _handleMore,
-          itemBuilder: (context) => _moreItems(context, scheme),
-          icon: Icon(Icons.more_horiz_rounded, size: iconSize),
+        PopupMenuItem<String>(
+          value: 'lectures',
+          child: Row(
+            children: [
+              Icon(Icons.campaign_rounded, size: 19, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 10),
+              const Expanded(child: Text('显示讲座')),
+              Switch(
+                value: state.showLectures,
+                onChanged: onToggleLectures == null ? null : (_) => onToggleLectures!.call(),
+              ),
+            ],
+          ),
         ),
+        PopupMenuItem<String>(
+          value: 'customToggle',
+          child: Row(
+            children: [
+              Icon(Icons.event_note_rounded, size: 19, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 10),
+              const Expanded(child: Text('显示自定义日程')),
+              Switch(
+                value: state.showCustom,
+                onChanged: onToggleCustom == null ? null : (_) => onToggleCustom!.call(),
+              ),
+            ],
+          ),
+        ),
+        const PopupMenuDivider(height: 8),
+        if (onAddCustom != null)
+          PopupMenuItem<String>(
+            value: 'custom',
+            child: Row(
+              children: [
+                Icon(Icons.edit_calendar_rounded, size: 19, color: scheme.onSurfaceVariant),
+                const SizedBox(width: 10),
+                const Expanded(child: Text('自定义日程')),
+              ],
+            ),
+          ),
+        if (onExportIcs != null)
+          PopupMenuItem<String>(
+            value: 'ics',
+            child: Row(
+              children: [
+                Icon(Icons.file_download_outlined, size: 19, color: scheme.onSurfaceVariant),
+                const SizedBox(width: 10),
+                const Expanded(child: Text('导出到日历 (.ics)')),
+              ],
+            ),
+          ),
+        if (onToggleFullscreen != null)
+          PopupMenuItem<String>(
+            value: 'fullscreen',
+            child: Row(
+              children: [
+                Icon(
+                  isFullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
+                  size: 19,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 10),
+                Expanded(child: Text(isFullscreen ? '退出全屏' : '全屏')),
+              ],
+            ),
+          ),
       ],
     );
   }
 
-  void _handleMore(String action) {
-    switch (action) {
-      case 'today':
-        onToday();
-        break;
+  void _handle(String value) {
+    if (value.startsWith('weekend:')) {
+      onSetWeekendDisplay?.call(
+        WeekendDisplay.parse(value.substring('weekend:'.length)),
+      );
+      return;
+    }
+    switch (value) {
       case 'mode':
         onToggleViewMode?.call();
-        break;
-      case 'weekend':
-        onToggleWeekend?.call();
         break;
       case 'nonCurrent':
         onToggleNonCurrent?.call();
         break;
       case 'lectures':
         onToggleLectures?.call();
+        break;
+      case 'customToggle':
+        onToggleCustom?.call();
         break;
       case 'custom':
         onAddCustom?.call();
@@ -345,36 +667,5 @@ class TimetableToolbar extends StatelessWidget {
         onToggleFullscreen?.call();
         break;
     }
-  }
-
-  List<PopupMenuEntry<String>> _moreItems(BuildContext context, ColorScheme scheme) {
-    PopupMenuItem<String> item(String value, IconData icon, String label, {bool? checked}) => PopupMenuItem<String>(
-          value: value,
-          child: Row(
-            children: [
-              Icon(icon, size: 19, color: scheme.onSurfaceVariant),
-              const SizedBox(width: 10),
-              Expanded(child: Text(label)),
-              if (checked != null)
-                Icon(checked ? Icons.check_circle_rounded : Icons.circle_outlined, size: 18, color: checked ? scheme.primary : scheme.onSurfaceVariant),
-            ],
-          ),
-        );
-    return [
-      if (compact && onToggleViewMode == null) item('today', Icons.today_rounded, '回到今天'),
-      if (onToggleViewMode != null) item(
-        'mode',
-        state.viewMode == TimetableViewMode.week ? Icons.view_day_rounded : Icons.calendar_view_week_rounded,
-        state.viewMode == TimetableViewMode.week ? '按日查看' : '按周查看',
-      ),
-      const PopupMenuDivider(height: 8),
-      if (onToggleWeekend != null) item('weekend', Icons.weekend_rounded, '显示周末', checked: state.showWeekend),
-      item('nonCurrent', Icons.remove_red_eye_outlined, '显示非本周课程', checked: state.showNonCurrentWeek),
-      item('lectures', Icons.campaign_rounded, '显示讲座', checked: state.showLectures),
-      const PopupMenuDivider(height: 8),
-      item('custom', Icons.edit_calendar_rounded, '自定义日程'),
-      item('ics', Icons.file_download_outlined, '导出 ICS'),
-      item('fullscreen', isFullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded, isFullscreen ? '退出全屏' : '全屏'),
-    ];
   }
 }

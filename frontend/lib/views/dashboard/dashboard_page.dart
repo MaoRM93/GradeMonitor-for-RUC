@@ -16,6 +16,7 @@ import '../../backend/service/timetable/timetable.dart';
 import '../../providers/activities_provider.dart';
 import '../../core/network/websocket_service.dart';
 import '../../core/utils/meta_separator.dart';
+import '../../core/utils/semester_order.dart';
 import '../../providers/monitor_provider.dart';
 import '../../providers/timetable_provider.dart';
 import '../timetable/timetable_section.dart';
@@ -987,9 +988,6 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
         );
       }
       if (normalizedType == 'activity' || normalizedType == 'activities') {
-        if (FeatureGateService.instance.isEnabled(FeatureGateService.flag1118MonitorDevNotice)) {
-          ToastHost().show('紧锣密鼓开发中，敬请期待！');
-        }
         requestNav(AppNavTarget.activities);
       } else if (normalizedType == 'timetable') {
         if (FeatureGateService.instance.isEnabled(FeatureGateService.flag1118MonitorDevNotice)) {
@@ -1183,6 +1181,8 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
         : _eventColor(currentFilter, cs);
     return PopupMenuButton<String>(
       tooltip: '切换事件类型',
+      clipBehavior: Clip.antiAlias,
+      borderRadius: AppShape.inner,
       initialValue: currentFilter,
       padding: EdgeInsets.zero,
       position: PopupMenuPosition.under,
@@ -1299,7 +1299,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
 
     final latestSem = list
         .map((g) => g.xnxq)
-        .reduce((a, b) => b.compareTo(a) > 0 ? b : a);
+        .reduce((a, b) => SemesterOrder.compareDesc(a, b) <= 0 ? a : b);
     GradeCourse? result;
     for (final g in list) {
       if (g.xnxq == latestSem) result = g;

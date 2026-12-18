@@ -7,14 +7,17 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../backend/auth/login_manager.dart';
+import '../backend/service/schedule/schedule_coordinator.dart';
 import '../backend/service/timetable/timetable.dart';
 import '../backend/storage/app_prefs_storage.dart';
+import '../backend/storage/cache_storage.dart';
 import '../backend/storage/settings_storage.dart';
 import '../backend/storage/timetable_storage.dart';
 import '../core/service/feature_gate_service.dart';
 import '../core/service/ui_prefs_service.dart';
+import '../core/utils/semester_order.dart';
 
-/// 根据设置过滤学期列表：默认排除名称含“寒/暑”的空学期。
+/// 根据设置过滤学期列表：排除 2020 年及以前的学期，并按开关决定是否隐藏“寒/暑”空学期。
 List<Semester> visibleTimetableSemesters(List<Semester> all) {
   final filterEnabled = FeatureGateService.instance.isEnabled(
     FeatureGateService.flag1116HideVacationSemesters,
@@ -24,12 +27,93 @@ List<Semester> visibleTimetableSemesters(List<Semester> all) {
         AppPrefsStorage.timetableShowVacationSemesters,
         fallback: false,
       );
-  if (showVacation) return all;
-  return all.where((s) => !s.isVacationSemester).toList(growable: false);
+  return all.where((s) {
+    final parsed = SemesterOrder.parse(s.id, fallbackText: s.name);
+    if (parsed.year >= 0 && parsed.year <= 2020) return false;
+    if (!showVacation && s.isVacationSemester) return false;
+    return true;
+  }).toList(growable: false);
 }
 
 /// 视图模式。
 enum TimetableViewMode { week, day }
+
+/// 计算周视图可见的星期（1..7）。
+///
+/// [WeekendDisplay.always] 七天全显示；[WeekendDisplay.never] 只显示周一到周五；
+/// [WeekendDisplay.auto] 周六、周日分开判断：当天有课（含调停课）、有可见叠加日程，
+/// 或当天就是今天时才显示。
+List<int> visibleWeekdaysFor({
+  required TimetableSnapshot snapshot,
+  required int week,
+  required WeekendDisplay display,
+  required DateTime nowWall,
+  bool showNonCurrentWeek = false,
+  List<TimetableOverlayItem> overlays = const <TimetableOverlayItem>[],
+}) {
+  if (display == WeekendDisplay.always) {
+    return const <int>[1, 2, 3, 4, 5, 6, 7];
+  }
+  if (display == WeekendDisplay.never) {
+    return const <int>[1, 2, 3, 4, 5];
+  }
+  final today = wallDate(nowWall);
+  final monday = snapshot.mondayOfWeek(week) ??
+      addDays(addDays(today, -(today.weekday - 1)), (week - 1) * 7);
+  bool weekendHasContent(int weekday) {
+    final date = addDays(monday, weekday - 1);
+    if (sameWallDate(date, today)) return true;
+    for (final c in snapshot.courses) {
+      if (c.isCancelled) continue;
+      if (c.explicitDate != null) {
+        if (sameWallDate(wallDate(c.explicitDate!), date)) return true;
+        continue;
+      }
+      if (c.weekday != weekday) continue;
+      if (isCourseInWeek(c, week)) return true;
+      if (showNonCurrentWeek) return true;
+    }
+    for (final o in overlays) {
+      final sd = wallDate(o.start);
+      final ed = wallDate(o.end);
+      if (!date.isBefore(sd) && !date.isAfter(ed)) return true;
+    }
+    return false;
+  }
+
+  final days = <int>[1, 2, 3, 4, 5];
+  if (weekendHasContent(6)) days.add(6);
+  if (weekendHasContent(7)) days.add(7);
+  return days;
+}
+
+/// 周末显示策略。
+enum WeekendDisplay {
+  /// 始终显示周六、周日。
+  always,
+
+  /// 无课时隐藏（默认）：周末有课、有讲座或有自定义日程才显示。
+  auto,
+
+  /// 始终隐藏。
+  never;
+
+  static WeekendDisplay parse(String? raw) {
+    return switch ((raw ?? '').trim()) {
+      'always' => WeekendDisplay.always,
+      'never' => WeekendDisplay.never,
+      _ => WeekendDisplay.auto,
+    };
+  }
+
+  String get prefValue => name;
+
+  String get label => switch (this) {
+        WeekendDisplay.always => '始终显示',
+        WeekendDisplay.auto => '无课时隐藏',
+        WeekendDisplay.never => '始终隐藏',
+      };
+}
 
 /// 叠加到课表的条目（已报名讲座 / 自定义日程统一结构）。
 class TimetableOverlayItem {
@@ -112,8 +196,9 @@ class TimetableState {
   final bool loadingSemesters;
   final String? error;
   final int selectedWeek;
+  final int todayRequestId;
   final TimetableViewMode viewMode;
-  final bool showWeekend;
+  final WeekendDisplay weekendDisplay;
   final bool showNonCurrentWeek;
   final bool showLectures;
   final bool showCustom;
@@ -133,8 +218,9 @@ class TimetableState {
     this.loadingSemesters = false,
     this.error,
     this.selectedWeek = 1,
+    this.todayRequestId = 0,
     this.viewMode = TimetableViewMode.week,
-    this.showWeekend = true,
+    this.weekendDisplay = WeekendDisplay.auto,
     this.showNonCurrentWeek = false,
     this.showLectures = true,
     this.showCustom = true,
@@ -176,8 +262,9 @@ class TimetableState {
     String? error,
     bool clearError = false,
     int? selectedWeek,
+    int? todayRequestId,
     TimetableViewMode? viewMode,
-    bool? showWeekend,
+    WeekendDisplay? weekendDisplay,
     bool? showNonCurrentWeek,
     bool? showLectures,
     bool? showCustom,
@@ -196,8 +283,9 @@ class TimetableState {
       loadingSemesters: loadingSemesters ?? this.loadingSemesters,
       error: clearError ? null : (error ?? this.error),
       selectedWeek: selectedWeek ?? this.selectedWeek,
+      todayRequestId: todayRequestId ?? this.todayRequestId,
       viewMode: viewMode ?? this.viewMode,
-      showWeekend: showWeekend ?? this.showWeekend,
+      weekendDisplay: weekendDisplay ?? this.weekendDisplay,
       showNonCurrentWeek: showNonCurrentWeek ?? this.showNonCurrentWeek,
       showLectures: showLectures ?? this.showLectures,
       showCustom: showCustom ?? this.showCustom,
@@ -223,7 +311,10 @@ class TimetableController extends StateNotifier<TimetableState> {
   String? Function(String key, {String? fallback})? prefReader;
 
   static const String prefViewMode = 'timetable_view_mode';
-  static const String prefShowWeekend = 'timetable_show_weekend';
+  static const String prefWeekendDisplay = 'timetable_weekend_display';
+
+  /// 旧版布尔偏好键，仅用于迁移。
+  static const String prefShowWeekendLegacy = 'timetable_show_weekend';
   static const String prefShowNonCurrent = 'timetable_show_non_current';
   static const String prefShowLectures = 'timetable_show_lectures';
 
@@ -236,7 +327,7 @@ class TimetableController extends StateNotifier<TimetableState> {
         super(TimetableState(
           clock: clock,
           viewMode: _defaultViewMode(),
-          showWeekend: _readBool(prefShowWeekend, fallback: true),
+          weekendDisplay: _defaultWeekendDisplay(),
           showNonCurrentWeek: _readBool(prefShowNonCurrent, fallback: false),
           showLectures: _readBool(prefShowLectures, fallback: true),
         ));
@@ -248,6 +339,27 @@ class TimetableController extends StateNotifier<TimetableState> {
     if (saved == 'day') return TimetableViewMode.day;
     if (saved == 'week') return TimetableViewMode.week;
     return _isMobileDefault() ? TimetableViewMode.day : TimetableViewMode.week;
+  }
+
+  /// 读取周末显示策略；旧布尔键迁移：true → auto，false → never。
+  static WeekendDisplay _defaultWeekendDisplay() {
+    try {
+      final saved = _readPref(prefWeekendDisplay);
+      if (saved != null && saved.trim().isNotEmpty) {
+        return WeekendDisplay.parse(saved);
+      }
+      final legacy = _readPref(prefShowWeekendLegacy);
+      if (legacy != null && legacy.trim().isNotEmpty) {
+        final migrated =
+            legacy.trim() == 'true' ? WeekendDisplay.auto : WeekendDisplay.never;
+        unawaited(UiPrefsService.writePref(
+          prefWeekendDisplay,
+          migrated.prefValue,
+        ));
+        return migrated;
+      }
+    } catch (_) {}
+    return WeekendDisplay.auto;
   }
 
   static String? _readPref(String key) {
@@ -331,6 +443,7 @@ class TimetableController extends StateNotifier<TimetableState> {
       overlays: overlays,
       clearError: true,
     );
+    _triggerScheduleSync();
   }
 
   /// 切换账号：立即丢弃旧内存状态与旧凭据仓库，绝不串页。
@@ -341,7 +454,7 @@ class TimetableController extends StateNotifier<TimetableState> {
     state = TimetableState(
       clock: state.clock,
       viewMode: state.viewMode,
-      showWeekend: state.showWeekend,
+      weekendDisplay: state.weekendDisplay,
       showNonCurrentWeek: state.showNonCurrentWeek,
       showLectures: state.showLectures,
     );
@@ -374,6 +487,7 @@ class TimetableController extends StateNotifier<TimetableState> {
         add(Semester(id: sid, name: snap.semesterName.isNotEmpty ? snap.semesterName : sid));
       }
     }
+    out.sort((a, b) => SemesterOrder.comparePairDesc(a.id, a.name, b.id, b.name));
     return out;
   }
 
@@ -383,7 +497,10 @@ class TimetableController extends StateNotifier<TimetableState> {
     if (cur != null) return cur;
     if (snapshot.weekStartDate != null) {
       final w = weekNumberForDate(beijingWallClock(state.clock()), snapshot.weekStartDate!);
-      if (w >= 1) return w;
+      if (w >= 1) {
+        final maxW = snapshot.teachingWeekCount;
+        return maxW > 0 ? w.clamp(1, maxW) : w;
+      }
     }
     return 1;
   }
@@ -538,6 +655,7 @@ class TimetableController extends StateNotifier<TimetableState> {
         needsReview: false,
         clearError: true,
       );
+      _triggerScheduleSync();
     } on TimetableApiException catch (e) {
       if (user != state.account) return;
       state = state.copyWith(refreshing: false, error: e.message);
@@ -557,7 +675,8 @@ class TimetableController extends StateNotifier<TimetableState> {
     final wall = beijingWallClock(utcNow);
     final y = wall.year;
     final m = wall.month;
-    if (m >= 8) return <String>['$y-${y + 1}-1', '${y - 1}-$y-2'];
+    if (m >= 8) return <String>['$y-${y + 1}-1', '${y - 1}-$y-3', '${y - 1}-$y-2'];
+    if (m == 7) return <String>['${y - 1}-$y-3', '${y - 1}-$y-2', '${y - 1}-$y-1'];
     if (m == 1) return <String>['${y - 1}-$y-1', '${y - 2}-${y - 1}-2'];
     return <String>['${y - 1}-$y-2', '${y - 1}-$y-1'];
   }
@@ -575,13 +694,7 @@ class TimetableController extends StateNotifier<TimetableState> {
     return pool.first.id;
   }
 
-  int _semesterOrderKey(String id) {
-    final m = RegExp(r'^(\d{4})-(\d{4})-(\d+)$').firstMatch(id.trim());
-    if (m == null) return -1;
-    final y1 = int.tryParse(m.group(1)!) ?? 0;
-    final term = int.tryParse(m.group(3)!) ?? 0;
-    return y1 * 100 + term;
-  }
+  int _semesterOrderKey(String id) => SemesterOrder.orderKey(id);
 
   /// 获取“当天所在学期”的课表；若当天所在学期无课，则自动回退到“前一个非寒暑假学期”的课表。
   ///
@@ -607,7 +720,7 @@ class TimetableController extends StateNotifier<TimetableState> {
     }
 
     final nonVacation = semesters.where((s) => !s.isVacationSemester).toList()
-      ..sort((a, b) => _semesterOrderKey(b.id).compareTo(_semesterOrderKey(a.id)));
+      ..sort((a, b) => SemesterOrder.comparePairDesc(a.id, a.name, b.id, b.name));
     final dateCandidates = _defaultSemesterCandidatesForDate(state.clock());
     final currentId = dateCandidates.first;
     final idx = nonVacation.indexWhere((s) => s.id == currentId);
@@ -683,7 +796,68 @@ class TimetableController extends StateNotifier<TimetableState> {
   void nextWeek() => selectWeek(state.selectedWeek + 1);
 
   void goToday() {
-    state = state.copyWith(selectedWeek: _resolveWeek(state.snapshot));
+    final nowWall = beijingWallClock(state.clock());
+    final nextRequestId = state.todayRequestId + 1;
+    final currentSnap = state.snapshot;
+
+    // 若当前学期周历包含今天，直接跳回今天所在周与日；否则尝试切回包含今天的已缓存学期。
+    if (currentSnap != null && currentSnap.currentWeekAt(nowWall) != null) {
+      state = state.copyWith(
+        selectedWeek: _resolveWeek(currentSnap),
+        todayRequestId: nextRequestId,
+      );
+      return;
+    }
+
+    final user = state.account.trim();
+    if (user.isNotEmpty) {
+      final candidateIds = <String>{
+        for (final s in state.semesters) s.id,
+        ...storage.cachedSemesterIds(user),
+      };
+      for (final sid in candidateIds) {
+        if (sid == state.selectedSemesterId) continue;
+        final entry = storage.loadEntry(user, sid);
+        final snap = entry?.snapshot;
+        if (snap != null && snap.currentWeekAt(nowWall) != null) {
+          state = state.copyWith(
+            selectedSemesterId: sid,
+            snapshot: snap,
+            selectedWeek: _resolveWeek(snap),
+            todayRequestId: nextRequestId,
+            needsReview: entry?.needsReview ?? false,
+            lastRefreshAt: entry?.lastRefreshAt ?? snap.fetchedAt,
+            clearError: true,
+          );
+          refreshOverlays();
+          return;
+        }
+      }
+
+      final currentSemId = _pickCurrentSemesterId(state.semesters, state.clock());
+      if (currentSemId != null && currentSemId != state.selectedSemesterId) {
+        final entry = storage.loadEntry(user, currentSemId);
+        final snap = entry?.snapshot;
+        if (snap != null) {
+          state = state.copyWith(
+            selectedSemesterId: currentSemId,
+            snapshot: snap,
+            selectedWeek: _resolveWeek(snap),
+            todayRequestId: nextRequestId,
+            needsReview: entry?.needsReview ?? false,
+            lastRefreshAt: entry?.lastRefreshAt ?? snap.fetchedAt,
+            clearError: true,
+          );
+          refreshOverlays();
+          return;
+        }
+      }
+    }
+
+    state = state.copyWith(
+      selectedWeek: _resolveWeek(currentSnap),
+      todayRequestId: nextRequestId,
+    );
   }
 
   void setViewMode(TimetableViewMode mode) {
@@ -692,10 +866,19 @@ class TimetableController extends StateNotifier<TimetableState> {
     _writePref(prefViewMode, mode == TimetableViewMode.week ? 'week' : 'day');
   }
 
-  void toggleWeekend() {
-    final v = !state.showWeekend;
-    state = state.copyWith(showWeekend: v);
-    _writePref(prefShowWeekend, v ? 'true' : 'false');
+  void setWeekendDisplay(WeekendDisplay value) {
+    if (state.weekendDisplay == value) return;
+    state = state.copyWith(weekendDisplay: value);
+    _writePref(prefWeekendDisplay, value.prefValue);
+  }
+
+  /// 在"始终显示 / 无课时隐藏 / 始终隐藏"之间循环切换。
+  void cycleWeekendDisplay() {
+    setWeekendDisplay(switch (state.weekendDisplay) {
+      WeekendDisplay.always => WeekendDisplay.auto,
+      WeekendDisplay.auto => WeekendDisplay.never,
+      WeekendDisplay.never => WeekendDisplay.always,
+    });
   }
 
   void toggleNonCurrentWeek() {
@@ -748,6 +931,7 @@ class TimetableController extends StateNotifier<TimetableState> {
     state = state.copyWith(customItems: items);
     storage.upsertCustomItem(state.account, item);
     refreshOverlays();
+    _triggerScheduleSync();
   }
 
   void deleteCustomItem(String id) {
@@ -755,6 +939,24 @@ class TimetableController extends StateNotifier<TimetableState> {
     state = state.copyWith(customItems: items);
     storage.deleteCustomItem(state.account, id);
     refreshOverlays();
+    _triggerScheduleSync();
+  }
+
+  void _triggerScheduleSync() {
+    if (storage.rootDir != null && CacheStorage.testDataDirOverride == null) {
+      return;
+    }
+    final account = state.account.trim().isNotEmpty
+        ? state.account.trim()
+        : (CacheStorage.activeAccount ?? '').trim();
+    unawaited(
+      ScheduleCoordinator.instance
+          .syncAll(
+            account: account.isEmpty ? null : account,
+            semesterId: state.selectedSemesterId,
+          )
+          .catchError((Object _) {}),
+    );
   }
 
   void clearError() {

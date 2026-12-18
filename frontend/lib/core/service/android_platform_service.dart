@@ -137,14 +137,37 @@ class AndroidPlatformService {
     });
   }
 
-  void deleteSecureSync(String key) {
-    if (!Platform.isAndroid) return;
+  bool deleteSecureSync(String key) {
+    if (!Platform.isAndroid) return true;
     _secureCache.remove(key);
     _enqueueWrite(() async {
       await _channel.invokeMethod<bool>('secureDelete', <String, dynamic>{
         'key': key,
       });
     });
+    return true;
+  }
+
+  /// 异步删除 Keystore 条目并返回平台侧实际执行结果。
+  Future<bool> deleteSecure(String key) async {
+    _secureCache.remove(key);
+    if (!Platform.isAndroid) return true;
+    var ok = false;
+    final task = _writeQueue.then((_) async {
+      try {
+        final deleted = await _channel.invokeMethod<bool>(
+          'secureDelete',
+          <String, dynamic>{'key': key},
+        );
+        ok = deleted ?? true;
+      } catch (e) {
+        debugPrint('[AndroidPlatform] secure delete failed: ${e.runtimeType}');
+        ok = false;
+      }
+    });
+    _writeQueue = task;
+    await task;
+    return ok;
   }
 
   /// 等待所有挂起的 Keystore 写入落盘（后台任务退出前调用）。

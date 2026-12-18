@@ -130,7 +130,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   bool _loading = true;
   bool _beta = false;
   Timer? _saveTimer;
-  final _noteCtrl = TextEditingController();
 
   /// 培养方案 PDF 入口的打开中状态，与“方案计算”页同一套按钮逻辑。
   bool _openingCurriculum = false;
@@ -166,17 +165,11 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   @override
   void dispose() {
     _saveTimer?.cancel();
-    _noteCtrl.dispose();
     for (final c in _fitCtrl) {
       c.dispose();
     }
     _fitResultCtrl.dispose();
     super.dispose();
-  }
-
-  /// 换年级/专业后把文本框内容同步成新记录，避免显示上一份的备注。
-  void _syncNote() {
-    if (_noteCtrl.text != _state.note) _noteCtrl.text = _state.note;
   }
 
   Future<void> _boot() async {
@@ -208,7 +201,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       _beta = beta;
       _loading = false;
     });
-    _syncNote();
     // 成绩单可能还没被别的页面拉过，这里补一次；已有数据则不重置。
     if (ref.read(gradesProvider) is! AsyncData) {
       Future.microtask(() => ref.read(gradesProvider.notifier).fetchGrades());
@@ -229,7 +221,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
           : ProgressStore.load(year, majorName);
       _expanded.clear();
     });
-    _syncNote();
   }
 
   Future<void> _pickMajor() async {
@@ -249,7 +240,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       _state = ProgressStore.load(year, picked);
       _expanded.clear();
     });
-    _syncNote();
     ProgressStore.saveMajor(year, picked);
   }
 
@@ -624,6 +614,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       height: 40,
       alignment: Alignment.center,
       padding: const EdgeInsets.symmetric(horizontal: 8),
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: AppShape.insetFill(cs),
         borderRadius: AppShape.inner,
@@ -740,9 +731,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     );
     final fitnessEnabled = featureEnabled(FeatureGateService.flag1027Fitness);
     final rulesEnabled = featureEnabled(FeatureGateService.flag1028MatchRules);
-    final exemptionEnabled = featureEnabled(
-      FeatureGateService.flag1098ExemptionNote,
-    );
 
     final forecastEnabled = featureEnabled(
       FeatureGateService.flag1112ForecastPlanning,
@@ -777,9 +765,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       if (fitnessEnabled && rulesEnabled)
         const SizedBox(height: AppShape.gapGroup),
       if (rulesEnabled) _buildRules(cs, major, grades),
-      if ((fitnessEnabled || rulesEnabled) && exemptionEnabled)
-        const SizedBox(height: AppShape.gapGroup),
-      if (exemptionEnabled) _buildNote(cs),
     ];
   }
 
@@ -1746,6 +1731,8 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   Widget _assignMenu(ColorScheme cs, String kth, List<ItemOption> options) {
     return PopupMenuButton<String>(
       tooltip: '归入某子项',
+      clipBehavior: Clip.antiAlias,
+      borderRadius: AppShape.inner,
       padding: EdgeInsets.zero,
       position: PopupMenuPosition.under,
       onSelected: (key) => _setOverride(kth, key),
@@ -2309,39 +2296,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
           ),
         ],
         onChanged: onChanged,
-      ),
-    );
-  }
-
-  // ---------- 免修与说明 ----------
-
-  Widget _buildNote(ColorScheme cs) {
-    return GlassCard(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '免修与课程替代',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: cs.onSurface.withValues(alpha: .85),
-            ),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _noteCtrl,
-            maxLines: 4,
-            minLines: 3,
-            style: TextStyle(fontSize: 13, color: cs.onSurface),
-            decoration: const InputDecoration(hintText: '记录免修、替代或学院认定的情况'),
-            onChanged: (v) {
-              _state.note = v;
-              _persist();
-            },
-          ),
-        ],
       ),
     );
   }

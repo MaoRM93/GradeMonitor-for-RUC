@@ -154,7 +154,7 @@ abstract class ActivityTransport {
   Future<ActivityHttpResp> postForm(String path, Map<String, String> body);
   /// 二进制 GET（用于官方海报图片，带内存缓存由 service 负责）。
   /// 默认不支持；[ActivityHttpTransport] 已实现。
-  Future<Uint8List> getBytes(String path, {int maxBytes = 6 * 1024 * 1024}) {
+  Future<Uint8List> getBytes(String path, {int maxBytes = 20 * 1024 * 1024}) {
     throw UnsupportedError('二进制传输未实现');
   }
   void close() {}
@@ -202,7 +202,7 @@ class ActivityHttpTransport implements ActivityTransport {
   }
 
   @override
-  Future<Uint8List> getBytes(String path, {int maxBytes = 6 * 1024 * 1024}) async {
+  Future<Uint8List> getBytes(String path, {int maxBytes = 20 * 1024 * 1024}) async {
     final uri = buildActivityPosterUri(path);
     if (uri.scheme != 'https' || uri.host != activityOfficialHost) {
       _rejectNonOfficial();
@@ -501,7 +501,7 @@ class XwzxLiveTransport implements ActivityTransport {
       }.contains(path));
 
   @override
-  Future<Uint8List> getBytes(String path, {int maxBytes = 6 * 1024 * 1024}) async {
+  Future<Uint8List> getBytes(String path, {int maxBytes = 20 * 1024 * 1024}) async {
     final uri = buildActivityPosterUri(path);
     var current = uri;
     for (var hop = 0; hop < 4; hop++) {

@@ -83,14 +83,25 @@ class NotificationCenter {
 
   static List<NotificationCenterEntry> load() {
     try {
-      final file = File(_resolvePath());
-      if (!file.existsSync()) return const <NotificationCenterEntry>[];
-      final data = jsonDecode(file.readAsStringSync());
+      final raw = CacheStorage.readTextWithRecovery(
+        _resolvePath(),
+        validator: (text) {
+          try {
+            final d = jsonDecode(text);
+            return d is Map && d['events'] is List;
+          } catch (_) {
+            return false;
+          }
+        },
+      );
+      if (raw == null) return const <NotificationCenterEntry>[];
+      final data = jsonDecode(raw);
       if (data is! Map) return const <NotificationCenterEntry>[];
       final list = data['events'];
       if (list is! List) return const <NotificationCenterEntry>[];
       return [
-        for (final raw in list) if (NotificationCenterEntry.fromJson(raw) case final e?) e,
+        for (final rawItem in list)
+          if (NotificationCenterEntry.fromJson(rawItem) case final e?) e,
       ];
     } catch (_) {
       return const <NotificationCenterEntry>[];
@@ -98,15 +109,10 @@ class NotificationCenter {
   }
 
   static void _save(List<NotificationCenterEntry> entries) {
-    final file = File(_resolvePath());
-    file.parent.createSync(recursive: true);
-    final tmp = File('${file.path}.tmp');
-    tmp.writeAsStringSync(jsonEncode(<String, dynamic>{
+    CacheStorage.atomicWriteJson(_resolvePath(), <String, dynamic>{
       'version': 1,
       'events': [for (final e in entries.take(maxEntries)) e.toJson()],
-    }), flush: true);
-    if (file.existsSync()) file.deleteSync();
-    tmp.renameSync(file.path);
+    });
   }
 
   /// 追加一条通知；同一标题同分钟重复的合并覆盖，避免自动监控刷屏。
@@ -120,9 +126,21 @@ class NotificationCenter {
     final now = at ?? DateTime.now();
     final iso = now.toIso8601String();
     final list = load().toList();
-    final dupIndex = list.indexWhere((e) =>
-        e.title == title && e.message == message && e.at.length >= 16 &&
-        _sameMinute(e.at, now));
+    final instanceId = type == 'schedule_reminder'
+        ? payload['instanceId']?.toString()
+        : null;
+    final dupIndex = list.indexWhere((e) {
+      if (instanceId != null &&
+          instanceId.isNotEmpty &&
+          e.type == 'schedule_reminder' &&
+          e.payload['instanceId']?.toString() == instanceId) {
+        return true;
+      }
+      return e.title == title &&
+          e.message == message &&
+          e.at.length >= 16 &&
+          _sameMinute(e.at, now);
+    });
     final id = dupIndex >= 0 ? list[dupIndex].id : 'n-${now.microsecondsSinceEpoch}';
     final entry = NotificationCenterEntry(
       id: id,

@@ -312,6 +312,55 @@ class BackendNotificationService {
         '  平均学分绩点：3.7；班名：3；年名：15';
   }
 
+  /// 投递日程开始前提醒的本机系统通知（不重复写 recent_change / NotificationCenter / 转发，
+  /// 由 ScheduleReminderService 统一按渠道追踪投递状态）。
+  static bool sendScheduleReminderNotification({
+    required String title,
+    required String message,
+    int? notificationId,
+    String? payload,
+  }) {
+    var viewOnly = false;
+    try {
+      viewOnly =
+          (SettingsStorage.loadSettings()['work_mode'] ?? 'full') == 'view';
+    } catch (_) {
+      viewOnly = false;
+    }
+    if (viewOnly) {
+      _logger.debug('工作模式为仅查看，跳过日程系统通知投递: $title');
+      return false;
+    }
+    if (!FeatureGatesStorage.gateEnabled('Flag-1053')) {
+      _logger.debug('Flag-1053 已关闭，跳过日程系统通知投递: $title');
+      return false;
+    }
+
+    final emitter = onEmitEvent;
+    if (emitter != null) {
+      try {
+        emitter(<String, dynamic>{
+          'type': 'show_notification',
+          'title': title,
+          'message': message,
+          'kind': 'schedule_reminder',
+          'notificationId': ?notificationId,
+          'payload': ?payload,
+        });
+        _logger.info('日程提醒已交由 App 原生通道投递: $title');
+        return true;
+      } catch (e) {
+        _logger.debug('App 原生通道广播失败，尝试兜底投递: $e');
+      }
+    }
+
+    if (Platform.isMacOS) {
+      unawaited(_fallbackMacOsascript(title, message));
+      return true;
+    }
+    return false;
+  }
+
   // --------------------------------------------------------------- 内部投递
 
   static void _show(
@@ -331,11 +380,14 @@ class BackendNotificationService {
 
     if (record && FeatureGatesStorage.gateEnabled('Flag-1072')) {
       try {
-        CacheStorage.saveRecentChange(
-          title: title,
-          message: message,
-          extra: extra,
-        );
+        if (CacheStorage.hasActiveAccount ||
+            CacheStorage.testDataDirOverride != null) {
+          CacheStorage.saveRecentChange(
+            title: title,
+            message: message,
+            extra: extra,
+          );
+        }
         final kind = (extra?['kind'] ?? 'grades').toString();
         NotificationCenter.add(
           type: kind == 'rank' ? 'rank' : 'grades',

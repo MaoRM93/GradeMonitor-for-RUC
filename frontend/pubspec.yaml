@@ -1,7 +1,7 @@
 name: grademonitor
 description: "GradeMonitor - 自动查成绩桌面小工具"
 publish_to: 'none'
-version: 111.0.0+125
+version: 111.0.0+134
 
 environment:
   sdk: ^3.12.2
@@ -63,6 +63,7 @@ dev_dependencies:
   flutter_lints: ^6.0.0
   build_runner: ^2.4.14
   json_serializable: ^6.9.4
+  fake_async: ^1.3.3
 
 flutter:
   uses-material-design: true
@@ -75,4 +76,15 @@ flutter:
     - assets/harmonyos_o.svg
     - assets/grade_monitor_logo.svg
     - assets/background.svg
+    - assets/background_light_blue.svg
+    - assets/background_light_green.svg
+    - assets/background_light_red.svg
+    - assets/background_night_blue.svg
+    - assets/background_night_green.svg
+    - assets/background_night_red.svg
+    - assets/error.png
     - assets/curricula/curriculum_plan.json
+    - assets/oobe/features.json
+    - assets/oobe/onboarding.json
+    - assets/oobe/releases.json
+    - assets/oobe/previews.json

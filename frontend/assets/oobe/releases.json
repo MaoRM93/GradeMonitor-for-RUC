@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 1,
+  "releases": [
+    {
+      "version": "111.0.0.126",
+      "enabled": true,
+      "title": "新版本介绍",
+      "features": [
+        "desktop_timetable",
+        "schedule_reminder"
+      ],
+      "featureOverrides": {
+        "schedule_reminder": {
+          "template": "interactive",
+          "heading": "上课前，提前知道。",
+          "subheading": "默认提前 20 分钟",
+          "body": "",
+          "controls": [
+            {
+              "type": "switch",
+              "key": "reminder_enabled",
+              "label": "日程提醒",
+              "defaultValue": false
+            },
+            {
+              "type": "minutes_input",
+              "key": "lead_minutes",
+              "label": "提前时间",
+              "defaultValue": 20,
+              "min": 0,
+              "max": 1440,
+              "presets": [
+                {
+                  "value": 0,
+                  "label": "开始时"
+                },
+                {
+                  "value": 5,
+                  "label": "5 分钟"
+                },
+                {
+                  "value": 10,
+                  "label": "10 分钟"
+                },
+                {
+                  "value": 15,
+                  "label": "15 分钟"
+                },
+                {
+                  "value": 20,
+                  "label": "20 分钟"
+                },
+                {
+                  "value": 30,
+                  "label": "30 分钟"
+                },
+                {
+                  "value": 45,
+                  "label": "45 分钟"
+                },
+                {
+                  "value": 60,
+                  "label": "60 分钟"
+                }
+              ]
+            }
+          ],
+          "primaryButton": {
+            "label": "开启提醒",
+            "action": "enable_reminder"
+          },
+          "secondaryButton": {
+            "label": "暂不开启",
+            "action": "next"
+          }
+        }
+      },
+      "showWelcome": true,
+      "showSummary": true,
+      "maxFeaturePages": 4,
+      "welcome": {
+        "title": "新版本介绍",
+        "heading": "新功能一览",
+        "primaryButton": {
+          "label": "继续",
+          "action": "next"
+        },
+        "preview": {
+          "type": "app_icon"
+        }
+      },
+      "summary": {
+        "title": "更多更新",
+        "heading": "更多改进",
+        "body": "这些更新也已包含在此版本中。",
+        "extras": [
+          {
+            "icon": "schedule",
+            "title": "自动隐藏已结束课程",
+            "subtitle": "课间只保留尚未结束的日程"
+          },
+          {
+            "icon": "calendar",
+            "title": "跨日切换",
+            "subtitle": "当日日程结束后展示下一有课日"
+          },
+          {
+            "icon": "palette",
+            "title": "主题跟随",
+            "subtitle": "小组件同步当前主题与深浅模式"
+          }
+        ],
+        "primaryButton": {
+          "label": "完成",
+          "action": "finish"
+        },
+        "secondaryButton": {
+          "label": "查看更新日志",
+          "action": "open_release_notes"
+        },
+        "releaseNotes": "桌面课表\n支持 Android、macOS 与 Windows。\n\n日程提醒\n默认提前 20 分钟，可在通知设置中调整。"
+      }
+    }
+  ]
+}

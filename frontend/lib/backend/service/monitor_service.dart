@@ -18,6 +18,7 @@ import 'package:grademonitor/core/service/ui_prefs_service.dart';
 import '../storage/cache_storage.dart';
 import '../storage/feature_gates_storage.dart';
 import '../storage/settings_storage.dart';
+import 'account_lifecycle_service.dart';
 import 'grade_service.dart';
 import 'notification_service.dart';
 import 'rank_service.dart';
@@ -48,6 +49,10 @@ class MonitorService {
 
   @visibleForTesting
   static Duration? testRankDelayOverride;
+
+  /// 当前生效的排名通知延迟（供同包后端服务读取，避免直接引用测试字段）。
+  static Duration get effectiveRankNotificationDelay =>
+      testRankDelayOverride ?? rankNotificationDelayAfterGrades;
 
   final Random _random = Random();
   final List<MonitorEventListener> _listeners = <MonitorEventListener>[];
@@ -225,6 +230,9 @@ class MonitorService {
 
     var queried = false;
     _checking = true;
+    AccountLifecycleService.instance.syncAccountIfUnset(username);
+    final sessionEpoch = AccountLifecycleService.instance.sessionEpoch;
+    final cacheEpoch = AccountLifecycleService.instance.cacheEpoch;
     try {
       DateTime? gradesNotifiedAt;
       if (autoMonitorEnabled && FeatureGatesStorage.gateEnabled('Flag-1090')) {
@@ -232,8 +240,17 @@ class MonitorService {
           username,
           password,
           isSimple: isSimple,
+          sessionEpoch: sessionEpoch,
+          cacheEpoch: cacheEpoch,
         );
         queried = true;
+      }
+      if (!AccountLifecycleService.instance.isValid(
+        sessionEpoch: sessionEpoch,
+        cacheEpoch: cacheEpoch,
+        expectedAccount: username,
+      )) {
+        return true;
       }
       if (rankMonitorEnabled && FeatureGatesStorage.gateEnabled('Flag-1091')) {
         await _checkRank(
@@ -241,11 +258,18 @@ class MonitorService {
           password,
           isSimple: isSimple,
           gradesNotifiedAt: gradesNotifiedAt,
+          sessionEpoch: sessionEpoch,
+          cacheEpoch: cacheEpoch,
         );
         queried = true;
       }
-      if (queried) {
-        CacheStorage.incrementQueryCount();
+      if (queried &&
+          AccountLifecycleService.instance.isValid(
+            sessionEpoch: sessionEpoch,
+            cacheEpoch: cacheEpoch,
+            expectedAccount: username,
+          )) {
+        CacheStorage.incrementQueryCount(account: username);
         lastQueryAt = DateTime.now();
       }
       return true;
@@ -376,6 +400,10 @@ class MonitorService {
           'interval=${rawInterval}s',
         );
 
+        final sessionEpoch = AccountLifecycleService.instance.sessionEpoch;
+        final cacheEpoch = AccountLifecycleService.instance.cacheEpoch;
+        AccountLifecycleService.instance.syncAccountIfUnset(username);
+
         _checking = true;
         try {
           DateTime? gradesNotifiedAt;
@@ -386,11 +414,19 @@ class MonitorService {
               username,
               password,
               isSimple: isSimple,
+              generation: generation,
+              sessionEpoch: sessionEpoch,
+              cacheEpoch: cacheEpoch,
             );
             queried = true;
           }
 
-          if (!_running || generation != _loopGeneration) {
+          if (!_isRunContextValid(
+            expectedAccount: username,
+            generation: generation,
+            sessionEpoch: sessionEpoch,
+            cacheEpoch: cacheEpoch,
+          )) {
             break;
           }
 
@@ -403,6 +439,8 @@ class MonitorService {
               isSimple: isSimple,
               gradesNotifiedAt: gradesNotifiedAt,
               generation: generation,
+              sessionEpoch: sessionEpoch,
+              cacheEpoch: cacheEpoch,
             );
             queried = true;
           }
@@ -410,12 +448,17 @@ class MonitorService {
           _checking = false;
         }
 
-        if (!_running || generation != _loopGeneration) {
+        if (!_isRunContextValid(
+          expectedAccount: username,
+          generation: generation,
+          sessionEpoch: sessionEpoch,
+          cacheEpoch: cacheEpoch,
+        )) {
           break;
         }
 
         if (queried) {
-          CacheStorage.incrementQueryCount();
+          CacheStorage.incrementQueryCount(account: username);
         }
 
         lastQueryAt = DateTime.now();
@@ -460,18 +503,51 @@ class MonitorService {
     }
   }
 
+  bool _isRunContextValid({
+    required String expectedAccount,
+    int? generation,
+    required int sessionEpoch,
+    required int cacheEpoch,
+  }) {
+    if (generation != null && (!_running || generation != _loopGeneration)) {
+      return false;
+    }
+    if (!AccountLifecycleService.instance.isValid(
+      sessionEpoch: sessionEpoch,
+      cacheEpoch: cacheEpoch,
+      expectedAccount: expectedAccount,
+    )) {
+      return false;
+    }
+    final currentUser =
+        (SettingsStorage.loadSettings()['username'] ?? '').toString().trim();
+    return currentUser == expectedAccount.trim();
+  }
+
   // ---------- 成绩检查 ----------
 
   Future<DateTime?> _checkGrades(
     String username,
     String password, {
     bool isSimple = false,
+    int? generation,
+    required int sessionEpoch,
+    required int cacheEpoch,
   }) async {
     try {
+      if (!_isRunContextValid(
+        expectedAccount: username,
+        generation: generation,
+        sessionEpoch: sessionEpoch,
+        cacheEpoch: cacheEpoch,
+      )) {
+        return null;
+      }
+
       // 先从 JSON 文件重新加载，确保与内存缓存同步（允许用户手动编辑 JSON）
       onRefreshCache?.call();
 
-      final oldGrades = CacheStorage.loadLocalGradesOrNull();
+      final oldGrades = CacheStorage.loadLocalGradesOrNull(account: username);
       if (oldGrades == null) {
         // JSON 彻底无法解析：跳过本轮，避免以空基准误报"全部课程新增"
         _logger.warning('[自动监控] 本地JSON损坏且无法修复，跳过本轮成绩对比');
@@ -481,6 +557,16 @@ class MonitorService {
 
       final service = GradeService(username, password);
       final result = await service.fetchGradeJson();
+
+      if (!_isRunContextValid(
+        expectedAccount: username,
+        generation: generation,
+        sessionEpoch: sessionEpoch,
+        cacheEpoch: cacheEpoch,
+      )) {
+        _logger.info('[自动监控] 会话、账号或缓存版本已变更，丢弃本轮过期成绩结果');
+        return null;
+      }
 
       final rawCourses = result['data'];
       final newGrades = rawCourses is List
@@ -497,16 +583,35 @@ class MonitorService {
         '[自动监控] 对比结果: 新增 ${newCourses.length} 门, 变动 ${changedCourses.length} 门',
       );
 
+      // 写入内存/磁盘缓存前再次确认上下文有效
+      if (!_isRunContextValid(
+        expectedAccount: username,
+        generation: generation,
+        sessionEpoch: sessionEpoch,
+        cacheEpoch: cacheEpoch,
+      )) {
+        _logger.info('[自动监控] 写入前检测到上下文失效，中止保存成绩缓存');
+        return null;
+      }
+
       // 保存最新数据
       final gradesHook = onGradesUpdated;
       if (gradesHook != null) {
         gradesHook(newGrades);
       } else {
-        CacheStorage.saveLocalGrades(newGrades);
+        CacheStorage.saveLocalGrades(newGrades, account: username);
       }
 
-      // 有变化则发通知（首次也按统一模板通知）
+      // 有变化则发通知（发通知/广播前再次确认有效）
       if (newCourses.isNotEmpty || changedCourses.isNotEmpty) {
+        if (!_isRunContextValid(
+          expectedAccount: username,
+          generation: generation,
+          sessionEpoch: sessionEpoch,
+          cacheEpoch: cacheEpoch,
+        )) {
+          return null;
+        }
         final allChanged = <Map<String, dynamic>>[
           ...newCourses,
           ...changedCourses,
@@ -544,12 +649,23 @@ class MonitorService {
     bool isSimple = false,
     DateTime? gradesNotifiedAt,
     int? generation,
+    required int sessionEpoch,
+    required int cacheEpoch,
   }) async {
     try {
+      if (!_isRunContextValid(
+        expectedAccount: username,
+        generation: generation,
+        sessionEpoch: sessionEpoch,
+        cacheEpoch: cacheEpoch,
+      )) {
+        return;
+      }
+
       // 先从 JSON 文件重新加载，确保与内存缓存同步
       onRefreshCache?.call();
 
-      final oldRank = CacheStorage.loadLocalRank();
+      final oldRank = CacheStorage.loadLocalRank(account: username);
       _logger.info(
         "[自动监控] 本地排名: pm=${oldRank != null ? oldRank['pm'] : 'None'}",
       );
@@ -557,6 +673,17 @@ class MonitorService {
       final service = RankService(username, password);
       final semesters = CacheStorage.deriveSemestersFromLocalGrades();
       final newRank = await service.fetchLatestRank(semesters: semesters);
+
+      if (!_isRunContextValid(
+        expectedAccount: username,
+        generation: generation,
+        sessionEpoch: sessionEpoch,
+        cacheEpoch: cacheEpoch,
+      )) {
+        _logger.info('[自动监控] 会话、账号或缓存版本已变更，丢弃本轮过期排名结果');
+        return;
+      }
+
       if (newRank == null) {
         _logger.info('[自动监控] 服务器未返回排名数据');
         return;
@@ -567,7 +694,7 @@ class MonitorService {
       if (rankHook != null) {
         rankHook(newRank);
       } else {
-        CacheStorage.saveLocalRanks(newRank);
+        CacheStorage.saveLocalRank(newRank, account: username);
       }
 
       if (oldRank != null && oldRank.isNotEmpty) {
@@ -575,18 +702,25 @@ class MonitorService {
         if (changes.isNotEmpty) {
           // 若本轮先弹出了出分通知，等待满 5 秒再弹排名通知
           if (gradesNotifiedAt != null) {
-            final targetDelay =
-                testRankDelayOverride ?? rankNotificationDelayAfterGrades;
+            final targetDelay = effectiveRankNotificationDelay;
             final remaining =
                 targetDelay - DateTime.now().difference(gradesNotifiedAt);
             if (remaining > Duration.zero) {
               if (generation != null) {
                 await _cancellableSleep(remaining, generation);
-                if (!_running || generation != _loopGeneration) return;
               } else {
                 await Future<void>.delayed(remaining);
               }
             }
+          }
+          if (!_isRunContextValid(
+            expectedAccount: username,
+            generation: generation,
+            sessionEpoch: sessionEpoch,
+            cacheEpoch: cacheEpoch,
+          )) {
+            _logger.info('[自动监控] 延迟排名通知等待后上下文已失效，取消发送');
+            return;
           }
           BackendNotificationService.sendRankNotification(
             newRank,

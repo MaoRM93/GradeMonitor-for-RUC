@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/material.dart';
@@ -10,6 +11,8 @@ import 'backend/service/monitor_service.dart';
 import 'backend/service/new_background_scheduler.dart';
 import 'backend/service/new_background_tasks.dart';
 import 'backend/service/notification_service.dart';
+import 'backend/service/schedule/schedule_coordinator.dart';
+import 'backend/service/schedule/schedule_widget_bridge.dart';
 import 'backend/storage/cache_storage.dart';
 import 'backend/storage/credentials_storage.dart';
 import 'backend/storage/remote_gates_storage.dart';
@@ -77,6 +80,11 @@ Future<void> androidBackgroundMain() async {
       }
     } catch (e) {
       log.warning('后台新业务任务执行失败: ${e.runtimeType}');
+    }
+    try {
+      await ScheduleCoordinator.instance.syncAll(syncSucceeded: true);
+    } catch (e) {
+      log.warning('后台同步日程快照与提醒失败: ${e.runtimeType}');
     }
     await AndroidPlatformService.instance.flushSecureWrites();
     log.info('=== Android WorkManager 后台单次检测结束 (ok=$ok) ===');
@@ -213,6 +221,86 @@ Future<void> _initializeBackgroundServices(AppLogger log) async {
         await _shouldShowTray(log)) {
       await TrayService().init();
     }
+
+    NotificationService.onNotificationPayloadTap = (rawPayload) async {
+      if (!gates.isEnabled(FeatureGateService.flag1054NotificationTap)) return;
+      if (rawPayload != null && rawPayload.trim().startsWith('{')) {
+        try {
+          final decoded = jsonDecode(rawPayload);
+          if (decoded is Map) {
+            final map = Map<String, dynamic>.from(decoded);
+            final route = (map['route'] ?? '').toString();
+            if (route.isNotEmpty) {
+              final weekRaw = map['teachingWeek'];
+              final week = weekRaw is int
+                  ? weekRaw
+                  : int.tryParse(weekRaw?.toString() ?? '');
+              requestScheduleDeepLink(
+                ScheduleDeepLinkTarget(
+                  route: route,
+                  id: map['id']?.toString(),
+                  dateIso: map['dateIso']?.toString(),
+                  teachingWeek: week,
+                  accountHash: map['accountHash']?.toString(),
+                ),
+              );
+              if (isDesktopPlatform) {
+                if (!await windowManager.isVisible()) await windowManager.show();
+                await windowManager.focus();
+              }
+              return;
+            }
+          }
+        } catch (_) {}
+      }
+      NotificationService.onNotificationTap?.call();
+    };
+
+    await ScheduleCoordinator.instance.initDeepLinks((payload) async {
+      final route = (payload['route'] ?? '').toString();
+      final id = (payload['id'] ?? '').toString();
+      final dateIso = (payload['dateIso'] ?? '').toString();
+      final teachingWeekRaw = payload['teachingWeek'];
+      final teachingWeek = teachingWeekRaw is int
+          ? teachingWeekRaw
+          : int.tryParse(teachingWeekRaw?.toString() ?? '');
+      final accountHash = (payload['accountHash'] ?? '').toString();
+      log.info(
+        '收到日程深链: route=$route, id=$id, dateIso=$dateIso, '
+        'teachingWeek=$teachingWeek, accountHash=$accountHash',
+      );
+      requestScheduleDeepLink(
+        ScheduleDeepLinkTarget(
+          route: route.isEmpty ? 'timetable' : route,
+          id: id.isEmpty ? null : id,
+          dateIso: dateIso.isEmpty ? null : dateIso,
+          teachingWeek: teachingWeek,
+          accountHash: accountHash.isEmpty ? null : accountHash,
+        ),
+      );
+      if (isDesktopPlatform) {
+        try {
+          if (!await windowManager.isVisible()) await windowManager.show();
+          await windowManager.focus();
+        } catch (e) {
+          log.warning('日程深链激活主窗口失败: $e');
+        }
+      }
+    });
+
+    if (Platform.isWindows) {
+      final settings = SettingsStorage.loadSettings();
+      final desktopWidgetEnabled =
+          settings['desktop_widget_enabled'] as bool? ?? false;
+      await ScheduleWidgetBridge.instance
+          .setDesktopWidgetEnabled(desktopWidgetEnabled);
+    }
+    unawaited(
+      ScheduleCoordinator.instance.syncAll().catchError((Object e) {
+        log.warning('启动同步日程快照与提醒失败: ${e.runtimeType}');
+      }),
+    );
+    ScheduleCoordinator.instance.startForegroundReminderTimer();
   } catch (e, stack) {
     log.error('后台服务初始化失败', e, stack);
   }
@@ -301,6 +389,7 @@ class _GradeMonitorAppState extends State<GradeMonitorApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    ThemeController.instance.addListener(_onThemeChanged);
     if (isDesktopPlatform) {
       windowManager.addListener(this);
     }
@@ -309,6 +398,8 @@ class _GradeMonitorAppState extends State<GradeMonitorApp>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    ThemeController.instance.removeListener(_onThemeChanged);
+    ScheduleCoordinator.instance.stopForegroundReminderTimer();
     if (isDesktopPlatform) {
       windowManager.removeListener(this);
     }
@@ -316,10 +407,21 @@ class _GradeMonitorAppState extends State<GradeMonitorApp>
     super.dispose();
   }
 
+  void _onThemeChanged() {
+    unawaited(
+      ScheduleCoordinator.instance.syncSnapshotOnly().catchError((Object _) {}),
+    );
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && Platform.isAndroid) {
-      unawaited(ThemeController.instance.refreshDynamicPalette());
+    if (state == AppLifecycleState.resumed) {
+      if (Platform.isAndroid) {
+        unawaited(ThemeController.instance.refreshDynamicPalette());
+      }
+      unawaited(
+        ScheduleCoordinator.instance.syncAll().catchError((Object _) {}),
+      );
     }
   }
 

@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../../storage/cache_storage.dart';
 import '../../storage/timetable_storage.dart';
 import 'timetable_models.dart';
 import 'timetable_time.dart';
@@ -246,14 +247,7 @@ class TimetableIcsExporter {
             'timetable_${(semesterId ?? snapshot.semesterId).replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')}.ics')
         .replaceAll(RegExp(r'[\\/:]'), '_');
     final target = File(p.join(directory, safeName));
-    final tmp = File(p.join(directory, '.${safeName}_${DateTime.now().microsecondsSinceEpoch}.tmp'));
-    tmp.writeAsStringSync(content, flush: true);
-    try {
-      tmp.renameSync(target.path);
-    } on FileSystemException {
-      if (target.existsSync()) target.deleteSync();
-      tmp.renameSync(target.path);
-    }
+    CacheStorage.atomicWriteText(target.path, content);
     return target.path;
   }
 

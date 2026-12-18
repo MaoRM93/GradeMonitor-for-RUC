@@ -6,6 +6,7 @@
 library;
 
 import 'package:grademonitor/core/logger/app_logger.dart';
+import 'package:grademonitor/core/utils/semester_order.dart';
 
 import '../auth/login_manager.dart';
 import '../utils/http_session.dart';
@@ -110,8 +111,7 @@ class GradeService {
         codes.add(code);
       }
     }
-    final sorted = codes.toList()..sort((a, b) => b.compareTo(a));
-    return sorted;
+    return SemesterOrder.sortDesc(codes);
   }
 
   /// 使用已授权的 [HttpSession] 获取全部成绩列表（自动翻页）。

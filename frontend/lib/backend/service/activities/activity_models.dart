@@ -432,6 +432,8 @@ class SchoolActivity {
 
 /// 报名状态查询结果（POST /Regist/Info）。
 class RegistrationInfo {
+  /// 仅保留在内存中，退报前必须重新查询。
+  final String? registrationId;
   final String aid;
   /// 原始业务 code：1 已满、2 可报名、3 已报名；其余保留文案推断。
   final int? code;
@@ -445,6 +447,7 @@ class RegistrationInfo {
   final DateTime? fetchedAt;
 
   const RegistrationInfo({
+    this.registrationId,
     required this.aid,
     this.code,
     this.msg = '',

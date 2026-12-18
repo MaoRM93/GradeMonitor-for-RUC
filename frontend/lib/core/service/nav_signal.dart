@@ -39,3 +39,32 @@ void requestAcademicPlanningTab(String tab) {
   academicPlanningTabRequest.value = tab;
   requestNav(tab == 'scheme' ? AppNavTarget.scheme : AppNavTarget.planningProgress);
 }
+
+/// 日程深链跳转目标（来自桌面小组件或本地/系统通知点击）。
+class ScheduleDeepLinkTarget {
+  /// 'timetable' | 'course' | 'lecture' | 'activity' | 'custom'
+  final String route;
+  final String? id;
+  final String? dateIso;
+  final int? teachingWeek;
+  final String? accountHash;
+
+  const ScheduleDeepLinkTarget({
+    required this.route,
+    this.id,
+    this.dateIso,
+    this.teachingWeek,
+    this.accountHash,
+  });
+}
+
+/// 当前待处理的日程深链请求；消费后会置回 null。
+final ValueNotifier<ScheduleDeepLinkTarget?> scheduleDeepLinkSignal =
+    ValueNotifier<ScheduleDeepLinkTarget?>(null);
+
+/// 请求按深链跳转到课表或对应日程详情。
+void requestScheduleDeepLink(ScheduleDeepLinkTarget target) {
+  scheduleDeepLinkSignal.value = null;
+  scheduleDeepLinkSignal.value = target;
+  requestNav(AppNavTarget.dashboard);
+}

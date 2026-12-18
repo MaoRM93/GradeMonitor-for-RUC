@@ -12,9 +12,9 @@ import '../core/logger/app_logger.dart';
 import 'auth/cas_login.dart';
 import 'auth/jw_login.dart';
 import 'auth/login_manager.dart';
-import 'auth/session_store.dart';
-import 'service/activities/activity_transport.dart';
+import 'service/account_lifecycle_service.dart';
 import 'service/curriculum_service.dart';
+import 'service/data_cleanup_service.dart';
 import 'service/developer_auth_service.dart';
 import 'service/forwarder_service.dart';
 import 'service/grade_service.dart';
@@ -22,11 +22,10 @@ import 'service/mirror_publisher.dart';
 import 'service/monitor_service.dart';
 import 'service/new_background_scheduler.dart';
 import 'service/new_background_tasks.dart';
+import 'service/notification_scheduler.dart';
 import 'service/notification_service.dart';
 import 'service/rank_service.dart';
-import 'storage/app_prefs_storage.dart';
 import 'storage/cache_storage.dart';
-import 'storage/credentials_storage.dart';
 import 'storage/feature_gates_storage.dart';
 import 'storage/flags_storage.dart';
 import 'storage/notification_center.dart';
@@ -87,9 +86,14 @@ class LocalBackend {
 
   Timer? _gateRefreshTimer;
 
-  // 内存缓存（启动时从本地 JSON 初始化，查询后同步更新）
+  // 内存缓存（启动/登录后从当前账号独立 JSON 初始化，查询后同步更新）
   Map<String, dynamic> _gradesCache = <String, dynamic>{};
   Map<String, dynamic>? _rankCache;
+
+  void _clearInMemoryAcademicCache() {
+    _gradesCache = <String, dynamic>{};
+    _rankCache = null;
+  }
 
   // 验证码会话池（与取码时的 HttpSession 绑定，TTL 180s）
   final Map<String, _CaptchaSessionEntry> _captchaSessions =
@@ -118,6 +122,9 @@ class LocalBackend {
     if (_started) return;
     _started = true;
 
+    final settings = SettingsStorage.loadSettings();
+    AccountLifecycleService.instance.syncFromSettings(settings);
+    CacheStorage.cleanupStaleTempFiles(CacheStorage.getDataDir());
     _initCache();
 
     // 绑定通知事件与监控服务回调
@@ -135,7 +142,6 @@ class LocalBackend {
     _log.info('==================================================');
 
     // 自动启动监控
-    final settings = SettingsStorage.loadSettings();
     if (settings['auto_monitor_enabled'] == true ||
         settings['rank_monitor_enabled'] == true) {
       try {
@@ -168,6 +174,7 @@ class LocalBackend {
   /// 停止进程内后端并释放资源
   Future<void> stop() async {
     if (!_started) return;
+    AccountLifecycleService.instance.bumpSessionEpoch();
     _gateRefreshTimer?.cancel();
     _gateRefreshTimer = null;
     try {
@@ -185,8 +192,9 @@ class LocalBackend {
 
   /// 供测试重置内存状态
   void resetForTest() {
-    _gradesCache = <String, dynamic>{};
-    _rankCache = null;
+    AccountLifecycleService.instance.bumpSessionEpoch();
+    AccountLifecycleService.instance.syncFromSettings();
+    _clearInMemoryAcademicCache();
     _purgeCaptchaSessions(forceAll: true);
     _initCache();
   }
@@ -198,6 +206,11 @@ class LocalBackend {
   }
 
   void _initCache() {
+    if (!AccountLifecycleService.instance.hasActiveAccount) {
+      _clearInMemoryAcademicCache();
+      _log.info('内存缓存初始化: 当前未登录，保持空缓存');
+      return;
+    }
     _gradesCache = CacheStorage.loadLocalGrades();
     _rankCache = CacheStorage.loadLocalRank();
     _log.info(
@@ -207,16 +220,22 @@ class LocalBackend {
   }
 
   void _updateGradesCache(Map<String, dynamic> newData) {
+    if (!AccountLifecycleService.instance.hasActiveAccount) return;
     _gradesCache = Map<String, dynamic>.from(newData);
     CacheStorage.saveLocalGrades(_gradesCache);
   }
 
   void _updateRankCache(Map<String, dynamic> newData) {
+    if (!AccountLifecycleService.instance.hasActiveAccount) return;
     _rankCache = Map<String, dynamic>.from(newData);
     CacheStorage.saveLocalRank(_rankCache!);
   }
 
   void _refreshCacheFromDisk() {
+    if (!AccountLifecycleService.instance.hasActiveAccount) {
+      _clearInMemoryAcademicCache();
+      return;
+    }
     _gradesCache = CacheStorage.loadLocalGrades();
     _rankCache = CacheStorage.loadLocalRank();
   }
@@ -776,6 +795,11 @@ class LocalBackend {
         body['remember_me'] == true,
       );
       _log.info('教务登录成功（方式=$actual）');
+      AccountLifecycleService.instance.onLoginSuccess(
+        username,
+        clearInMemoryCache: _clearInMemoryAcademicCache,
+        reloadAccountCache: _initCache,
+      );
       try {
         await NewMonitorScheduler.instance.reschedule();
       } catch (e) {
@@ -809,45 +833,22 @@ class LocalBackend {
   }
 
   Future<Map<String, dynamic>> _handleLogout() async {
-    try {
-      if (MonitorService.instance.isRunning) {
-        await MonitorService.instance.stop();
-        _log.info('退出登录：监控已停止');
-      }
-    } catch (e) {
-      _log.warning('退出登录时停止监控失败: $e');
-    }
-    try {
-      await NewMonitorScheduler.instance.stop();
-    } catch (e) {
-      _log.warning('退出登录时停止新业务调度失败: ${e.runtimeType}');
-    }
-    // 清理学务会话与通知中心历史，防止切换账号后泄露上一账号的通知。
-    XwzxSessionCache.clear();
-    NotificationCenter.clear();
-
-    final current = SettingsStorage.loadSettings();
-    current['username'] = '';
-    current['password'] = '';
-    current['remember_me'] = false;
-    current['welcome_completed'] = false;
-    SettingsStorage.saveSettings(current);
-
-    try {
-      _purgeCaptchaSessions(forceAll: true);
-      TeachingAuth.reset();
-      SettingsStorage.forgetTemporary();
-      SessionStore.clearSession();
-      _log.info('退出登录：本地登录会话已清除');
-    } catch (e) {
-      _log.warning('清除登录会话失败: $e');
-    }
-
-    _log.info('退出登录：凭据已清除');
+    final result = await AccountLifecycleService.instance.logout(
+      stopMonitors: () async {
+        if (MonitorService.instance.isRunning) {
+          await MonitorService.instance.stop();
+          _log.info('退出登录：监控已停止');
+        }
+        await NewMonitorScheduler.instance.stop();
+      },
+      clearInMemoryCache: _clearInMemoryAcademicCache,
+      purgeCaptchaSessions: () => _purgeCaptchaSessions(forceAll: true),
+    );
     return <String, dynamic>{
-      'success': true,
-      'message': '已退出登录',
-      'settings': SettingsStorage.publicSettings(),
+      'success': result.success,
+      'message': result.message,
+      if (result.failedSteps.isNotEmpty) 'failed': result.failedSteps,
+      'settings': result.settings,
     };
   }
 
@@ -855,7 +856,7 @@ class LocalBackend {
 
   Map<String, dynamic> _handleGetGrades() {
     _requireGate('Flag-1070', '成绩数据');
-    if (_gradesCache.isEmpty) {
+    if (!AccountLifecycleService.instance.hasActiveAccount || _gradesCache.isEmpty) {
       return const <String, dynamic>{'data': <dynamic>[], 'message': '暂无成绩数据'};
     }
     final courseList = _gradesCache.values.toList();
@@ -868,6 +869,9 @@ class LocalBackend {
 
   Map<String, dynamic> _handleGetLatestChange() {
     _requireGate('Flag-1072', '最新动态');
+    if (!AccountLifecycleService.instance.hasActiveAccount) {
+      return const <String, dynamic>{'success': true, 'change': null};
+    }
     return <String, dynamic>{
       'success': true,
       'change': CacheStorage.loadRecentChange(),
@@ -876,7 +880,9 @@ class LocalBackend {
 
   Map<String, dynamic> _handleGetRank() {
     _requireGate('Flag-1071', '排名数据');
-    if (_rankCache == null || _rankCache!.isEmpty) {
+    if (!AccountLifecycleService.instance.hasActiveAccount ||
+        _rankCache == null ||
+        _rankCache!.isEmpty) {
       return const <String, dynamic>{'data': null, 'message': '暂无排名数据'};
     }
     return <String, dynamic>{'data': _rankCache};
@@ -980,7 +986,7 @@ class LocalBackend {
 
   /// 设置页可调整的本地业务模块开关：仅允许 1103–1118，不涉及远程闸门。
   static const Set<String> _localBusinessGateIds = <String>{
-    'Flag-1103', 'Flag-1104', 'Flag-1105', 'Flag-1106',
+    'Flag-1103', 'Flag-1104', 'Flag-1105',
     'Flag-1107', 'Flag-1108', 'Flag-1109', 'Flag-1110',
     'Flag-1111', 'Flag-1112', 'Flag-1113', 'Flag-1114',
     'Flag-1115', 'Flag-1116', 'Flag-1117', 'Flag-1118',
@@ -1708,14 +1714,32 @@ class LocalBackend {
     }
 
     final isSimple = (settings['notify_mode']?.toString() ?? '详细') == '简洁';
+    AccountLifecycleService.instance.syncAccountIfUnset(username);
+    final sessionEpoch = AccountLifecycleService.instance.sessionEpoch;
+    final cacheEpoch = AccountLifecycleService.instance.cacheEpoch;
+
+    bool queryStillValid() =>
+        _started &&
+        AccountLifecycleService.instance.isValid(
+          sessionEpoch: sessionEpoch,
+          cacheEpoch: cacheEpoch,
+          expectedAccount: username,
+        );
+
     final results = <String, dynamic>{};
 
     // ---- 成绩查询+对比 ----
     DateTime? gradesNotifiedAt;
     try {
-      final oldGrades = CacheStorage.loadLocalGradesOrNull();
+      final oldGrades = CacheStorage.loadLocalGradesOrNull(account: username);
       final gs = GradeService(username, password);
       final result = await gs.fetchGradeJson();
+      if (!queryStillValid()) {
+        return <String, dynamic>{
+          'success': false,
+          'message': '会话或缓存状态已变更，已放弃过期查询结果',
+        };
+      }
       final rawList = result['data'];
       final newDict = <String, dynamic>{};
       if (rawList is List) {
@@ -1732,6 +1756,12 @@ class LocalBackend {
 
       if (oldGrades == null) {
         _log.warning('[手动查询] 本地JSON损坏且无法修复，跳过成绩对比通知');
+        if (!queryStillValid()) {
+          return <String, dynamic>{
+            'success': false,
+            'message': '会话或缓存状态已变更，已放弃过期查询结果',
+          };
+        }
         _updateGradesCache(newDict);
         results['grades'] = <String, dynamic>{
           'total': newDict.length,
@@ -1743,6 +1773,12 @@ class LocalBackend {
           oldGrades,
           newDict,
         );
+        if (!queryStillValid()) {
+          return <String, dynamic>{
+            'success': false,
+            'message': '会话或缓存状态已变更，已放弃过期查询结果',
+          };
+        }
         _updateGradesCache(newDict);
 
         if (newCourses.isNotEmpty || changedCourses.isNotEmpty) {
@@ -1776,11 +1812,23 @@ class LocalBackend {
 
     // ---- 排名查询+对比 ----
     try {
-      final oldRank = CacheStorage.loadLocalRank();
+      if (!queryStillValid()) {
+        return <String, dynamic>{
+          'success': false,
+          'message': '会话或缓存状态已变更，已放弃过期查询结果',
+        };
+      }
+      final oldRank = CacheStorage.loadLocalRank(account: username);
       final rs = RankService(username, password);
       final newRank = await rs.fetchLatestRank(
         semesters: CacheStorage.deriveSemestersFromLocalGrades(),
       );
+      if (!queryStillValid()) {
+        return <String, dynamic>{
+          'success': false,
+          'message': '会话或缓存状态已变更，已放弃过期查询结果',
+        };
+      }
       if (newRank != null) {
         final rankChanges = <String>[];
         if (oldRank != null) {
@@ -1801,29 +1849,18 @@ class LocalBackend {
         }
         _updateRankCache(newRank);
         if (rankChanges.isNotEmpty) {
-          void sendRank() {
-            if (!_started) return;
-            BackendNotificationService.sendRankNotification(
-              newRank,
-              changeMsgs: rankChanges,
-              isSimple: isSimple,
-            );
-          }
-
-          if (gradesNotifiedAt != null) {
-            final delay =
-                MonitorService.testRankDelayOverride ??
-                MonitorService.rankNotificationDelayAfterGrades;
-            final remaining =
-                delay - DateTime.now().difference(gradesNotifiedAt);
-            if (remaining > Duration.zero) {
-              unawaited(Future<void>.delayed(remaining, sendRank));
-            } else {
-              sendRank();
-            }
-          } else {
-            sendRank();
-          }
+          NotificationScheduler.instance.scheduleDelayedRank(
+            gradesNotifiedAt: gradesNotifiedAt,
+            targetDelay: MonitorService.effectiveRankNotificationDelay,
+            isStillValid: queryStillValid,
+            sendRank: () {
+              BackendNotificationService.sendRankNotification(
+                newRank,
+                changeMsgs: rankChanges,
+                isSimple: isSimple,
+              );
+            },
+          );
           _emitEvent(<String, dynamic>{
             'type': 'rank_changed',
             'changes': rankChanges,
@@ -1841,7 +1878,14 @@ class LocalBackend {
       _log.error('手动查询排名失败: $e');
     }
 
-    final count = CacheStorage.incrementQueryCount();
+    if (!queryStillValid()) {
+      return <String, dynamic>{
+        'success': false,
+        'message': '会话或缓存状态已变更，已放弃过期查询结果',
+      };
+    }
+
+    final count = CacheStorage.incrementQueryCount(account: username);
     _log.info('手动查询完成 (累计查询: $count)');
     return <String, dynamic>{
       'success': true,
@@ -1851,92 +1895,24 @@ class LocalBackend {
   }
 
   Map<String, dynamic> _handleClearCache() {
-    _gradesCache = <String, dynamic>{};
-    _rankCache = null;
-    final cleaned = <String>[];
-    for (final fname in <String>[
-      'local_grades.json',
-      'local_ranks.json',
-      'stats.json',
-    ]) {
-      final f = File(CacheStorage.getDataFilePath(fname));
-      if (f.existsSync()) {
-        f.deleteSync();
-        cleaned.add(fname);
-      }
-    }
-    return <String, dynamic>{
-      'success': true,
-      'cleaned': cleaned,
-      'message': '已清理 ${cleaned.length} 个缓存文件',
-    };
+    return DataCleanupService.instance
+        .clearCurrentCache(clearInMemoryCache: _clearInMemoryAcademicCache)
+        .toResponse();
   }
 
   Future<Map<String, dynamic>> _handleClearAllData() async {
-    _gradesCache = <String, dynamic>{};
-    _rankCache = null;
-    final cleaned = <String>[];
-    try {
-      if (MonitorService.instance.isRunning) {
-        await MonitorService.instance.stop();
-      }
-      await NewMonitorScheduler.instance.stop();
-      XwzxSessionCache.clear();
-      NotificationCenter.clear();
-      _purgeCaptchaSessions(forceAll: true);
-      TeachingAuth.reset();
-      SettingsStorage.forgetTemporary();
-      SessionStore.clearSession();
-      CredentialsStorage.clearPassword();
-      DeveloperAuthService.logout();
-    } catch (e) {
-      _log.warning('清除登录信息时出现问题: $e');
-    }
-    for (final fname in <String>[
-      'local_grades.json',
-      'local_ranks.json',
-      'settings.json',
-      'stats.json',
-      'developer_notification_records.json',
-      'notification_center.json',
-      'app_prefs.json',
-    ]) {
-      final f = File(CacheStorage.getDataFilePath(fname));
-      if (f.existsSync()) {
-        f.deleteSync();
-        cleaned.add(fname);
-      }
-    }
-    AppPrefsStorage.resetCache();
-
-    // 清理扩展业务缓存：课表缓存/自定义日程、活动本地缓存与订阅、预计进度覆盖。
-    void cleanDir(Directory dir, RegExp pattern) {
-      try {
-        if (!dir.existsSync()) return;
-        for (final entity in dir.listSync()) {
-          if (entity is File) {
-            final name = entity.path.split(Platform.pathSeparator).last;
-            if (pattern.hasMatch(name)) {
-              try {
-                entity.deleteSync();
-                cleaned.add(name);
-              } catch (_) {}
-            }
-          }
+    final report = await DataCleanupService.instance.clearAllData(
+      stopMonitors: () async {
+        if (MonitorService.instance.isRunning) {
+          await MonitorService.instance.stop();
         }
-      } catch (_) {}
-    }
-    final dataDir = CacheStorage.getDataDir();
-    cleanDir(Directory('$dataDir${Platform.pathSeparator}timetable'), RegExp(r'\.json$'));
-    cleanDir(
-      Directory(dataDir),
-      RegExp(r'^(activity_[a-z0-9_]+_(cache|subscription|monitor|goal)|planning_overlay_[a-z0-9_]+)\.json$'),
+        await NewMonitorScheduler.instance.stop();
+      },
+      clearInMemoryCache: _clearInMemoryAcademicCache,
+      purgeCaptchaSessions: () => _purgeCaptchaSessions(forceAll: true),
+      logoutDeveloper: DeveloperAuthService.logout,
     );
-    return <String, dynamic>{
-      'success': true,
-      'cleaned': cleaned,
-      'message': '已清理 ${cleaned.length} 个数据文件',
-    };
+    return report.toResponse();
   }
 
   Future<Map<String, dynamic>> _handleOpenLogDir() async {

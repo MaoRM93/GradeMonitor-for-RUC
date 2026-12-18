@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grademonitor/core/network/api_client.dart';
 import 'package:grademonitor/core/theme/app_theme.dart';
+import 'package:grademonitor/core/utils/semester_order.dart';
 import 'package:grademonitor/providers/grades_provider.dart';
 import 'package:grademonitor/views/grades/grades_page.dart';
 
@@ -185,5 +186,49 @@ void main() {
       expect(fText.style?.color, const Color(0xFFEF4444));
     }
     expect(pfCourses.first.jd, '2.0');
+  });
+
+  testWidgets('成绩单默认按新学年在上、国际小学期>春季>秋季排列成绩与学期选项', (tester) async {
+    final mixedCourses = <GradeCourse>[
+      const GradeCourse(kth: 'c1', kcname: '旧秋课', xnxq: '2024-2025学年秋季学期', xf: '2', jd: '8', zcj: '90'),
+      const GradeCourse(kth: 'c2', kcname: '旧春课', xnxq: '2024-2025学年春季学期', xf: '2', jd: '8', zcj: '90'),
+      const GradeCourse(kth: 'c3', kcname: '旧小课', xnxq: '2024-2025学年国际小学期', xf: '1', jd: '4', zcj: '90'),
+      const GradeCourse(kth: 'c4', kcname: '新秋课', xnxq: '2025-2026学年秋季学期', xf: '2', jd: '8', zcj: '90'),
+      const GradeCourse(kth: 'c5', kcname: '新春课', xnxq: '2025-2026学年春季学期', xf: '2', jd: '8', zcj: '90'),
+      const GradeCourse(kth: 'c6', kcname: '新小课', xnxq: '2025-2026学年国际小学期', xf: '1', jd: '4', zcj: '90'),
+    ];
+
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          gradesProvider.overrideWith((ref) => _FakeGrades(mixedCourses)),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: const Scaffold(body: GradesPage()),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+
+    final orderedNames = ['新小课', '新春课', '新秋课', '旧小课', '旧春课', '旧秋课'];
+    for (var i = 0; i < orderedNames.length - 1; i++) {
+      final topY = tester.getTopLeft(find.text(orderedNames[i])).dy;
+      final nextY = tester.getTopLeft(find.text(orderedNames[i + 1])).dy;
+      expect(topY, lessThan(nextY), reason: '${orderedNames[i]} should appear above ${orderedNames[i + 1]}');
+    }
+
+    // 下拉选项也按相同顺序排列
+    final dropdown = tester.widget<DropdownButton<String>>(find.byType(DropdownButton<String>).first);
+    expect(
+      dropdown.items!.map((e) => e.value).toList(),
+      <String>[
+        '全部',
+        ...SemesterOrder.sortDesc(mixedCourses.map((c) => c.xnxq).toSet()),
+      ],
+    );
   });
 }

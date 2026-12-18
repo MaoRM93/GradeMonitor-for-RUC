@@ -215,18 +215,34 @@ class _ActivityPosterState extends State<ActivityPoster> {
     final bytes = widget._url.isEmpty
         ? null
         : (scope?.lookup(widget._url) ?? _loadedBytes);
+    final Widget fallback = Image.asset(
+      'assets/error.png',
+      fit: widget.fit,
+      width: double.infinity,
+      height: double.infinity,
+      errorBuilder: (_, _, _) => const SizedBox.expand(),
+    );
     final Widget child;
     if (bytes != null) {
-      child = Image.memory(
-        bytes,
-        fit: widget.fit,
-        width: double.infinity,
-        height: double.infinity,
-        gaplessPlayback: true,
-        errorBuilder: (_, _, _) => const SizedBox.expand(),
+      final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 3.0);
+      child = LayoutBuilder(
+        builder: (context, constraints) {
+          final cacheW = widget.fit == BoxFit.cover && constraints.maxWidth.isFinite && constraints.maxWidth > 0
+              ? (constraints.maxWidth * dpr).round()
+              : null;
+          return Image.memory(
+            bytes,
+            fit: widget.fit,
+            width: double.infinity,
+            height: double.infinity,
+            cacheWidth: cacheW,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) => fallback,
+          );
+        },
       );
     } else {
-      child = const SizedBox.expand();
+      child = fallback;
     }
     return ClipRRect(
       borderRadius: BorderRadius.circular(widget.borderRadius),

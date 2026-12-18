@@ -1,0 +1,287 @@
+{
+  "schemaVersion": 1,
+  "flow": "onboarding",
+  "pages": [
+    "welcome",
+    "feature_overview",
+    "privacy",
+    "login",
+    "work_mode",
+    "monitor_settings",
+    "notification_settings",
+    "background_settings",
+    "appearance",
+    "complete"
+  ],
+  "stepConfigs": {
+    "welcome": {
+      "template": "welcome",
+      "title": "欢迎",
+      "heading": "欢迎使用 Grade Monitor",
+      "subheading": "成绩与日程，一处管理",
+      "body": "自动查询成绩与排名，管理课表和日程。",
+      "primaryButton": {
+        "label": "开始设置",
+        "action": "next"
+      },
+      "secondaryButton": {
+        "label": "跳过",
+        "action": "skip"
+      },
+      "preview": {
+        "type": "app_icon"
+      }
+    },
+    "feature_overview": {
+      "template": "feature",
+      "title": "功能概览",
+      "heading": "常用功能，一处完成",
+      "body": "成绩、课表、讲座与学业规划。",
+      "preview": {
+        "type": "feature_grid"
+      },
+      "primaryButton": {
+        "label": "继续",
+        "action": "next"
+      }
+    },
+    "privacy": {
+      "template": "business",
+      "title": "隐私与使用说明",
+      "heading": "数据仅保存在本机",
+      "body": "账号、成绩与日程不会上传到第三方服务。",
+      "allowSkip": false,
+      "swipeEnabled": false
+    },
+    "login": {
+      "template": "business",
+      "title": "账号登录",
+      "heading": "登录教务账号",
+      "body": "测试环境使用模拟账号，不会连接教务系统。",
+      "allowSkip": true,
+      "swipeEnabled": false
+    },
+    "work_mode": {
+      "template": "interactive",
+      "title": "使用模式",
+      "heading": "选择使用方式",
+      "body": "",
+      "controls": [
+        {
+          "type": "segmented",
+          "key": "work_mode",
+          "label": "使用模式",
+          "defaultValue": "full",
+          "options": [
+            {
+              "value": "full",
+              "label": "完整功能"
+            },
+            {
+              "value": "view",
+              "label": "仅查看与管理"
+            }
+          ]
+        }
+      ],
+      "preview": {
+        "type": "settings"
+      },
+      "primaryButton": {
+        "label": "继续",
+        "action": "next"
+      }
+    },
+    "monitor_settings": {
+      "template": "interactive",
+      "title": "监控设置",
+      "heading": "自动检测成绩",
+      "body": "",
+      "workModes": [
+        "full"
+      ],
+      "controls": [
+        {
+          "type": "switch",
+          "key": "auto_monitor",
+          "label": "自动检测成绩",
+          "defaultValue": true
+        },
+        {
+          "type": "switch",
+          "key": "rank_monitor",
+          "label": "自动检测位次",
+          "defaultValue": true
+        },
+        {
+          "type": "segmented",
+          "key": "poll_interval",
+          "label": "查询间隔",
+          "defaultValue": "10",
+          "options": [
+            {
+              "value": "5",
+              "label": "5 分钟"
+            },
+            {
+              "value": "10",
+              "label": "10 分钟"
+            },
+            {
+              "value": "15",
+              "label": "15 分钟"
+            }
+          ]
+        }
+      ],
+      "preview": {
+        "type": "settings"
+      },
+      "primaryButton": {
+        "label": "继续",
+        "action": "next"
+      }
+    },
+    "notification_settings": {
+      "template": "interactive",
+      "title": "通知设置",
+      "heading": "选择通知方式",
+      "body": "",
+      "workModes": [
+        "full"
+      ],
+      "controls": [
+        {
+          "type": "segmented",
+          "key": "notify_mode",
+          "label": "通知样式",
+          "defaultValue": "detail",
+          "options": [
+            {
+              "value": "detail",
+              "label": "详细通知"
+            },
+            {
+              "value": "simple",
+              "label": "简洁通知"
+            }
+          ]
+        },
+        {
+          "type": "switch",
+          "key": "reminder_enabled",
+          "label": "日程提醒",
+          "defaultValue": false
+        },
+        {
+          "type": "minutes_input",
+          "key": "lead_minutes",
+          "label": "提前时间",
+          "defaultValue": 20,
+          "min": 0,
+          "max": 1440,
+          "presets": [
+            {
+              "value": 0,
+              "label": "开始时"
+            },
+            {
+              "value": 5,
+              "label": "5 分钟"
+            },
+            {
+              "value": 10,
+              "label": "10 分钟"
+            },
+            {
+              "value": 15,
+              "label": "15 分钟"
+            },
+            {
+              "value": 20,
+              "label": "20 分钟"
+            },
+            {
+              "value": 30,
+              "label": "30 分钟"
+            },
+            {
+              "value": 45,
+              "label": "45 分钟"
+            },
+            {
+              "value": 60,
+              "label": "60 分钟"
+            }
+          ]
+        }
+      ],
+      "preview": {
+        "type": "notification",
+        "ref": "course_notification"
+      },
+      "primaryButton": {
+        "label": "继续",
+        "action": "next"
+      }
+    },
+    "background_settings": {
+      "template": "interactive",
+      "title": "后台运行",
+      "heading": "保持后台更新",
+      "body": "",
+      "platforms": [
+        "android"
+      ],
+      "workModes": [
+        "full"
+      ],
+      "controls": [
+        {
+          "type": "permission",
+          "key": "notification_permission",
+          "label": "通知权限",
+          "grantLabel": "允许通知"
+        },
+        {
+          "type": "permission",
+          "key": "background_permission",
+          "label": "后台运行",
+          "grantLabel": "允许后台运行"
+        }
+      ],
+      "preview": {
+        "type": "icon",
+        "icon": "notifications"
+      },
+      "primaryButton": {
+        "label": "继续",
+        "action": "next"
+      }
+    },
+    "appearance": {
+      "template": "interactive",
+      "title": "个性化外观",
+      "heading": "选择界面风格",
+      "body": "",
+      "preview": {
+        "type": "appearance"
+      },
+      "controls": [],
+      "primaryButton": {
+        "label": "继续",
+        "action": "next"
+      }
+    },
+    "complete": {
+      "template": "summary",
+      "title": "完成设置",
+      "heading": "设置已完成",
+      "body": "可以开始使用 Grade Monitor。",
+      "primaryButton": {
+        "label": "开始使用",
+        "action": "finish"
+      }
+    }
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "ui": {
+    "testFlag": "flag-oobe-test",
+    "enableLabel": "启用 OOBE 测试",
+    "previewLabel": "立即预览",
+    "chooserTitle": "选择预览内容",
+    "modeOnboardingLabel": "首次使用",
+    "modeOnboardingDescription": "从欢迎开始，体验设置流程",
+    "modeReleaseLabel": "新版本介绍",
+    "modeReleaseDescription": "查看新功能与更新说明",
+    "modeAllFeaturesLabel": "全部功能",
+    "modeAllFeaturesDescription": "依次了解主要功能",
+    "cancelLabel": "取消",
+    "closeLabel": "关闭预览",
+    "previousLabel": "上一步",
+    "continueLabel": "继续",
+    "privacyReadLabel": "我已阅读并同意上述内容",
+    "privacyAcceptedLabel": "已模拟同意",
+    "privacyAgreeLabel": "同意并继续",
+    "mockAccountLabel": "模拟账号",
+    "studentIdLabel": "学号",
+    "schoolLabel": "学校",
+    "mockLoginLabel": "登录模拟账号",
+    "mockLogoutLabel": "退出模拟账号",
+    "loginContinueLabel": "已登录，继续",
+    "loginSkipLabel": "暂不登录",
+    "widgetAddedLabel": "已模拟添加到桌面",
+    "loadFailedLabel": "预览暂时无法打开，请再试一次",
+    "emptyLabel": "暂无可预览的内容"
+  },
+  "previews": {
+    "course_notification": {
+      "type": "notification",
+      "title": "即将上课",
+      "body": "高等数学",
+      "detail": "08:00  东教楼123",
+      "animation": "slideIn"
+    },
+    "lecture_notification": {
+      "type": "notification",
+      "title": "讲座即将开始",
+      "body": "中国社会科学研究方法",
+      "detail": "14:30  图书馆报告厅",
+      "animation": "slideIn"
+    },
+    "simple_notification": {
+      "type": "notification",
+      "title": "即将上课",
+      "body": "08:00开始",
+      "detail": "",
+      "animation": "slideIn"
+    },
+    "grade_preview": {
+      "type": "grade_card",
+      "title": "高等数学",
+      "score": 92,
+      "gpa": 4,
+      "rankDelta": 3
+    },
+    "chart_preview": {
+      "type": "chart",
+      "title": "绩点变化",
+      "values": [
+        3.42,
+        3.55,
+        3.61,
+        3.78,
+        3.84,
+        3.91
+      ]
+    },
+    "lecture_preview": {
+      "type": "lecture_card",
+      "title": "人工智能与计算方法",
+      "time": "14:30",
+      "location": "明德楼报告厅",
+      "capacity": 120,
+      "remaining": 18
+    },
+    "timetable_mock": {
+      "type": "timetable"
+    }
+  }
+}

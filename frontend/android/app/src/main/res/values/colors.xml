@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_surface">#FFFFFFFF</color>
+    <color name="widget_on_surface">#FF18181B</color>
+    <color name="widget_on_surface_secondary">#FF71717A</color>
+    <color name="widget_primary">#FF2563EB</color>
+    <color name="widget_card_fallback">#1A2563EB</color>
+</resources>

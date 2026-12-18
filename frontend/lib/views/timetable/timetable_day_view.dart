@@ -20,11 +20,14 @@ class TimetableDayView extends StatefulWidget {
   final DateTime nowWall;
   final bool showNonCurrentWeek;
   final bool showCustom;
+  final int todayRequestId;
   final List<TimetableOverlayItem> overlays;
   final void Function(TimetableCourse course)? onCourseTap;
   final void Function(CustomScheduleItem item)? onCustomTap;
+  final void Function(TimetableOverlayItem item)? onActivityTap;
   final VoidCallback? onAddCustom;
   final VoidCallback? onShowWeek;
+  final DateTime? selectedDate;
 
   const TimetableDayView({
     super.key,
@@ -34,11 +37,14 @@ class TimetableDayView extends StatefulWidget {
     required this.nowWall,
     this.showNonCurrentWeek = false,
     this.showCustom = true,
+    this.todayRequestId = 0,
     this.overlays = const <TimetableOverlayItem>[],
     this.onCourseTap,
     this.onCustomTap,
+    this.onActivityTap,
     this.onAddCustom,
     this.onShowWeek,
+    this.selectedDate,
   });
 
   @override
@@ -48,12 +54,35 @@ class TimetableDayView extends StatefulWidget {
 class _TimetableDayViewState extends State<TimetableDayView> {
   int? _selectedDayIndex;
 
+  int? _dayIndexForDate(DateTime? target) {
+    if (target == null) return null;
+    final snap = widget.snapshot;
+    final ws = snap?.weekStartDate;
+    final today = wallDate(widget.nowWall);
+    final monday = ws != null
+        ? addDays(ws, (widget.week - 1) * 7)
+        : addDays(addDays(today, -(today.weekday - 1)), (widget.week - 1) * 7);
+    final diff = wallDate(target).difference(monday).inDays;
+    if (diff >= 0 && diff < 7) return diff;
+    return null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedDayIndex = _dayIndexForDate(widget.selectedDate);
+  }
+
   @override
   void didUpdateWidget(covariant TimetableDayView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.week != widget.week ||
-        oldWidget.snapshot?.semesterId != widget.snapshot?.semesterId) {
-      _selectedDayIndex = null;
+    if (widget.selectedDate != oldWidget.selectedDate &&
+        widget.selectedDate != null) {
+      _selectedDayIndex = _dayIndexForDate(widget.selectedDate);
+    } else if (oldWidget.week != widget.week ||
+        oldWidget.snapshot?.semesterId != widget.snapshot?.semesterId ||
+        oldWidget.todayRequestId != widget.todayRequestId) {
+      _selectedDayIndex = _dayIndexForDate(widget.selectedDate);
     }
   }
 
@@ -150,12 +179,21 @@ class _TimetableDayViewState extends State<TimetableDayView> {
       return Padding(
         padding: const EdgeInsets.only(bottom: 8),
         child: overlay != null
-            ? _OverlayCard(
-                overlay: overlay,
-                isNow: isNow,
-                isPast: isPast,
-                onTap: overlay.isCustom ? () => widget.onCustomTap?.call(overlay.toCustomItem()) : null,
-              )
+            ? (overlay.isCustom
+                  ? _CourseCard.custom(
+                      overlay: overlay,
+                      isNow: isNow,
+                      isPast: isPast,
+                      onTap: () => widget.onCustomTap?.call(overlay.toCustomItem()),
+                    )
+                  : _OverlayCard(
+                      overlay: overlay,
+                      isNow: isNow,
+                      isPast: isPast,
+                      onTap: widget.onActivityTap != null
+                          ? () => widget.onActivityTap!(overlay)
+                          : null,
+                    ))
             : _CourseCard(
                 entry: entry,
                 isNow: isNow,
@@ -293,28 +331,63 @@ class _DayEntry {
 }
 
 class _CourseCard extends StatelessWidget {
-  final _DayEntry entry;
+  final String title;
+  final DateTime startTime;
+  final DateTime endTime;
+  final List<int> sections;
+  final String meta;
+  final String teacher;
+  final String status;
+  final bool cancelled;
+  final bool makeup;
+  final bool inCurrentWeek;
   final bool isNow;
   final bool isPast;
   final VoidCallback? onTap;
 
-  const _CourseCard({required this.entry, required this.isNow, required this.isPast, this.onTap});
+  _CourseCard({
+    required _DayEntry entry,
+    required this.isNow,
+    required this.isPast,
+    this.onTap,
+  }) : title = entry.course!.kcName.isEmpty ? '未命名课程' : entry.course!.kcName,
+       startTime = entry.course!.startTime,
+       endTime = entry.course!.endTime,
+       sections = entry.course!.sections,
+       meta = joinMeta([entry.course!.campus, entry.course!.classroom]),
+       teacher = entry.course!.teacher,
+       status = entry.course!.statusText,
+       cancelled = entry.course!.isCancelled,
+       makeup = entry.course!.isMakeup,
+       inCurrentWeek = entry.inCurrentWeek;
+
+  _CourseCard.custom({
+    required TimetableOverlayItem overlay,
+    required this.isNow,
+    required this.isPast,
+    this.onTap,
+  }) : title = overlay.title.isEmpty ? '未命名日程' : overlay.title,
+       startTime = overlay.start,
+       endTime = overlay.end,
+       sections = const <int>[],
+       meta = overlay.location,
+       teacher = '',
+       status = '',
+       cancelled = false,
+       makeup = false,
+       inCurrentWeek = true;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final c = entry.course!;
-    final cancelled = c.isCancelled;
-    final makeup = c.isMakeup;
-    final meta = joinMeta([c.campus, c.classroom]);
-    final status = c.statusText;
+    final timeRange = '${formatHm(startTime)}-${formatHm(endTime)}';
 
     return Opacity(
-      opacity: entry.inCurrentWeek ? (isPast ? 0.72 : 1.0) : 0.55,
+      opacity: inCurrentWeek ? (isPast ? 0.72 : 1.0) : 0.55,
       child: Semantics(
         button: onTap != null,
-        label: joinMeta([c.kcName, c.timeRangeText, c.classroom, status]),
+        label: joinMeta([title, timeRange, meta, status]),
         child: Material(
           color: isNow
               ? scheme.primaryContainer.withValues(alpha: 0.72)
@@ -347,7 +420,7 @@ class _CourseCard extends StatelessWidget {
                               mainAxisSize: MainAxisSize.min,
                               crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
-                                Text(formatHm(c.startTime), style: timeStyle),
+                                Text(formatHm(startTime), style: timeStyle),
                                 Padding(
                                   padding: const EdgeInsets.symmetric(vertical: 1),
                                   child: Icon(
@@ -356,29 +429,29 @@ class _CourseCard extends StatelessWidget {
                                     color: scheme.onSurfaceVariant,
                                   ),
                                 ),
-                                Text(formatHm(c.endTime), style: timeStyle),
+                                Text(formatHm(endTime), style: timeStyle),
                               ],
                             )
                           : Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  formatHm(c.startTime),
+                                  formatHm(startTime),
                                   style: theme.textTheme.titleSmall?.copyWith(
                                     fontWeight: FontWeight.w700,
                                     color: isNow ? scheme.primary : scheme.onSurface,
                                   ),
                                 ),
                                 Text(
-                                  formatHm(c.endTime),
+                                  formatHm(endTime),
                                   style: theme.textTheme.labelSmall?.copyWith(
                                     color: scheme.onSurfaceVariant,
                                   ),
                                 ),
-                                if (c.sections.isNotEmpty) ...[
+                                if (sections.isNotEmpty) ...[
                                   const SizedBox(height: 3),
                                   Text(
-                                    '第${c.sections.join('、')}节',
+                                    '第${sections.join('、')}节',
                                     style: theme.textTheme.labelSmall?.copyWith(
                                       fontSize: 10.5,
                                       color: scheme.onSurfaceVariant,
@@ -397,8 +470,8 @@ class _CourseCard extends StatelessWidget {
                           children: [
                             Expanded(
                               child: Text(
-                                c.kcName.isEmpty ? '未命名课程' : c.kcName,
-                                maxLines: 2,
+                                title,
+                                maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.titleSmall?.copyWith(
                                   fontWeight: FontWeight.w700,
@@ -429,7 +502,7 @@ class _CourseCard extends StatelessWidget {
                             ],
                           ),
                         ],
-                        if (c.teacher.isNotEmpty) ...[
+                        if (teacher.isNotEmpty) ...[
                           const SizedBox(height: 2),
                           Row(
                             children: [
@@ -437,7 +510,7 @@ class _CourseCard extends StatelessWidget {
                               const SizedBox(width: 3),
                               Expanded(
                                 child: Text(
-                                    c.teacher,
+                                    teacher,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
@@ -473,40 +546,40 @@ class _OverlayCard extends StatelessWidget {
   final bool isNow;
   final VoidCallback? onTap;
 
-  const _OverlayCard({required this.overlay, required this.isPast, required this.isNow, this.onTap});
+  const _OverlayCard({
+    required this.overlay,
+    required this.isPast,
+    required this.isNow,
+    this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final custom = overlay.isCustom;
-    final bg = overlayBackground(scheme, custom: custom);
-    final fg = overlayForeground(scheme, custom: custom);
-    final accent = overlayAccent(scheme, custom: custom);
+    final fg = scheme.onSurface;
     return Opacity(
       opacity: isPast ? 0.72 : 1.0,
       child: Material(
-        color: bg.withValues(alpha: 0.72),
+        color: scheme.surfaceContainer,
         borderRadius: BorderRadius.circular(14),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
           child: Container(
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              border: Border(left: BorderSide(color: accent, width: 3)),
-            ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(custom ? Icons.event_note_rounded : Icons.campaign_rounded, size: 18, color: fg),
-                const SizedBox(width: 8),
                 SizedBox(
                   width: 62,
-                  child: Text(
-                    joinMeta(['${formatHm(overlay.start)}', '–${formatHm(overlay.end)}']),
-                    style: theme.textTheme.labelSmall?.copyWith(color: fg.withValues(alpha: 0.85)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Text(formatHm(overlay.start), style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700, color: fg)),
+                      Icon(Icons.arrow_downward_rounded, size: 12, color: scheme.onSurfaceVariant),
+                      Text(formatHm(overlay.end), style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700, color: fg)),
+                    ],
                   ),
                 ),
                 const SizedBox(width: 6),
@@ -519,7 +592,7 @@ class _OverlayCard extends StatelessWidget {
                           Expanded(
                             child: Text(
                               overlay.title,
-                              maxLines: 2,
+                              maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.titleSmall?.copyWith(color: fg, fontWeight: FontWeight.w700),
                             ),
@@ -528,14 +601,27 @@ class _OverlayCard extends StatelessWidget {
                             Container(
                               margin: const EdgeInsets.only(left: 4),
                               padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                              decoration: BoxDecoration(color: accent, borderRadius: BorderRadius.circular(5)),
+                              decoration: BoxDecoration(color: scheme.primary, borderRadius: BorderRadius.circular(5)),
                               child: Text('进行中', style: theme.textTheme.labelSmall?.copyWith(color: scheme.onPrimary, fontSize: 10)),
                             ),
                         ],
                       ),
                       if (overlay.location.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(overlay.location, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: fg.withValues(alpha: 0.85))),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Icon(Icons.location_on_outlined, size: 14, color: scheme.onSurfaceVariant),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                overlay.location.replaceAll('中关村校区', '村').replaceAll('通州校区', '通').replaceAll('苏州校区', '苏'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                              ),
+                            ),
+                          ],
+                        ),
                       ],
                     ],
                   ),

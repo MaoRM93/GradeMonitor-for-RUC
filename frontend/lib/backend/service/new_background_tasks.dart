@@ -13,12 +13,15 @@ import '../storage/feature_gates_storage.dart';
 import '../storage/notification_center.dart';
 import '../storage/settings_storage.dart';
 import '../storage/timetable_storage.dart';
+import 'activities/activity_background_monitor.dart';
 import 'activities/activity_service.dart';
 import 'activities/activity_store.dart';
 import 'activities/activity_transport.dart';
+import 'account_lifecycle_service.dart';
 import 'forwarder_service.dart';
 import 'new_background_scheduler.dart';
 import 'notification_service.dart';
+import 'schedule/schedule_coordinator.dart';
 import 'timetable/timetable.dart';
 
 /// 新的后台任务集合：构造时读取设置与开关，执行完自动释放网络资源。
@@ -41,8 +44,25 @@ class NewBackgroundTasks {
       return null;
     }
     if ((settings['work_mode'] ?? 'full') == 'view') return null;
+    AccountLifecycleService.instance.syncAccountIfUnset(account);
+    final sessionEpoch = AccountLifecycleService.instance.sessionEpoch;
+    final cacheEpoch = AccountLifecycleService.instance.cacheEpoch;
+
+    bool isContextValid() {
+      if (!AccountLifecycleService.instance.isValid(
+        sessionEpoch: sessionEpoch,
+        cacheEpoch: cacheEpoch,
+        expectedAccount: account,
+      )) {
+        return false;
+      }
+      final latest = SettingsStorage.loadSettings();
+      return (latest['username'] ?? '').toString().trim() == account &&
+          (latest['work_mode'] ?? 'full') != 'view';
+    }
 
     int? nextMinutes;
+    var scheduleSynced = false;
     void take(int minutes) {
       if (minutes <= 0) return;
       nextMinutes = nextMinutes == null
@@ -65,7 +85,10 @@ class NewBackgroundTasks {
           repository: repo,
           storage: storage,
           semesterId: resolvedSemester,
-          onNotify: (title, body, type) => _notify(title, body, type),
+          isValid: isContextValid,
+          onNotify: (title, body, type) {
+            if (isContextValid()) _notify(title, body, type);
+          },
         );
         final result = await task.trigger();
         if (result.status == 'auth_required') {
@@ -73,6 +96,12 @@ class NewBackgroundTasks {
           _log.warning('课表监控检测到会话失效，暂停自动轮询等待用户恢复');
         } else {
           take(result.nextIntervalMinutes);
+          if ((result.status == 'changed' ||
+                  result.status == 'unchanged' ||
+                  result.status == 'needs_review') &&
+              isContextValid()) {
+            scheduleSynced = true;
+          }
         }
       } catch (e) {
         _log.warning('课表监控任务执行异常：${e.runtimeType}');
@@ -86,39 +115,49 @@ class NewBackgroundTasks {
         account: account,
       );
       try {
-        // 仅当用户有订阅/提醒/已报活动时，才刷新官方只读数据并评估提醒。
         final subscription = service.readSubscription();
-        final hasInterest = subscription.reminderAids.isNotEmpty ||
-            subscription.joinedAids.isNotEmpty ||
-            !subscription.filter.isEmpty;
-        if (hasInterest) {
-          try {
-            final refreshed = await service.refreshAll(
-              maxPages: 1,
-              maxDetailFetches: 6,
-              includeMy: true,
-              includeScores: true,
-            );
-            service.writeCache(
-              ActivityCachedData(
-                activities: refreshed.activities,
-                myActivities: refreshed.myActivities,
-                scoreEntries: refreshed.scores.entries,
-                totalScore: refreshed.scores.totalAwarded,
-                savedAt: refreshed.at,
-              ),
-            );
-          } catch (e) {
-            _log.warning('活动监控拉取线上数据失败，回退本地评估：${e.runtimeType}');
-          }
-          final events = await service.runMonitorOnce(
+        var bgState = service.store.readBackgroundState();
+        final nowUtc = DateTime.now().toUtc();
+
+        if (subscription.newLectureEnabled) {
+          final res = await ActivityBackgroundMonitor.pollNewLectures(
+            service: service,
+            state: bgState,
             subscription: subscription,
-            now: DateTime.now(),
+            now: nowUtc,
           );
-          for (final event in events) {
-            _notify(event.title, event.body, 'activity');
+          if (!isContextValid()) return null;
+          bgState = res.state;
+          for (final n in res.notifications) {
+            _notify(n.title, n.body, n.kind);
           }
-          take(10);
+        }
+
+        if (bgState.waitlistItems.isNotEmpty) {
+          final res = await ActivityBackgroundMonitor.pollWaitlist(
+            service: service,
+            state: bgState,
+            now: nowUtc,
+          );
+          if (!isContextValid()) return null;
+          bgState = res.state;
+          for (final n in res.notifications) {
+            _notify(n.title, n.body, n.kind);
+          }
+        }
+
+        service.store.writeBackgroundState(bgState);
+
+        final candidates = <DateTime>[
+          if (subscription.newLectureEnabled && bgState.nextNewLectureAt != null)
+            bgState.nextNewLectureAt!,
+          if (bgState.waitlistItems.isNotEmpty && bgState.nextWaitlistAt != null)
+            bgState.nextWaitlistAt!,
+        ];
+        if (candidates.isNotEmpty) {
+          candidates.sort();
+          final diffMins = candidates.first.difference(nowUtc).inMinutes;
+          take(diffMins < 5 ? 5 : diffMins);
         }
       } catch (e) {
         _log.warning('活动监控任务执行异常：${e.runtimeType}');
@@ -127,6 +166,14 @@ class NewBackgroundTasks {
         try {
           service.close();
         } catch (_) {}
+      }
+    }
+
+    if (scheduleSynced && isContextValid()) {
+      try {
+        await ScheduleCoordinator.instance.syncAll(syncSucceeded: true);
+      } catch (e) {
+        _log.warning('后台同步日程快照与提醒失败：${e.runtimeType}');
       }
     }
 

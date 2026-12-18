@@ -13,6 +13,7 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     QrInputBridge.register(messenger: flutterViewController.engine.binaryMessenger, window: self)
+    ScheduleWidgetChannel.register(messenger: flutterViewController.engine.binaryMessenger)
     registerForDraggedTypes([.fileURL])
 
     super.awakeFromNib()

@@ -475,7 +475,14 @@ RegistrationInfo parseRegistrationInfo(Map<String, dynamic> decoded, {required S
     ...decoded,
   };
   final eligibility = _cleanText(_str(eligibilitySource, ['eligibility', 'qualification', 'limit']));
+  // 仅取与当前活动匹配的记录编号，不保留 regist 中的个人资料。
+  final recordId = regist is Map && regist['aid']?.toString() == aid
+      ? regist['id']?.toString()
+      : null;
   return RegistrationInfo(
+    registrationId: recordId != null && RegExp(r'^[1-9][0-9]*$').hasMatch(recordId)
+        ? recordId
+        : null,
     aid: aid,
     code: code,
     msg: msg,

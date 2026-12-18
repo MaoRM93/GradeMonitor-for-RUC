@@ -718,6 +718,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('经典概览'), findsOneWidget);
     expect(find.text('显示寒暑假学期'), findsOneWidget);
+    final enable = find.byKey(const ValueKey('flag-oobe-test_enable'));
+    final preview = find.byKey(const ValueKey('flag-oobe-test_immediate'));
+    await tester.ensureVisible(enable);
+    await tester.tap(enable);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(preview);
+    await tester.tap(preview);
+    await tester.pumpAndSettle();
+    expect(find.text('选择预览内容'), findsOneWidget);
+    await tester.tap(find.text('新版本介绍'));
+    await tester.pumpAndSettle();
+    expect(find.text('新功能一览'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(preview, findsOneWidget);
+    await tester.tap(enable);
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 
@@ -753,6 +770,13 @@ void main() {
       (tester.getCenter(versionText).dx - tester.getCenter(banner).dx).abs(),
       lessThan(2.0),
     );
+    final checkBtn = find.byKey(const ValueKey('settings_about_check_update_btn'));
+    expect(checkBtn, findsOneWidget);
+    final btnSize = tester.getSize(checkBtn);
+    expect(btnSize.width, greaterThanOrEqualTo(140));
+    expect(btnSize.height, greaterThanOrEqualTo(38));
+    final filledBtn = tester.widget<FilledButton>(checkBtn);
+    expect(filledBtn.style?.shape?.resolve(<WidgetState>{}), isA<StadiumBorder>());
     expect(tester.takeException(), isNull);
   });
 }

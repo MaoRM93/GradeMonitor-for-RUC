@@ -5,9 +5,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grademonitor/backend/service/timetable/timetable.dart';
 import 'package:grademonitor/backend/storage/app_prefs_storage.dart';
+import 'package:grademonitor/backend/storage/cache_storage.dart';
 import 'package:grademonitor/backend/storage/timetable_storage.dart';
 import 'package:grademonitor/core/theme/app_theme.dart';
+import 'package:grademonitor/core/service/nav_signal.dart';
 import 'package:grademonitor/core/service/ui_prefs_service.dart';
+import 'package:grademonitor/core/utils/semester_order.dart';
 import 'package:grademonitor/providers/timetable_provider.dart';
 import 'package:grademonitor/views/timetable/timetable.dart';
 import 'package:path/path.dart' as p;
@@ -127,14 +130,9 @@ class TestHarness {
     await controller.initialize(account: account);
   }
 
-  bool _disposed = false;
   Future<void> dispose() async {
-    if (!_disposed) {
-      _disposed = true;
-      try {
-        controller.dispose();
-      } catch (_) {}
-    }
+    // controller 由 ProviderScope 在组件树卸载时释放；此处不再手动 dispose，
+    // 否则下一个测试 runApp 卸载旧树时会二次 dispose 抛出 StateError。
     if (tmp.existsSync()) tmp.deleteSync(recursive: true);
   }
 }
@@ -186,7 +184,7 @@ void main() {
 
   setUp(() async {
     await UiPrefsService.writePref('timetable_view_mode', 'week');
-    await UiPrefsService.writeBoolPref('timetable_show_weekend', true);
+    await UiPrefsService.writePref('timetable_weekend_display', 'auto');
     await UiPrefsService.writeBoolPref('timetable_show_non_current', false);
     await UiPrefsService.writeBoolPref('timetable_show_lectures', true);
   });
@@ -224,14 +222,39 @@ void main() {
       final restored = TimetableController(storage: h.storage, clock: () => DateTime.utc(2026, 9, 9, 2, 0));
       addTearDown(restored.dispose);
       expect(restored.state.viewMode, TimetableViewMode.day);
-      // 周末/非本周/讲座开关
-      expect(h.controller.state.showWeekend, isTrue);
-      h.controller.toggleWeekend();
-      expect(h.controller.state.showWeekend, isFalse);
+      // 周末显示策略 / 非本周 / 讲座开关
+      expect(h.controller.state.weekendDisplay, WeekendDisplay.auto);
+      h.controller.setWeekendDisplay(WeekendDisplay.never);
+      expect(h.controller.state.weekendDisplay, WeekendDisplay.never);
+      expect(UiPrefsService.readPref('timetable_weekend_display'), 'never');
+      h.controller.setWeekendDisplay(WeekendDisplay.auto);
       h.controller.toggleNonCurrentWeek();
       expect(h.controller.state.showNonCurrentWeek, isTrue);
       h.controller.toggleLectures();
       expect(h.controller.state.showLectures, isFalse);
+    });
+
+    test('旧周末开关迁移为三态策略：true → auto，false → never', () async {
+      // 清空新键（空串按"未设置"处理），让迁移逻辑读旧布尔键。
+      await UiPrefsService.writePref('timetable_weekend_display', '');
+      await UiPrefsService.writeBoolPref('timetable_show_weekend', true);
+      final on = TimetableController(
+        storage: const TimetableStorage(),
+        clock: () => DateTime.utc(2026, 9, 9, 2, 0),
+      );
+      addTearDown(on.dispose);
+      expect(on.state.weekendDisplay, WeekendDisplay.auto);
+      expect(UiPrefsService.readPref('timetable_weekend_display'), 'auto');
+
+      await UiPrefsService.writePref('timetable_weekend_display', '');
+      await UiPrefsService.writeBoolPref('timetable_show_weekend', false);
+      final off = TimetableController(
+        storage: const TimetableStorage(),
+        clock: () => DateTime.utc(2026, 9, 9, 2, 0),
+      );
+      addTearDown(off.dispose);
+      expect(off.state.weekendDisplay, WeekendDisplay.never);
+      expect(UiPrefsService.readPref('timetable_weekend_display'), 'never');
     });
 
     test('切换账号清空旧状态不串页；重新选择学期读缓存', () async {
@@ -280,15 +303,21 @@ void main() {
   });
 
   group('周视图与日视图渲染', () {
-    testWidgets('桌面首页一屏展示整周纯文本课表', (tester) async {
+    testWidgets('桌面首页一屏展示整周紧凑课表', (tester) async {
       const width = 1000.0;
       const height = 340.0;
       await tester.binding.setSurfaceSize(const Size(width, height));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final courses = [
         for (var day = 1; day <= 7; day++)
-          for (var session = 0; session < 5; session++)
-            makeCourse(id: '$day-$session', name: '课程 $day-$session', weekday: day, weeks: {1}),
+          makeCourse(
+            id: 'd$day',
+            name: '课程 $day',
+            weekday: day,
+            startHour: 8 + day,
+            endHour: 9 + day,
+            weeks: {1},
+          ),
       ];
       final harness = TestHarness.create(account: 'userA', snapshot: buildSnapshot(courses: courses));
       addTearDown(harness.dispose);
@@ -298,11 +327,17 @@ void main() {
         section: const TimetableSection(plainTable: true),
       ));
       await tester.pumpAndSettle();
-      final table = tester.getRect(find.byType(Table));
-      expect(table.right, lessThanOrEqualTo(width));
-      expect(table.bottom, lessThanOrEqualTo(height));
-      expect(find.textContaining('课程 7-4'), findsOneWidget);
-      expect(find.byType(CourseBlock), findsNothing);
+      // 旧版细线表格已废弃，首页改用与整页一致的课程色块。
+      expect(find.byType(Table), findsNothing);
+      expect(find.byType(CourseBlock), findsNWidgets(7));
+      for (final block in find.byType(CourseBlock).evaluate()) {
+        final rect = tester.getRect(find.byWidget(block.widget));
+        expect(rect.right, lessThanOrEqualTo(width));
+        expect(rect.left, greaterThanOrEqualTo(0));
+      }
+      // 周末有课，auto 策略下七天全显示
+      expect(find.text('周六'), findsOneWidget);
+      expect(find.text('周日'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -361,7 +396,7 @@ void main() {
       final semester = find.byTooltip('选择学期');
       final add = find.byTooltip('添加日程');
       final week = find.text('第1周');
-      final refresh = find.byTooltip('刷新课表');
+      final refresh = find.byTooltip('从教务系统同步课表');
       expect(tester.getCenter(semester).dy, closeTo(tester.getCenter(week).dy, 2));
       expect(tester.getCenter(add).dy, closeTo(tester.getCenter(week).dy, 2));
       expect(tester.getCenter(week).dy, closeTo(tester.getCenter(refresh).dy, 2));
@@ -401,15 +436,17 @@ void main() {
       expect(find.text('数据结构'), findsWidgets);
       expect(find.text('高等数学'), findsOneWidget);
       expect(find.text('第 1 周'), findsOneWidget);
+      expect(find.text('本周'), findsOneWidget);
       expect(find.byTooltip('上一周'), findsOneWidget);
       expect(find.byTooltip('下一周'), findsOneWidget);
-      expect(find.byTooltip('回到今天'), findsOneWidget);
-      expect(find.byTooltip('刷新课表'), findsOneWidget);
-      expect(find.byTooltip('更多'), findsOneWidget);
+      expect(find.byTooltip('从教务系统同步课表'), findsOneWidget);
+      expect(find.byTooltip('视图'), findsOneWidget);
+      // 已在本周时不出现"回到本周"
+      expect(find.text('回到本周'), findsNothing);
       expect(find.byIcon(Icons.chevron_left_rounded), findsOneWidget);
       expect(find.byIcon(Icons.chevron_right_rounded), findsOneWidget);
-      expect(find.byIcon(Icons.today_rounded), findsOneWidget);
-      expect(find.byIcon(Icons.more_horiz_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.school_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.sync_rounded), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -423,6 +460,8 @@ void main() {
       await tester.pumpWidget(wrapSection(controller: h.controller, width: 1280, height: 800));
       await tester.pumpAndSettle();
       expect(find.text('第 3 周'), findsOneWidget);
+      expect(find.text('本周'), findsNothing);
+      expect(find.text('回到本周'), findsOneWidget);
       await tester.tap(find.byTooltip('上一周'));
       await tester.pumpAndSettle();
       expect(h.controller.state.selectedWeek, 2);
@@ -430,10 +469,12 @@ void main() {
       await tester.tap(find.byTooltip('下一周'));
       await tester.pumpAndSettle();
       expect(h.controller.state.selectedWeek, 3);
-      await tester.tap(find.byTooltip('回到今天'));
+      await tester.tap(find.text('回到本周'));
       await tester.pumpAndSettle();
       expect(h.controller.state.selectedWeek, 1);
       expect(find.text('第 1 周'), findsOneWidget);
+      expect(find.text('回到本周'), findsNothing);
+      expect(find.text('本周'), findsOneWidget);
     });
 
     testWidgets('点击课程块弹出详情弹层（含教学班/周次/教师/助教/教室）', (tester) async {
@@ -564,18 +605,67 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('周末有课时即使关闭显示周末也不静默隐藏', (tester) async {
-      final courses = [
-        makeCourse(id: 'w', name: '周六实验', weekday: 6, weeks: {1}),
-      ];
-      final h = TestHarness.create(account: 'userA', snapshot: buildSnapshot(courses: courses));
+    testWidgets('周末无课时自动隐藏', (tester) async {
+      final h = TestHarness.create(account: 'userA', snapshot: buildSnapshot());
       addTearDown(h.dispose);
       await h.init('userA');
-      await tester.binding.runAsync(() async => h.controller.toggleWeekend());
-      expect(h.controller.state.showWeekend, isFalse);
       await tester.pumpWidget(wrapSection(controller: h.controller));
       await tester.pumpAndSettle();
+      expect(find.text('周五'), findsOneWidget);
+      expect(find.text('周六'), findsNothing);
+      expect(find.text('周日'), findsNothing);
+      expect(find.byType(CourseBlock), findsNWidgets(3));
+    });
+
+    testWidgets('仅周六有课时只补出周六', (tester) async {
+      final h = TestHarness.create(
+        account: 'userA',
+        snapshot: buildSnapshot(courses: [
+          makeCourse(id: 'w', name: '周六实验', weekday: 6, weeks: {1}),
+        ]),
+      );
+      addTearDown(h.dispose);
+      await h.init('userA');
+      await tester.pumpWidget(wrapSection(controller: h.controller));
+      await tester.pumpAndSettle();
+      expect(find.text('周六'), findsOneWidget);
+      expect(find.text('周日'), findsNothing);
       expect(find.text('周六实验'), findsOneWidget);
+    });
+
+    testWidgets('今天在周日且无课时仍显示周日列', (tester) async {
+      final h = TestHarness.create(
+        account: 'userA',
+        snapshot: buildSnapshot(courses: [
+          makeCourse(id: 'a', name: '周一课', weekday: 1, weeks: {1}),
+        ]),
+        // 北京时间 2026-09-13 周日 10:00
+        clock: () => DateTime.utc(2026, 9, 13, 2, 0),
+      );
+      addTearDown(h.dispose);
+      await h.init('userA');
+      await tester.pumpWidget(wrapSection(controller: h.controller));
+      await tester.pumpAndSettle();
+      expect(find.text('周日'), findsOneWidget);
+      expect(find.text('周六'), findsNothing);
+    });
+
+    testWidgets('周末策略选择始终隐藏后不再补出周末列', (tester) async {
+      final h = TestHarness.create(
+        account: 'userA',
+        snapshot: buildSnapshot(courses: [
+          makeCourse(id: 'w', name: '周六实验', weekday: 6, weeks: {1}),
+        ]),
+      );
+      addTearDown(h.dispose);
+      await h.init('userA');
+      await tester.binding.runAsync(
+        () async => h.controller.setWeekendDisplay(WeekendDisplay.never),
+      );
+      await tester.pumpWidget(wrapSection(controller: h.controller));
+      await tester.pumpAndSettle();
+      expect(find.text('周六'), findsNothing);
+      expect(find.text('周六实验'), findsNothing);
     });
 
     testWidgets('全屏状态隐藏非课表元素并显示退出全屏', (tester) async {
@@ -589,7 +679,7 @@ void main() {
         section: TimetableSection(isFullscreen: true, onToggleFullscreen: () => toggled++),
       ));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('更多'));
+      await tester.tap(find.byTooltip('视图'));
       await tester.pumpAndSettle();
       expect(find.text('退出全屏'), findsOneWidget);
       await tester.tap(find.text('退出全屏'));
@@ -728,6 +818,220 @@ void main() {
       );
       AppPrefsStorage.write(AppPrefsStorage.timetableShowVacationSemesters, true);
       expect(visibleTimetableSemesters(semesters).length, 4);
+
+      const legacySemesters = <Semester>[
+        Semester(id: '2021-2022-1', name: '2021-2022学年秋季学期'),
+        Semester(id: '2020-2021-2', name: '2020-2021学年春季学期'),
+        Semester(id: '2020-2021-1', name: '2020-2021学年秋季学期'),
+        Semester(id: '2019-2020-3', name: '2019-2020学年国际小学期'),
+      ];
+      expect(
+        visibleTimetableSemesters(legacySemesters).map((s) => s.id).toList(),
+        <String>['2021-2022-1'],
+      );
+    });
+
+    testWidgets('移动端日视图新增日程卡片风格与课程完全一致，无多余文案和设计', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final course = makeCourse(
+        id: 'c1',
+        name: '高等数学',
+        weekday: 3,
+        startHour: 8,
+        startMinute: 0,
+        endHour: 9,
+        endMinute: 40,
+        classroom: '明德301',
+        weeks: {1},
+      );
+      final h = TestHarness.create(
+        account: 'userA',
+        snapshot: buildSnapshot(courses: [course]),
+        // 2026-09-09 周三 北京时间 10:00（覆盖日程进行中状态）
+        clock: () => DateTime.utc(2026, 9, 9, 2, 0),
+      );
+      addTearDown(h.dispose);
+      await h.init('userA');
+      h.controller.setViewMode(TimetableViewMode.day);
+      await tester.binding.runAsync(() async {
+        h.controller.addCustomItem(
+          title: '小组讨论',
+          start: wallDateTime(2026, 9, 9, 9, 50),
+          end: wallDateTime(2026, 9, 9, 11, 20),
+          location: '图书馆研讨室',
+          weeks: const <int>[1],
+        );
+      });
+      await tester.pumpWidget(wrapSection(controller: h.controller, width: 390, height: 700));
+      await tester.pumpAndSettle();
+
+      final dayView = find.byType(TimetableDayView);
+      expect(find.descendant(of: dayView, matching: find.text('小组讨论')), findsOneWidget);
+      expect(find.descendant(of: dayView, matching: find.text('图书馆研讨室')), findsOneWidget);
+      // 不得出现日程图标、“进行中”徽标或装饰边框
+      expect(find.descendant(of: dayView, matching: find.byIcon(Icons.event_note_rounded)), findsNothing);
+      expect(find.descendant(of: dayView, matching: find.text('进行中')), findsNothing);
+      final borderedContainers = find.descendant(
+        of: dayView,
+        matching: find.byWidgetPredicate((w) {
+          if (w is! Container || w.decoration is! BoxDecoration) return false;
+          return (w.decoration! as BoxDecoration).border != null;
+        }),
+      );
+      expect(borderedContainers, findsNothing);
+
+      // 与课程卡片一致的纵向时间箭头与地点图标
+      expect(find.descendant(of: dayView, matching: find.byIcon(Icons.arrow_downward_rounded)), findsNWidgets(2));
+      expect(find.descendant(of: dayView, matching: find.byIcon(Icons.location_on_outlined)), findsNWidgets(2));
+      expect(find.descendant(of: dayView, matching: find.text('09:50')), findsOneWidget);
+      expect(find.descendant(of: dayView, matching: find.text('11:20')), findsOneWidget);
+
+      // 卡片外层 Material 圆角与课程卡完全一致（14）
+      final materials = tester.widgetList<Material>(
+        find.descendant(of: dayView, matching: find.byType(Material)),
+      ).where((m) => m.borderRadius == BorderRadius.circular(14)).toList();
+      expect(materials.length, 2);
+
+      // 点击仍可打开编辑日程弹窗
+      await tester.tap(find.text('小组讨论'));
+      await tester.pumpAndSettle();
+      expect(find.byType(CustomScheduleDialog), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('日视图切换日期或切到其他学期后，回到今天会回到今天与当前学期，且弹出菜单启用抗锯齿裁剪', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 760));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final h = TestHarness.create(account: 'userA', snapshot: buildSnapshot());
+      addTearDown(h.dispose);
+      // 预先缓存另一学期与有序学期列表
+      h.storage.saveSemesters('userA', const [
+        Semester(id: '2025-2026-1', name: '2025-2026学年秋季学期'),
+        Semester(id: '2025-2026-3', name: '2025-2026学年国际小学期'),
+        Semester(id: '2025-2026-2', name: '2025-2026学年春季学期'),
+        Semester(id: '2026-2027-1', name: '2026-2027学年秋季学期'),
+      ]);
+      h.storage.saveEntry(
+        'userA',
+        '2025-2026-2',
+        TimetableCacheEntry(
+          snapshot: TimetableSnapshot(
+            semesterId: '2025-2026-2',
+            semesterName: '2025-2026学年春季学期',
+            courses: const <TimetableCourse>[],
+            fetchedAt: DateTime.utc(2026, 3, 1),
+            confirmedEmpty: true,
+            weekStartDate: DateTime.utc(2026, 3, 2),
+            teachingWeekCount: 16,
+          ),
+        ),
+      );
+      await h.init('userA');
+
+      // 合并后学期列表严格遵循：新学年在上、每学年国际小学期 > 春季 > 秋季
+      expect(
+        h.controller.state.semesters.map((s) => s.id).toList(),
+        <String>['2026-2027-1', '2025-2026-3', '2025-2026-2', '2025-2026-1'],
+      );
+      expect(
+        SemesterOrder.sortDesc(const [
+          '2024-2025学年秋季学期',
+          '2025-2026学年秋季学期',
+          '2024-2025学年国际小学期',
+          '2025-2026学年国际小学期',
+          '2024-2025学年春季学期',
+          '2025-2026学年春季学期',
+        ]),
+        <String>[
+          '2025-2026学年国际小学期',
+          '2025-2026学年春季学期',
+          '2025-2026学年秋季学期',
+          '2024-2025学年国际小学期',
+          '2024-2025学年春季学期',
+          '2024-2025学年秋季学期',
+        ],
+      );
+
+      h.controller.setViewMode(TimetableViewMode.day);
+      await tester.pumpWidget(wrapSection(controller: h.controller, width: 390, height: 760));
+      await tester.pumpAndSettle();
+
+      // 工具栏所有 PopupMenuButton 均配置 Clip.antiAlias 防止点按高亮溢出圆角
+      for (final menu in tester.widgetList<PopupMenuButton<String>>(find.byType(PopupMenuButton<String>))) {
+        expect(menu.clipBehavior, Clip.antiAlias);
+      }
+
+      // 今天是 2026-09-09（周三，索引 2）；点选周一（索引 0）后仍停留在第 1 周
+      expect(find.text('高等数学'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('timetable-weekday-0')));
+      await tester.pumpAndSettle();
+      expect(find.text('数据结构'), findsOneWidget);
+      expect(find.text('高等数学'), findsNothing);
+
+      // 在当前周内点“回到今天”，日视图必须跳回周三（今天）
+      await tester.tap(find.byTooltip('回到今天'));
+      await tester.pumpAndSettle();
+      expect(find.text('高等数学'), findsOneWidget);
+      expect(find.text('数据结构'), findsNothing);
+
+      // 切换到旧学期后点“回到今天”，应切回包含今天的当前学期及第 1 周
+      h.controller.selectSemester('2025-2026-2');
+      await tester.pumpAndSettle();
+      expect(h.controller.state.selectedSemesterId, '2025-2026-2');
+      await tester.tap(find.byTooltip('回到今天'));
+      await tester.pumpAndSettle();
+      expect(h.controller.state.selectedSemesterId, '2026-2027-1');
+      expect(h.controller.state.selectedWeek, 1);
+      expect(find.text('高等数学'), findsOneWidget);
+    });
+
+    testWidgets('从桌面小组件深链点击自定义日程先打开查看弹层，点编辑后进入编辑框', (tester) async {
+      final h = TestHarness.create(account: 'userA', snapshot: buildSnapshot());
+      addTearDown(h.dispose);
+      await h.init('userA');
+      final custom = CustomScheduleItem(
+        id: 'custom_dl_1',
+        title: '组会汇报',
+        start: DateTime(2026, 9, 9, 15, 0),
+        end: DateTime(2026, 9, 9, 16, 30),
+        location: '明德楼402',
+        note: '准备 PPT',
+      );
+      h.controller.saveCustomItem(custom);
+
+      // 深链消费要求已登录账号，桌面小组件场景下账号由启动流程写入。
+      CacheStorage.setActiveAccount('userA');
+      addTearDown(() => CacheStorage.setActiveAccount(null));
+
+      await tester.pumpWidget(wrapSection(controller: h.controller, width: 390, height: 844));
+      await tester.pumpAndSettle();
+
+      requestScheduleDeepLink(
+        const ScheduleDeepLinkTarget(
+          route: 'custom',
+          id: 'custom_dl_1',
+          dateIso: '2026-09-09',
+          teachingWeek: 1,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 先弹出只读查看弹层（复用课程详情结构），不直接进入编辑框
+      expect(find.byType(CustomScheduleDetailSheet), findsOneWidget);
+      expect(find.byType(CustomScheduleDialog), findsNothing);
+      expect(find.text('日期'), findsOneWidget);
+      expect(find.text('时间'), findsOneWidget);
+      expect(find.text('明德楼402'), findsOneWidget);
+      expect(find.text('准备 PPT'), findsOneWidget);
+      expect(find.byKey(const ValueKey('custom_schedule_detail_edit_button')), findsOneWidget);
+
+      // 点击“编辑”按钮后关闭查看弹层并打开编辑对话框
+      await tester.tap(find.byKey(const ValueKey('custom_schedule_detail_edit_button')));
+      await tester.pumpAndSettle();
+      expect(find.byType(CustomScheduleDetailSheet), findsNothing);
+      expect(find.byType(CustomScheduleDialog), findsOneWidget);
+      expect(find.text('编辑日程'), findsOneWidget);
     });
   });
 }

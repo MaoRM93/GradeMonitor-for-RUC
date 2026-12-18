@@ -63,6 +63,7 @@ class TimetableMonitorTask {
   final int intervalMinutes;
   final int calendarRefreshHours;
   final TimetableSnapshotFetcher? fetchOverride;
+  final bool Function()? isValid;
 
   TimetableMonitorTask({
     required this.account,
@@ -74,6 +75,7 @@ class TimetableMonitorTask {
     this.intervalMinutes = defaultIntervalMinutes,
     this.calendarRefreshHours = calendarIntervalHours,
     this.fetchOverride,
+    this.isValid,
   })  : storage = storage ?? TimetableStorage(),
         clock = clock ?? DateTime.now;
 
@@ -122,6 +124,16 @@ class TimetableMonitorTask {
       }
       if (targetSemester == null || targetSemester.isEmpty) {
         final semesters = await repository.fetchSemesters();
+        if (isValid != null && !isValid!()) {
+          return TimetableTaskResult(
+            ok: false,
+            status: 'cancelled',
+            checkedAt: now,
+            nextIntervalMinutes: intervalMinutes,
+            nextPollIntervalMinutes: intervalMinutes,
+            skipped: true,
+          );
+        }
         if (semesters.isEmpty) {
           return TimetableTaskResult(
             ok: false,
@@ -146,6 +158,16 @@ class TimetableMonitorTask {
               targetSemester,
               semesterName: resolvedName,
             );
+      if (isValid != null && !isValid!()) {
+        return TimetableTaskResult(
+          ok: false,
+          status: 'cancelled',
+          checkedAt: now,
+          nextIntervalMinutes: intervalMinutes,
+          nextPollIntervalMinutes: intervalMinutes,
+          skipped: true,
+        );
+      }
       final normalizedSnapshot = snapshot.semesterName.isEmpty || snapshot.semesterName == snapshot.semesterId
           ? snapshot.copyWith(semesterName: resolvedName)
           : snapshot;

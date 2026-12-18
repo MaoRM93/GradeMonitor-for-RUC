@@ -8,7 +8,7 @@ class SectionSwitch<T> extends StatelessWidget {
     required this.sections,
     required this.selected,
     required this.onSelected,
-    this.expand = false,
+    this.expand = true,
     this.scrollable = false,
   });
 
@@ -23,6 +23,11 @@ class SectionSwitch<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final dark = cs.brightness == Brightness.dark;
+    final trackColor = Color.alphaBlend(
+      (dark ? Colors.white : cs.primary).withValues(alpha: dark ? .07 : .055),
+      cs.surface,
+    );
     final row = Row(
       mainAxisSize: expand && !scrollable ? MainAxisSize.max : MainAxisSize.min,
       children: [
@@ -48,9 +53,10 @@ class SectionSwitch<T> extends StatelessWidget {
       ],
     );
     final bar = Container(
+      width: expand && !scrollable ? double.infinity : null,
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: AppShape.insetFill(cs),
+        color: trackColor,
         borderRadius: BorderRadius.circular(999),
       ),
       child: row,
@@ -69,9 +75,34 @@ class SectionSwitch<T> extends StatelessWidget {
   }) {
     final cs = Theme.of(context).colorScheme;
     final active = tab == selected;
-    final horizontal = expanded ? 3.0 : (dense ? 6.0 : 18.0);
-    final gap = dense ? 3.0 : (expanded ? 4.0 : 6.0);
+    final horizontal = expanded ? 6.0 : (dense ? 6.0 : 18.0);
+    final gap = dense ? 3.0 : (expanded ? 5.0 : 6.0);
     final fontSize = dense ? 13.0 : 14.0;
+    final labelRow = Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(
+          icon,
+          size: dense ? 14 : 16,
+          color: active ? cs.primary : cs.onSurface.withValues(alpha: .6),
+        ),
+        SizedBox(width: gap),
+        Text(
+          label,
+          maxLines: 1,
+          softWrap: false,
+          style: TextStyle(
+            fontFamily: AppTheme.sansFontFamily,
+            fontSize: fontSize,
+            fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+            color: active
+                ? cs.primary
+                : cs.onSurface.withValues(alpha: .7),
+          ),
+        ),
+      ],
+    );
     return Material(
       color: active ? cs.primary.withValues(alpha: .12) : Colors.transparent,
       borderRadius: BorderRadius.circular(999),
@@ -80,48 +111,14 @@ class SectionSwitch<T> extends StatelessWidget {
         borderRadius: BorderRadius.circular(999),
         child: Padding(
           padding: EdgeInsets.symmetric(horizontal: horizontal, vertical: 9),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                icon,
-                size: dense ? 14 : 16,
-                color: active ? cs.primary : cs.onSurface.withValues(alpha: .6),
-              ),
-              SizedBox(width: gap),
-              if (expanded)
-                Flexible(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: AppTheme.sansFontFamily,
-                      fontSize: fontSize,
-                      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                      color: active
-                          ? cs.primary
-                          : cs.onSurface.withValues(alpha: .7),
-                    ),
+          child: expanded
+              ? Center(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: labelRow,
                   ),
                 )
-              else
-                Text(
-                  label,
-                  maxLines: 1,
-                  softWrap: false,
-                  style: TextStyle(
-                    fontFamily: AppTheme.sansFontFamily,
-                    fontSize: fontSize,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                    color: active
-                        ? cs.primary
-                        : cs.onSurface.withValues(alpha: .7),
-                  ),
-                ),
-            ],
-          ),
+              : labelRow,
         ),
       ),
     );

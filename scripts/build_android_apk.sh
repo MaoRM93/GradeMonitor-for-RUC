@@ -76,8 +76,23 @@ if [ ! -f "$SRC_APK" ]; then
   exit 1
 fi
 
+# 全平台统一命名规范：
+#   GradeMonitor_xxx.x.x.xxx_<OS>_<Platform>.dmg/exe/apk
+#   默认按 APK 内 ABI 自动判定（多架构为 Universal，单 arm64-v8a 为 arm64），可通过 GM_ARCH 覆盖。
+DETECTED_ARCH="Universal"
+ABI_COUNT="$(unzip -Z1 "$SRC_APK" 'lib/*/libflutter.so' 2>/dev/null | wc -l | tr -d '[:space:]')"
+if [ "$ABI_COUNT" = "1" ]; then
+  ONLY_ABI="$(unzip -Z1 "$SRC_APK" 'lib/*/libflutter.so' 2>/dev/null | head -n 1)"
+  case "$ONLY_ABI" in
+    lib/arm64-v8a/*) DETECTED_ARCH="arm64" ;;
+    lib/x86_64/*) DETECTED_ARCH="x64" ;;
+    lib/armeabi-v7a/*) DETECTED_ARCH="arm32" ;;
+  esac
+fi
+ARCH="${GM_ARCH:-$DETECTED_ARCH}"
+
 mkdir -p "$DIST_DIR"
-OUT_APK="$DIST_DIR/GradeMonitor_${VERSION_NAME}_Android.apk"
+OUT_APK="$DIST_DIR/GradeMonitor_${VERSION_NAME}_Android_${ARCH}.apk"
 if [ -d "$HOME/Desktop" ]; then
   DESKTOP_DIR="$HOME/Desktop"
 elif [ -d "/Users/${USER:-admin}/Desktop" ]; then
@@ -85,7 +100,7 @@ elif [ -d "/Users/${USER:-admin}/Desktop" ]; then
 else
   DESKTOP_DIR="/Users/admin/Desktop"
 fi
-DESKTOP_APK="$DESKTOP_DIR/GradeMonitor_${VERSION_NAME}_Android.apk"
+DESKTOP_APK="$DESKTOP_DIR/GradeMonitor_${VERSION_NAME}_Android_${ARCH}.apk"
 cp -f "$SRC_APK" "$OUT_APK"
 if [ -d "$DESKTOP_DIR" ]; then
   cp -f "$SRC_APK" "$DESKTOP_APK"

@@ -185,3 +185,26 @@
 5. 交付桌面导入、移动相机与相册、官方签到跳转。原生报名退报及原生签到分别验证、独立上线。
 
 每阶段保留独立回退路径。未核实的真实接口不阻塞模拟界面开发，也不得作为已完成功能默认开放。
+
+## 9. 发布包命名规范（全平台强制）
+
+所有平台的安装包产物（输出到桌面与 `dist/`、上传到 GitHub Release / CNB）必须严格遵循以下格式：
+
+```text
+GradeMonitor_<Version>_<OS>_<Platform>.<ext>
+```
+
+- `<Version>`：四段式版本号 `xxx.x.x.xxx`（与 `frontend/pubspec.yaml` 中 `X.Y.Z+B` 对应为 `X.Y.Z.B`，例如 `111.0.0.134`）。
+- `<OS>`：目标系统名称，如 `Android`、`macOS`、`Windows`。
+- `<Platform>`：目标架构/平台标识，如 `arm64`、`x64`、`Universal`（多架构通用包统一为 `Universal`）。
+- `<ext>`：安装包后缀，对应 `.dmg`、`.exe`、`.apk`（macOS 应用内自动更新压缩包为 `.zip`）。
+
+示例：
+- `GradeMonitor_111.0.0.134_macOS_Universal.dmg`（或单架构 `arm64`/`x64`）
+- `GradeMonitor_111.0.0.134_Android_Universal.apk`（或单架构 `arm64`）
+- `GradeMonitor_111.0.0.134_Windows_x64.exe`
+
+注意：
+1. 各字段之间**必须使用下划线 `_`** 连接，禁止使用连字符 `-` 或额外前缀（如 `Ver.`）。
+2. `scripts/build_dmg.sh`、`scripts/build_android_apk.sh`、`scripts/build_windows.ps1` 已自动按此规范生成文件名。
+3. 打包 macOS `.dmg` 时必须保留背景图（`scripts/dmg_background.png`）与 `Applications` 快捷方式（使用 `scripts/build_dmg.sh`）。

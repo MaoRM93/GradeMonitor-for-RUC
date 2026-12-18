@@ -19,7 +19,8 @@ DefaultDirName={localappdata}\Programs\GradeMonitor
 DefaultGroupName=GradeMonitor
 DisableProgramGroupPage=yes
 OutputDir=..\dist
-OutputBaseFilename=GradeMonitor_Ver.109.0.0.214_setup
+; 全平台统一命名规范：GradeMonitor_xxx.x.x.xxx_<OS>_<Platform>.dmg/exe/apk
+OutputBaseFilename=GradeMonitor_109.0.0.214_Windows_x64
 SetupIconFile=..\frontend\assets\app_icon.ico
 UninstallDisplayIcon={app}\grademonitor.exe
 Compression=lzma2

@@ -7,7 +7,7 @@
 
         1. flutter build windows --release
         2. python .data\prepare_staging.py   （前端 + backend + 便携运行时 + VC 运行库 → .data\staging）
-        3. ISCC.exe .data\setup.iss          （产出 dist\GradeMonitor_Ver.x.y.z_setup.exe）
+        3. ISCC.exe .data\setup.iss          （产出 dist\GradeMonitor_xxx.x.x.xxx_Windows_x64.exe）
 
     runtime\tools（便携 Python）不存在时会自动调用 prepare_runtime_windows.ps1
     生成；已有则跳过（除非传 -RebuildRuntime）。
@@ -163,10 +163,11 @@ if ($SkipInstaller) {
     }
     if (-not $iscc) { Fail '未找到 Inno Setup 6 的 ISCC.exe，请先安装 Inno Setup 6' }
 
-    & $iscc $Iss
+    $expectedName = "GradeMonitor_{0}_Windows_x64" -f $winVer
+    & $iscc "/F$expectedName" $Iss
     if ($LASTEXITCODE -ne 0) { Fail 'ISCC 编译失败' }
 
-    $expected = Join-Path $DistDir ("GradeMonitor_Ver.{0}_setup.exe" -f $winVer)
+    $expected = Join-Path $DistDir ($expectedName + ".exe")
     if (Test-Path -LiteralPath $expected) {
         $mb = (Get-Item -LiteralPath $expected).Length / 1MB
         Write-Ok ("安装包: {0} ({1:N1} MB)" -f $expected, $mb)

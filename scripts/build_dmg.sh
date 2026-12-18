@@ -8,10 +8,11 @@
 # 例：
 #   ./scripts/build_dmg.sh ~/Desktop/GradeMonitor.app 108.0.0.114
 #
-# 产物：~/Desktop/GradeMonitor_<版本号>_macOS_<架构>.dmg
-#       例：GradeMonitor_108.0.0.114_macOS_arm64.dmg
+# 产物：~/Desktop/GradeMonitor_<版本号>_macOS_<Platform>.dmg
+#       例：GradeMonitor_111.0.0.134_macOS_Universal.dmg
 #
-# 命名规范（自 114 起生效）：Name_Version_System_Architecture.<ext>
+# 全平台统一命名规范：
+#   GradeMonitor_xxx.x.x.xxx_<OS, like Android, macOS, Windows>_<Platform, like arm64, x64, Universal>.dmg/exe/apk
 #   - 分隔符为下划线，不是连字符
 #   - 该文件名会被直接当作 GitHub Release 资产名，而客户端
 #     UpdateVerifier.selectForAsset() 按【资产名严格相等】匹配签名清单，
@@ -19,8 +20,8 @@
 #   - 签名时用本脚本打印的路径即可（basename 已是资产名）。
 #
 # 架构标识可用环境变量覆盖：
-#   GM_ARCH=x86_64 ./scripts/build_dmg.sh ...
-#   默认 arm64（与历史资产名保持一致；产物本身是 universal 二进制）。
+#   GM_ARCH=arm64 ./scripts/build_dmg.sh ...
+#   默认按可执行文件实际架构自动判定（同时含 arm64 与 x86_64 时为 Universal）。
 #
 # 窗口布局由一个隐藏的 .DS_Store 承载：Finder 第一次打开挂载的镜像时
 # 就是"App 在左、Applications 在右、中间箭头"的样子，用户只需拖一次。
@@ -29,8 +30,27 @@ set -euo pipefail
 
 APP_PATH="${1:?用法: build_dmg.sh <app路径> <版本号> [输出路径]}"
 VERSION="${2:?缺少版本号}"
-ARCH="${GM_ARCH:-arm64}"
-OUT_PATH="${3:-$HOME/Desktop/GradeMonitor_${VERSION}_macOS_${ARCH}.dmg}"
+APP_NAME_CHECK="$(basename "$APP_PATH" .app)"
+DETECTED_ARCH="Universal"
+if [[ -f "$APP_PATH/Contents/MacOS/$APP_NAME_CHECK" ]]; then
+  ARCHS_RAW="$(lipo -archs "$APP_PATH/Contents/MacOS/$APP_NAME_CHECK" 2>/dev/null || true)"
+  if [[ "$ARCHS_RAW" == *"arm64"* && "$ARCHS_RAW" == *"x86_64"* ]]; then
+    DETECTED_ARCH="Universal"
+  elif [[ "$ARCHS_RAW" == *"arm64"* ]]; then
+    DETECTED_ARCH="arm64"
+  elif [[ "$ARCHS_RAW" == *"x86_64"* ]]; then
+    DETECTED_ARCH="x64"
+  fi
+fi
+ARCH="${GM_ARCH:-$DETECTED_ARCH}"
+if [[ -d "$HOME/Desktop" ]]; then
+  DESKTOP_DIR="$HOME/Desktop"
+elif [[ -d "/Users/${USER:-admin}/Desktop" ]]; then
+  DESKTOP_DIR="/Users/${USER:-admin}/Desktop"
+else
+  DESKTOP_DIR="/Users/admin/Desktop"
+fi
+OUT_PATH="${3:-$DESKTOP_DIR/GradeMonitor_${VERSION}_macOS_${ARCH}.dmg}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -186,8 +206,13 @@ hdiutil detach "$ACTUAL_MOUNT" -force -quiet
 sleep 1
 
 echo "==> 压缩为最终 DMG"
+mkdir -p "$(dirname "$OUT_PATH")"
 rm -f "$OUT_PATH"
 hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$OUT_PATH" >/dev/null
+mkdir -p "$PROJECT_ROOT/dist"
+if [[ "$OUT_PATH" != "$PROJECT_ROOT/dist/$(basename "$OUT_PATH")" ]]; then
+  cp -f "$OUT_PATH" "$PROJECT_ROOT/dist/$(basename "$OUT_PATH")"
+fi
 
 SIZE="$(stat -f%z "$OUT_PATH")"
 SHA="$(shasum -a 256 "$OUT_PATH" | awk '{print $1}')"

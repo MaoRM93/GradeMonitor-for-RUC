@@ -15,9 +15,14 @@
 """
 
 import os
+import shutil
+import subprocess
 import sys
 
-from PIL import Image
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
 
 # 画布尺寸（= Finder 窗口的**内容区**尺寸，必须与 build_dmg.sh 的 WIN_W/WIN_H 一致）
 W, H = 700, 525
@@ -26,14 +31,30 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(SCRIPT_DIR, "dmg_background.png")
 
 
-def build(scale: int) -> Image.Image:
-    """把设计稿缩放到目标尺寸。"""
+def build_with_pil(out_dir: str) -> None:
+    """使用 PIL 缩放到目标尺寸。"""
     src = Image.open(SOURCE).convert("RGB")
-    size = (W * scale, H * scale)
-    if src.size != size:
-        # LANCZOS：缩小 2 倍以上时唯一不掉细节的重采样
-        src = src.resize(size, Image.LANCZOS)
-    return src
+    for scale, name in [(1, "background.png"), (2, "background@2x.png")]:
+        size = (W * scale, H * scale)
+        img = src.resize(size, Image.LANCZOS) if src.size != size else src
+        img.save(os.path.join(out_dir, name), "PNG")
+
+
+def build_with_sips(out_dir: str) -> None:
+    """无 PIL 时回退到 macOS 内置 sips。"""
+    out_1x = os.path.join(out_dir, "background.png")
+    out_2x = os.path.join(out_dir, "background@2x.png")
+    subprocess.run(
+        ["sips", "-z", str(H), str(W), SOURCE, "--out", out_1x],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    shutil.copyfile(SOURCE, out_2x)
+    subprocess.run(
+        ["sips", "-z", str(H * 2), str(W * 2), out_2x],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
 
 
 def main() -> int:
@@ -47,8 +68,10 @@ def main() -> int:
     out_dir = sys.argv[1]
     os.makedirs(out_dir, exist_ok=True)
 
-    build(1).save(os.path.join(out_dir, "background.png"), "PNG")
-    build(2).save(os.path.join(out_dir, "background@2x.png"), "PNG")
+    if Image is not None:
+        build_with_pil(out_dir)
+    else:
+        build_with_sips(out_dir)
     print(f"    背景图: {W}x{H} 与 {W * 2}x{H * 2} -> {out_dir}")
     return 0
 

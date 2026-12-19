@@ -47,7 +47,7 @@ class ActivityDetailPage extends StatelessWidget {
           fetch: service.isOffline ? null : service.fetchPoster,
           child: Scaffold(
             appBar: const SecondaryAppBar(title: '活动详情'),
-            extendBodyBehindAppBar: true,
+            extendBodyBehindAppBar: false,
             body: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [

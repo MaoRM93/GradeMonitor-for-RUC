@@ -241,6 +241,7 @@ class CacheStorage {
 
   static String get localGradesFile => getAccountFilePath('local_grades.json');
   static String get localRanksFile => getAccountFilePath('local_ranks.json');
+  static String get rankSemestersFile => getAccountFilePath('rank_semesters.json');
   static String get statsFile => getAccountFilePath('stats.json');
   static String get recentChangeFile => getAccountFilePath('recent_change.json');
 
@@ -248,6 +249,8 @@ class CacheStorage {
       getAccountFilePath('local_grades.json', account: account);
   static String localRanksFileFor(String account) =>
       getAccountFilePath('local_ranks.json', account: account);
+  static String rankSemestersFileFor(String account) =>
+      getAccountFilePath('rank_semesters.json', account: account);
   static String statsFileFor(String account) =>
       getAccountFilePath('stats.json', account: account);
   static String recentChangeFileFor(String account) =>
@@ -1001,6 +1004,74 @@ class CacheStorage {
     }
   }
 
+  // ---------- 官方排名学期列表缓存（账号级，默认 24 小时有效） ----------
+
+  static const Duration rankSemestersCacheTtl = Duration(hours: 24);
+
+  /// 加载指定账号（默认当前账号）缓存的官方排名学期列表。
+  static ({List<String> semesters, DateTime fetchedAt, bool isFresh})? loadRankSemesters({
+    String? account,
+    DateTime? now,
+  }) {
+    if (!_canAccessAccountCache(account)) {
+      return null;
+    }
+    final path = account != null ? rankSemestersFileFor(account) : rankSemestersFile;
+    final raw = readTextWithRecovery(
+      path,
+      validator: (text) => _isValidAcademicRaw(path, text),
+    );
+    if (raw == null) return null;
+    try {
+      final decoded = jsonDecode(_decodeAcademicCache(path, raw));
+      if (decoded is! Map) return null;
+      final rawList = decoded['semesters'];
+      if (rawList is! List) return null;
+      final semesters = <String>{
+        for (final item in rawList)
+          if (item != null && item.toString().trim().isNotEmpty) item.toString().trim(),
+      }.toList();
+      if (semesters.isEmpty) return null;
+      final fetchedAt = DateTime.tryParse(decoded['fetched_at']?.toString() ?? '')?.toUtc();
+      if (fetchedAt == null) return null;
+      final current = (now ?? DateTime.now()).toUtc();
+      final age = current.difference(fetchedAt);
+      final isFresh = !age.isNegative && age < rankSemestersCacheTtl;
+      return (semesters: semesters, fetchedAt: fetchedAt, isFresh: isFresh);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 保存官方排名学期列表到账号级缓存。
+  static void saveRankSemesters(
+    List<String> semesters, {
+    String? account,
+    DateTime? fetchedAt,
+  }) {
+    if (!_canAccessAccountCache(account)) {
+      _logger.warning('未登录状态下拒绝写入排名学期缓存');
+      return;
+    }
+    final cleaned = <String>{
+      for (final s in semesters)
+        if (s.trim().isNotEmpty) s.trim(),
+    }.toList();
+    if (cleaned.isEmpty) return;
+    final path = account != null ? rankSemestersFileFor(account) : rankSemestersFile;
+    _storeAcademicCache(path, <String, dynamic>{
+      'semesters': cleaned,
+      'fetched_at': (fetchedAt ?? DateTime.now()).toUtc().toIso8601String(),
+    });
+  }
+
+  /// 清除指定账号的官方排名学期缓存。
+  static void clearRankSemestersCache({String? account}) {
+    if (!_canAccessAccountCache(account)) return;
+    final path = account != null ? rankSemestersFileFor(account) : rankSemestersFile;
+    _deleteFileAndBackups('rank_semesters.json', path, <String>[], <String>[]);
+  }
+
   // ---------- 最近变更缓存 ----------
 
   static bool _isJsonMap(String raw) {
@@ -1121,6 +1192,7 @@ class CacheStorage {
     for (final entry in <(String, String)>[
       ('local_grades.json', localGradesFileFor(target)),
       ('local_ranks.json', localRanksFileFor(target)),
+      ('rank_semesters.json', rankSemestersFileFor(target)),
       ('recent_change.json', recentChangeFileFor(target)),
       ('stats.json', statsFileFor(target)),
     ]) {
@@ -1138,6 +1210,7 @@ class CacheStorage {
     for (final fname in const <String>[
       'local_grades.json',
       'local_ranks.json',
+      'rank_semesters.json',
       'recent_change.json',
       'stats.json',
     ]) {

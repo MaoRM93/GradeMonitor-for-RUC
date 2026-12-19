@@ -1,4 +1,4 @@
-/// 学业规划合并页：顶部标题 + 圆角分段标签「修读进度」「方案计算」。
+/// 学业规划合并页：顶部标题 + 圆角分段标签“修读进度”“方案计算”。
 ///
 /// - 整合复用现有 [ProgressPage] 与 [SchemePage] 的 embedded 模式；
 /// - 用 [IndexedStack] 切换（两页常驻同一棵树、各持独立 ScrollController），
@@ -205,6 +205,7 @@ class _AcademicPlanningPageState extends ConsumerState<AcademicPlanningPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      Row(children: [
                       Text(
                         '学业发展',
                         style: TextStyle(
@@ -214,6 +215,9 @@ class _AcademicPlanningPageState extends ConsumerState<AcademicPlanningPage> {
                           color: cs.onSurface,
                         ),
                       ),
+                        const SizedBox(width: 8),
+                        const Expanded(child: Align(alignment: Alignment.centerRight, child: PlanningActions())),
+                      ]),
                       if (showTabs) ...[
                         const SizedBox(height: 14),
                         SectionSwitch<AcademicPlanningTab>(

@@ -28,7 +28,7 @@ class RequirementOption {
 
 String _fmtCredits(double v) => v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toString();
 
-/// 生成修读要求项下拉选项（与 progressModules(major) 保持一致，含「形势与政策」拆分项，按 key 去重）。
+/// 生成修读要求项下拉选项（与 progressModules(major) 保持一致，含“形势与政策”拆分项，按 key 去重）。
 List<RequirementOption> requirementOptions(PlanMajor major) {
   final seen = <String>{};
   final out = <RequirementOption>[];
@@ -62,7 +62,7 @@ final RegExp _planNoteCourseRe = RegExp(r'《([^》]+)》');
 ///
 /// 匹配优先级：
 /// 1) 课程名与培养方案子项名归一化全字匹配；
-/// 2) 课程名与所选专业 [major]「一、课程体系」内完整课程名的类别映射精确匹配（允许大小写与空格差异）；
+/// 2) 课程名与所选专业 [major]“一、课程体系”内完整课程名的类别映射精确匹配（允许大小写与空格差异）；
 /// 3) 课程名与培养方案各子项修读要求（`《课程名》`）精确匹配（仅接受唯一候选）；
 /// 4) 课表返回类别 / 正式成绩中同名课程的类别与子项名归一化全字匹配。
 /// 多候选或无明确匹配时不给自动结果，留待用户手动选择。

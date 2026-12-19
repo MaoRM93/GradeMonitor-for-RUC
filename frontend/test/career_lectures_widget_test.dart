@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'package:grademonitor/views/career_lectures/career_lectures_page.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,9 +12,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:grademonitor/backend/service/career_lectures/career_lecture_service.dart';
 import 'package:grademonitor/backend/utils/http_session.dart';
 import 'package:grademonitor/backend/service/career_lectures/career_lecture_models.dart';
+import 'package:grademonitor/core/network/api_client.dart';
 import 'package:grademonitor/core/service/feature_gate_service.dart';
 import 'package:grademonitor/core/theme/app_theme.dart';
 import 'package:grademonitor/providers/career_lectures_provider.dart';
+import 'package:grademonitor/providers/career_practice_provider.dart';
 import 'package:grademonitor/views/activities/activities_page.dart';
 import 'package:grademonitor/views/activities/activity_card_layout.dart';
 import 'package:grademonitor/views/activities/activity_common_widgets.dart';
@@ -28,13 +32,57 @@ final transparentPng = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
 );
 
+class _StubAdapter implements HttpClientAdapter {
+  _StubAdapter(this.respond);
+
+  final Future<ResponseBody> Function(RequestOptions options) respond;
+  final List<RequestOptions> requests = <RequestOptions>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) {
+    requests.add(options);
+    return respond(options);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+ResponseBody _apiJson(Object body, {int status = 200}) =>
+    ResponseBody.fromString(
+      jsonEncode(body),
+      status,
+      headers: <String, List<String>>{
+        Headers.contentTypeHeader: <String>['application/json; charset=utf-8'],
+      },
+    );
+
+ApiClient _withStubAdapter(
+  Future<ResponseBody> Function(RequestOptions options) respond,
+) {
+  final api = ApiClient();
+  final prev = api.dio.httpClientAdapter;
+  api.dio.httpClientAdapter = _StubAdapter(respond);
+  addTearDown(() => api.dio.httpClientAdapter = prev);
+  return api;
+}
+
 Widget host(
   CareerLectureService service, {
+  ApiClient? practiceApi,
   int initialTab = 0,
   ValueChanged<String>? onCareer,
   ValueChanged<String>? onScan,
 }) => ProviderScope(
-  overrides: [careerLectureServiceProvider.overrideWithValue(service)],
+  overrides: [
+    careerLectureServiceProvider.overrideWithValue(service),
+    if (practiceApi != null)
+      careerPracticeApiProvider.overrideWithValue(practiceApi),
+  ],
   child: MaterialApp(
     theme: AppTheme.lightThemeFor(ThemePreset.classicBlue),
     home: ActivitiesPage(
@@ -48,6 +96,36 @@ Widget host(
 );
 
 void main() {
+  testWidgets('桌面讲座详情不遮挡侧栏和标题', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1100, 720);
+    addTearDown(tester.view.reset);
+    final client = FakeCareerClient(
+      onPost: (_, __) async => careerListOk([], total: 0),
+      onGet: (_) async => throw const SocketException('offline'),
+    );
+    final controller = CareerLectureController(service: CareerLectureService(client: client));
+    addTearDown(controller.dispose);
+    var tapped = false;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Row(children: [
+      SizedBox(width: 212, child: TextButton(onPressed: () => tapped = true, child: const Text('侧栏'))),
+      Expanded(child: EmbeddedContentNavigator(child: Builder(builder: (context) =>
+        TextButton(onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+          builder: (_) => CareerLectureDetailPage(controller: controller,
+            lecture: const CareerLecture(id: '1', title: '测试讲座')),
+        )), child: const Text('打开讲座'))))),
+    ]))));
+    await tester.tap(find.text('打开讲座'));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.byType(BackButton)).dx, greaterThanOrEqualTo(212));
+    expect(tester.getTopLeft(find.text('测试讲座')).dy, greaterThanOrEqualTo(tester.getBottomLeft(find.byType(AppBar)).dy));
+    await tester.tap(find.text('侧栏'));
+    expect(tapped, isTrue);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('打开讲座'), findsOneWidget);
+  });
+
   testWidgets('390 宽职业主路径、搜索刷新隔离、海报图片与官网详情', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 900);
@@ -73,9 +151,25 @@ void main() {
     );
     final service = CareerLectureService(client: fake);
     final opened = <String>[];
+    final practiceApi = _withStubAdapter((options) async {
+      final id = options.queryParameters['id']?.toString() ?? '';
+      return _apiJson(<String, dynamic>{
+        'detail': careerRow(
+          id,
+          title: secondTitle,
+          enrollStart: '2026-12-18 09:00:00',
+          enrollEnd: '2026-12-19 23:59:00',
+        ),
+      });
+    });
     addTearDown(service.close);
     await tester.pumpWidget(
-      host(service, onCareer: opened.add, onScan: (_) {}),
+      host(
+        service,
+        practiceApi: practiceApi,
+        onCareer: opened.add,
+        onScan: (_) {},
+      ),
     );
     await tester.pumpAndSettle();
     final tabSwitch = find.byType(SectionSwitch<int>);
@@ -106,6 +200,9 @@ void main() {
     expect(find.byTooltip('扫码签到'), findsNothing);
     expect(find.byType(FilterChip), findsNothing);
     expect(find.text('形势与政策类'), findsNothing);
+    // 已移除「讲座列表 / 报名」二级切换，直接展示统一活动列表。
+    expect(find.text('讲座列表'), findsNothing);
+    expect(find.text('报名'), findsNothing);
     final card = find.byKey(const ValueKey('career-card-$bigId'));
     expect(card, findsOneWidget);
     expect(tester.widget(card), isA<ActivityCardLayout>());
@@ -151,20 +248,21 @@ void main() {
     expect(fake.posts.last['current'], 1);
     expect(find.text(secondTitle), findsOneWidget);
     expect(find.text('职业规划成长营'), findsNothing);
-    // 打开详情后，在详情读取完成前也可以使用官网入口。
+    // 打开统一详情页：支持原生报名/取消报名，并始终保留「前往官网」备用入口。
     final searchedCard = find.byKey(const ValueKey('career-card-2'));
     await tester.tap(
       find.descendant(of: searchedCard, matching: find.text(secondTitle)),
     );
     await tester.pumpAndSettle();
-    expect(find.text('讲座详情'), findsOneWidget);
-    expect(fake.gets, hasLength(1));
-    expect(fake.gets.single.path, '/open/api/activity/guiding/show');
-    expect(fake.gets.single.queryParameters['id'], '2');
-    final detail = find.byKey(const ValueKey('career-detail-layout'));
+    expect(find.text('活动详情'), findsOneWidget);
+    final adapter = practiceApi.dio.httpClientAdapter as _StubAdapter;
+    expect(adapter.requests, hasLength(1));
+    expect(adapter.requests.single.path, '/api/career/practice/detail');
+    expect(adapter.requests.single.queryParameters['id'], '2');
+    final detail = find.byKey(const ValueKey('career-practice-detail-layout'));
     expect(tester.widget(detail), isA<ActivityDetailLayout>());
     expect(
-      find.descendant(of: detail, matching: find.text('讲座详情')),
+      find.descendant(of: detail, matching: find.text('活动详情')),
       findsNothing,
     );
     expect(
@@ -189,16 +287,9 @@ void main() {
     );
     expect(detailImage, findsOneWidget);
     expect(tester.widget<Image>(detailImage).fit, BoxFit.contain);
-    expect(
-      find.byKey(const ValueKey('career-detail-unavailable')),
-      findsNothing,
+    await tester.tap(
+      find.byKey(const ValueKey('career-practice-open-official-fallback')),
     );
-    await tester.tap(find.byKey(const ValueKey('career-detail-open-official')));
-    await tester.pumpAndSettle();
-    expect(opened, isEmpty);
-    expect(find.text('需要下一步操作'), findsOneWidget);
-    await tester.tap(find.text('确定'));
-    await tester.pumpAndSettle();
     await tester.pumpAndSettle();
     expect(opened, ['2']);
     await tester.pageBack();
@@ -403,7 +494,7 @@ void main() {
     tester.view.physicalSize = const Size(390, 820);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final pending = Completer<HttpSessionResponse>();
+    final pending = Completer<ResponseBody>();
     final listed = careerRow(
       bigId,
       title: '职业规划成长营',
@@ -415,12 +506,20 @@ void main() {
     final second = careerRow('2', title: '暂无海报', coverImage: '', period: null);
     final fake = FakeCareerClient(
       onPost: (_, __) async => careerListOk([listed, second], total: 2),
-      onGet: (_) => pending.future,
+      onGet: (_) async => throw const SocketException('offline'),
     );
+    final practiceApi = _withStubAdapter((_) => pending.future);
     final service = CareerLectureService(client: fake);
     final opened = <String>[];
     addTearDown(service.close);
-    await tester.pumpWidget(host(service, initialTab: 1, onCareer: opened.add));
+    await tester.pumpWidget(
+      host(
+        service,
+        practiceApi: practiceApi,
+        initialTab: 1,
+        onCareer: opened.add,
+      ),
+    );
     await tester.pumpAndSettle();
     for (final id in [bigId, '2']) {
       final card = find.byKey(ValueKey('career-card-$id'));
@@ -461,8 +560,11 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.byKey(const ValueKey('career-detail-loading')), findsOneWidget);
-    final detail = find.byKey(const ValueKey('career-detail-layout'));
+    expect(
+      find.byKey(const ValueKey('career-practice-detail-loading')),
+      findsOneWidget,
+    );
+    final detail = find.byKey(const ValueKey('career-practice-detail-layout'));
     expect(
       find.descendant(of: detail, matching: find.text('职业规划成长营')),
       findsOneWidget,
@@ -471,11 +573,10 @@ void main() {
       find.descendant(of: detail, matching: find.text('职业规划简介')),
       findsOneWidget,
     );
-    expect(find.text('报名时间 2026-12-18 09:00 至 2026-12-19 23:59'), findsNothing);
     expect(
       tester
-          .widget<FilledButton>(
-            find.byKey(const ValueKey('career-detail-open-official')),
+          .widget<TextButton>(
+            find.byKey(const ValueKey('career-practice-open-official-fallback')),
           )
           .onPressed,
       isNotNull,
@@ -488,13 +589,23 @@ void main() {
     final detailImg = tester.widget<Image>(detailImgFinder).image;
     expect(detailImg, isA<AssetImage>());
     expect((detailImg as AssetImage).assetName, 'assets/error.png');
-    pending.completeError(const SocketException('offline'));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('career-detail-loading')), findsNothing);
-    expect(
-      find.byKey(const ValueKey('career-detail-unavailable')),
-      findsOneWidget,
+    pending.complete(
+      _apiJson(
+        <String, dynamic>{
+          'detail': <String, dynamic>{
+            'kind': 'network',
+            'message': '无法连接职业发展平台，请确认已连接校园网',
+          },
+        },
+        status: 503,
+      ),
     );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('career-practice-detail-loading')),
+      findsNothing,
+    );
+    expect(find.text('无法连接职业发展平台，请确认已连接校园网'), findsOneWidget);
     expect(
       find.descendant(of: detail, matching: find.text('职业规划成长营')),
       findsOneWidget,
@@ -503,21 +614,118 @@ void main() {
       find.descendant(of: detail, matching: find.text('职业规划简介')),
       findsOneWidget,
     );
-    expect(find.text('职业规划简介'), findsOneWidget);
     expect(find.text('3 学时'), findsOneWidget);
-    expect(find.text('报名时间', findRichText: true), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('career-detail-open-official')));
-    await tester.pumpAndSettle();
-    expect(opened, isEmpty);
-    expect(find.text('需要下一步操作'), findsOneWidget);
-    await tester.tap(find.text('确定'));
+    await tester.tap(
+      find.byKey(const ValueKey('career-practice-open-official-fallback')),
+    );
     await tester.pumpAndSettle();
     expect(opened, [bigId]);
     expect(fake.posts, hasLength(1), reason: '详情失败不重排或修改列表');
-    expect(fake.gets.single.queryParameters['id'], bigId);
+    final adapter = practiceApi.dio.httpClientAdapter as _StubAdapter;
+    expect(adapter.requests.single.queryParameters['id'], bigId);
     expect(
       careerLectureOfficialUri(opened.single).toString(),
       'https://career.ruc.edu.cn/stu/#/competency-act-page?id=$bigId',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('统一详情页支持直接报名与取消报名，不支持表单时保留官网入口', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 900);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var enrolled = false;
+    final practiceApi = _withStubAdapter((options) async {
+      final path = options.path;
+      if (path == '/api/career/practice/detail') {
+        return _apiJson(<String, dynamic>{
+          'detail': <String, dynamic>{
+            'id': bigId,
+            'title': '职业规划成长营',
+            'startTime': '2026-12-20 14:00:00',
+            'endTime': '2026-12-20 16:30:00',
+            'location': '学生就业创业指导中心',
+            'period': 2,
+            'enrollState': 'opening',
+            'enrollStartTime': '2026-12-01 09:00:00',
+            'enrollEndTime': '2026-12-30 23:59:00',
+            'enrollFlag': 'yes',
+            'enroll': enrolled
+                ? <String, dynamic>{'processStatus': 'passed'}
+                : null,
+            'formJson': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'question': '姓名',
+                'type': 'text',
+                'isNumber': false,
+                'required': true,
+                'value': '张三',
+              },
+            ],
+          },
+        });
+      }
+      if (path == '/api/career/practice/enroll') {
+        enrolled = true;
+        return _apiJson(<String, dynamic>{
+          'success': true,
+          'message': '报名已提交',
+        });
+      }
+      if (path == '/api/career/practice/remove') {
+        enrolled = false;
+        return _apiJson(<String, dynamic>{
+          'success': true,
+          'message': '已取消报名',
+        });
+      }
+      return _apiJson(<String, dynamic>{});
+    });
+    final fake = FakeCareerClient(
+      onPost: (_, _) async =>
+          careerListOk([careerRow(bigId, title: '职业规划成长营')], total: 1),
+      onGet: (_) async => careerDetailOk(careerRow(bigId)),
+    );
+    final service = CareerLectureService(client: fake);
+    final opened = <String>[];
+    addTearDown(service.close);
+    await tester.pumpWidget(
+      host(
+        service,
+        practiceApi: practiceApi,
+        initialTab: 1,
+        onCareer: opened.add,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('career-card-$bigId')));
+    await tester.pumpAndSettle();
+    // 报名
+    final enrollBtn = find.byKey(const ValueKey('career-practice-enroll-button'));
+    expect(enrollBtn, findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('career-practice-open-official-fallback')),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(enrollBtn);
+    await tester.tap(enrollBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('确认报名'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '确认提交'));
+    await tester.pumpAndSettle();
+    // 取消报名
+    final removeBtn = find.byKey(const ValueKey('career-practice-remove-button'));
+    expect(removeBtn, findsOneWidget);
+    await tester.ensureVisible(removeBtn);
+    await tester.tap(removeBtn);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(FilledButton, '取消报名'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '取消报名'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('career-practice-enroll-button')),
+      findsOneWidget,
     );
     expect(tester.takeException(), isNull);
   });

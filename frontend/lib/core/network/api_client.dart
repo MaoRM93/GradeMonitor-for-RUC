@@ -194,6 +194,147 @@ class ApiClient {
     return dio.post(ApiPath.logout);
   }
 
+  // ---- 统一认证（数智人大 + 微人大） ----
+
+  /// 统一认证状态快照（账号、两平台认证状态、下次重新认证时间等）。
+  Future<Response> getUnifiedAuthStatus() async {
+    return dio.get(ApiPath.unifiedStatus);
+  }
+
+  /// 获取指定平台的登录验证码（[platform] 为 `my` 或 `v`）。
+  Future<Response> getUnifiedCaptcha(String platform) async {
+    return _raiseOnError(
+      await dio.post(ApiPath.unifiedCaptcha, data: {'platform': platform}),
+    );
+  }
+
+  /// 统一登录：一次提交同时驱动两个平台。
+  Future<Response> unifiedLogin({
+    required String username,
+    required String password,
+    String? vPassword,
+    bool passwordsShared = true,
+    String myCaptcha = '',
+    String vCaptcha = '',
+    bool rememberMe = true,
+  }) async {
+    return _raiseOnError(
+      await dio.post(ApiPath.unifiedLogin, data: {
+        'username': username,
+        'password': password,
+        if (!passwordsShared) 'v_password': vPassword ?? '',
+        'passwords_shared': passwordsShared,
+        'my_captcha': myCaptcha,
+        'v_captcha': vCaptcha,
+        'remember_me': rememberMe,
+      }),
+    );
+  }
+
+  /// 六天周期到点后的统一重新认证（只重新认证数智人大）。
+  Future<Response> unifiedReauth({
+    required String password,
+    String myCaptcha = '',
+    bool rememberMe = true,
+  }) async {
+    return _raiseOnError(
+      await dio.post(ApiPath.unifiedReauth, data: {
+        'password': password,
+        'my_captcha': myCaptcha,
+        'remember_me': rememberMe,
+      }),
+    );
+  }
+
+  /// 单独重新认证某个平台（设置页“重新验证”）。
+  Future<Response> reauthPlatform({
+    required String platform,
+    required String password,
+    String captcha = '',
+  }) async {
+    return _raiseOnError(
+      await dio.post(ApiPath.unifiedPlatform, data: {
+        'platform': platform,
+        'password': password,
+        'captcha': captcha,
+      }),
+    );
+  }
+
+  /// 清除本机保存的登录凭据（保留会话与本地数据）。
+  Future<Response> clearUnifiedCredentials() async {
+    return _raiseOnError(await dio.post(ApiPath.unifiedCredentials));
+  }
+
+  /// 主动校验重新认证提醒（启动 / 恢复前台时调用）。
+  Future<Response> checkAuthReminder() async {
+    return dio.get(ApiPath.unifiedReminder);
+  }
+
+  // ---- 职业实践（career.ruc.edu.cn） ----
+
+  Future<Response> getCareerPracticeDetail(String activityId) async {
+    return _raiseOnError(
+      await dio.get(
+        ApiPath.careerPracticeDetail,
+        queryParameters: {'id': activityId},
+      ),
+    );
+  }
+
+  Future<Response> getCareerPracticeEnrollRecord(String activityId) async {
+    return _raiseOnError(
+      await dio.get(
+        ApiPath.careerPracticeEnrollRecord,
+        queryParameters: {'id': activityId},
+      ),
+    );
+  }
+
+  Future<Response> getCareerPracticeProfile() async {
+    return _raiseOnError(await dio.get(ApiPath.careerPracticeProfile));
+  }
+
+  /// 提交报名。答案按官方 formJson 顺序回填：[answers] 为
+  /// `[{'question': ..., 'value': ...}]`。
+  Future<Response> careerPracticeEnroll({
+    required String activityId,
+    required List<Map<String, dynamic>> answers,
+  }) async {
+    return _raiseOnError(
+      await dio.post(ApiPath.careerPracticeEnroll, data: {
+        'activity_id': activityId,
+        'answers': answers,
+      }),
+    );
+  }
+
+  /// 取消报名（type 固定 guiding，由后端组装）。
+  Future<Response> careerPracticeRemove(String activityId) async {
+    return _raiseOnError(
+      await dio.post(ApiPath.careerPracticeRemove, data: {
+        'activity_id': activityId,
+      }),
+    );
+  }
+
+  Future<Response> getCareerPracticeStatus() async {
+    return _raiseOnError(await dio.get(ApiPath.careerPracticeStatus));
+  }
+
+  /// 全局 validateStatus 放行 4xx，这里把失败状态统一转成异常，
+  /// 让调用方只需 catch DioException 即可拿到后端 detail。
+  Response _raiseOnError(Response resp) {
+    if (resp.statusCode != null && resp.statusCode! >= 400) {
+      throw DioException(
+        requestOptions: resp.requestOptions,
+        response: resp,
+        type: DioExceptionType.badResponse,
+      );
+    }
+    return resp;
+  }
+
   // ---- Data ----
 
   Future<Response> getGrades() async {

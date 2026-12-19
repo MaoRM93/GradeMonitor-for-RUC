@@ -185,6 +185,13 @@ enum ScheduleSnapshotLoader {
 
   static func candidateSnapshotURLs() -> [URL] {
     var urls: [URL] = []
+    // Local builds have read-only access to this one file outside the sandbox.
+    if let directory = getpwuid(getuid())?.pointee.pw_dir {
+      let primary = URL(fileURLWithPath: String(cString: directory))
+        .appendingPathComponent("Library/Application Support/GradeMonitor")
+        .appendingPathComponent(ScheduleConstants.snapshotFileName)
+      if FileManager.default.isReadableFile(atPath: primary.path) { return [primary] }
+    }
     if let groupURL = FileManager.default.containerURL(
       forSecurityApplicationGroupIdentifier: ScheduleConstants.appGroupId
     ) {
@@ -279,7 +286,7 @@ enum ScheduleSnapshotLoader {
     if let items = snapshot?.items {
       let futureEnds = items
         .filter { $0.endUtcMs > nowUtcMs }
-        .map { Date(timeIntervalSince1970: Double($0.endUtcMs) / 1000.0) }
+        .map { Date(timeIntervalSince1970: Double($0.endUtcMs) / 1000.0 + 0.25) }
       dates.append(contentsOf: futureEnds)
 
       // Add local midnight boundaries for upcoming days that have items.
@@ -299,11 +306,11 @@ enum ScheduleSnapshotLoader {
       dates.append(nextMidnight)
     }
 
-    // Sort and deduplicate timestamps within 1 second, capped at 48 entries.
+    // Sort and deduplicate exact timestamps, capped at 48 entries.
     let sorted = dates.sorted()
     var result: [Date] = []
     for candidate in sorted {
-      if let last = result.last, candidate.timeIntervalSince(last) < 1.0 {
+      if let last = result.last, candidate == last {
         continue
       }
       result.append(candidate)

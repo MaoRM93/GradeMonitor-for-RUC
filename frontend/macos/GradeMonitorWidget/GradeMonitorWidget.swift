@@ -72,10 +72,10 @@ struct ScheduleTimelineProvider: TimelineProvider {
     var entries: [ScheduleTimelineEntry] = []
     for entryDate in transitionDates {
       let vm = ScheduleSnapshotLoader.resolve(snapshot: snapshot, at: entryDate)
-      let offset = PaginationStateStore.currentOffset(
+      let offset = entries.isEmpty ? PaginationStateStore.currentOffset(
         firstInstanceId: vm.items.first?.instanceId ?? "",
         totalCount: vm.items.count
-      )
+      ) : 0
       entries.append(ScheduleTimelineEntry(date: entryDate, viewModel: vm, offset: offset))
     }
 
@@ -84,7 +84,7 @@ struct ScheduleTimelineProvider: TimelineProvider {
       entries.append(ScheduleTimelineEntry(date: now, viewModel: vm, offset: 0))
     }
 
-    let timeline = Timeline(entries: entries, policy: .atEnd)
+    let timeline = Timeline(entries: entries, policy: .after(min(transitionDates.last ?? now, now.addingTimeInterval(3600))))
     completion(timeline)
   }
 }
@@ -191,17 +191,16 @@ struct GradeMonitorWidgetEntryView: View {
     let end = min(start + 2, items.count)
     let visible = Array(items[start..<end])
 
-    return VStack(alignment: .leading, spacing: 6) {
-      ForEach(visible) { item in
-        Link(destination: item.deepLinkURL) {
-          scheduleCard(item)
+    return GeometryReader { geometry in
+      let rowHeight = max(0, (geometry.size.height - 6) / 2)
+      VStack(alignment: .leading, spacing: 6) {
+        ForEach(visible) { item in
+          Link(destination: item.deepLinkURL) {
+            scheduleCard(item).frame(height: rowHeight)
+          }
         }
       }
-      if visible.count == 1 {
-        Spacer(minLength: 0)
-      }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
   }
 
   private func scheduleCard(_ item: WidgetScheduleItem) -> some View {

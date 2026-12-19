@@ -14,7 +14,6 @@ import 'backend/service/notification_service.dart';
 import 'backend/service/schedule/schedule_coordinator.dart';
 import 'backend/service/schedule/schedule_widget_bridge.dart';
 import 'backend/storage/cache_storage.dart';
-import 'backend/storage/credentials_storage.dart';
 import 'backend/storage/remote_gates_storage.dart';
 import 'backend/storage/settings_storage.dart';
 import 'core/theme/app_theme.dart';
@@ -23,7 +22,9 @@ import 'core/service/android_platform_service.dart';
 import 'core/service/backend_service.dart';
 import 'core/service/feature_gate_service.dart';
 import 'core/service/nav_signal.dart';
+import 'backend/service/auth_reminder_service.dart';
 import 'core/service/platform_info.dart';
+import 'backend/auth/legacy_auth_migration.dart';
 import 'core/service/tray_service.dart';
 import 'core/service/notification_service.dart';
 import 'core/network/websocket_service.dart';
@@ -111,9 +112,9 @@ void main() async {
   final log = AppLogger('main');
   await CacheStorage.initializeAcademicCache();
 
-  // These secrets were written only by older career-hours releases.
-  CredentialsStorage.clearSecret('career-oauth-credentials');
-  CredentialsStorage.clearSecret('career-oauth-session');
+  // 138 版本起的一次性强制重新登录清理（全新安装与增量更新均执行一次）：
+  // 清除全部旧登录状态与保存凭据，绝不删除成绩、排名、课表与常规设置。
+  await ForceReloginMigration.runIfNeeded();
 
   // 全局错误捕获：写入日志文件，避免 debug 断言错误只闪现在终端无法回溯
   FlutterError.onError = (details) {
@@ -223,6 +224,20 @@ Future<void> _initializeBackgroundServices(AppLogger log) async {
     }
 
     NotificationService.onNotificationPayloadTap = (rawPayload) async {
+      // 认证重新登录通知：直接跳到重新认证页，不重复创建窗口、不自动提交登录。
+      final authTarget = parseAuthDeepLink(rawPayload);
+      if (authTarget != null) {
+        requestAuthDeepLink(authTarget);
+        if (isDesktopPlatform) {
+          try {
+            if (!await windowManager.isVisible()) await windowManager.show();
+            await windowManager.focus();
+          } catch (e) {
+            log.warning('认证提醒激活主窗口失败: $e');
+          }
+        }
+        return;
+      }
       if (!gates.isEnabled(FeatureGateService.flag1054NotificationTap)) return;
       if (rawPayload != null && rawPayload.trim().startsWith('{')) {
         try {
@@ -256,7 +271,23 @@ Future<void> _initializeBackgroundServices(AppLogger log) async {
       NotificationService.onNotificationTap?.call();
     };
 
+    await NotificationService().handleAuthLaunch();
     await ScheduleCoordinator.instance.initDeepLinks((payload) async {
+      // macOS 通知中心点击“校园账号需要重新登录”也会走 onDeepLink；
+      // 必须优先拦截 auth 深链，避免被误路由到课表。
+      final authTarget = parseAuthDeepLink(payload);
+      if (authTarget != null) {
+        requestAuthDeepLink(authTarget);
+        if (isDesktopPlatform) {
+          try {
+            if (!await windowManager.isVisible()) await windowManager.show();
+            await windowManager.focus();
+          } catch (e) {
+            log.warning('认证提醒激活主窗口失败: $e');
+          }
+        }
+        return;
+      }
       final route = (payload['route'] ?? '').toString();
       final id = (payload['id'] ?? '').toString();
       final dateIso = (payload['dateIso'] ?? '').toString();
@@ -269,6 +300,11 @@ Future<void> _initializeBackgroundServices(AppLogger log) async {
         '收到日程深链: route=$route, id=$id, dateIso=$dateIso, '
         'teachingWeek=$teachingWeek, accountHash=$accountHash',
       );
+      if (Platform.isMacOS && route == 'schedule') {
+        unawaited(ScheduleCoordinator.instance.syncSnapshotOnly().catchError(
+          (Object error) { log.warning('刷新课表小组件失败: $error'); },
+        ));
+      }
       requestScheduleDeepLink(
         ScheduleDeepLinkTarget(
           route: route.isEmpty ? 'timetable' : route,
@@ -301,6 +337,14 @@ Future<void> _initializeBackgroundServices(AppLogger log) async {
       }),
     );
     ScheduleCoordinator.instance.startForegroundReminderTimer();
+
+    // 启动时校验统一认证状态：已到期则补发一次重新登录提醒并登记下次提醒。
+    unawaited(
+      AuthReminderService.instance.check().catchError((Object e) {
+        log.warning('启动校验认证提醒失败: ${e.runtimeType}');
+        return AuthCheckResult.none;
+      }),
+    );
   } catch (e, stack) {
     log.error('后台服务初始化失败', e, stack);
   }
@@ -421,6 +465,12 @@ class _GradeMonitorAppState extends State<GradeMonitorApp>
       }
       unawaited(
         ScheduleCoordinator.instance.syncAll().catchError((Object _) {}),
+      );
+      // 恢复前台：补发已到期但未投递的认证提醒。
+      unawaited(
+        AuthReminderService.instance.check().catchError((Object _) {
+          return AuthCheckResult.none;
+        }),
       );
     }
   }

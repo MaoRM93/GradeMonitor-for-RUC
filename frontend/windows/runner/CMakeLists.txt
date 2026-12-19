@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "main.cpp"
+  "schedule_reminder_native.cpp"
   "schedule_widget_channel.cpp"
   "schedule_widget_window.cpp"
   "utils.cpp"

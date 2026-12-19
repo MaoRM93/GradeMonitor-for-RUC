@@ -84,6 +84,12 @@ fi
 echo "==> 校验 App 基本信息"
 APP_NAME="$(basename "$APP_PATH" .app)"
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Contents/Info.plist")"
+widget="$APP_PATH/Contents/PlugIns/GradeMonitorWidget.appex"
+codesign --verify --deep --strict "$APP_PATH"
+if [[ "$(codesign -d --entitlements :- "$widget" 2>/dev/null | python3 -c 'import plistlib,sys; print(str(plistlib.loads(sys.stdin.buffer.read()).get("com.apple.security.app-sandbox")).lower())')" != true ]]; then
+  echo "小组件缺少沙盒权限，已停止打包" >&2
+  exit 1
+fi
 APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")"
 echo "    App        : $APP_NAME"
 echo "    BundleID   : $BUNDLE_ID"

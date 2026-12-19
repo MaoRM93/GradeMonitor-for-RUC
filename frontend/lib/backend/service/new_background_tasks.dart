@@ -9,13 +9,14 @@ import 'dart:async';
 
 import '../../core/logger/app_logger.dart';
 import '../auth/login_manager.dart';
+import '../auth/unified_auth_service.dart';
 import '../storage/feature_gates_storage.dart';
 import '../storage/notification_center.dart';
 import '../storage/settings_storage.dart';
 import '../storage/timetable_storage.dart';
+import 'auth_reminder_service.dart';
 import 'activities/activity_background_monitor.dart';
 import 'activities/activity_service.dart';
-import 'activities/activity_store.dart';
 import 'activities/activity_transport.dart';
 import 'account_lifecycle_service.dart';
 import 'forwarder_service.dart';
@@ -44,6 +45,18 @@ class NewBackgroundTasks {
       return null;
     }
     if ((settings['work_mode'] ?? 'full') == 'view') return null;
+
+    // 六天周期到期：暂停依赖数智人大认证的自动联网任务，只保留本地缓存展示。
+    // 提醒由 AuthReminderService 统一去重，后台执行前同样校验一次认证状态。
+    if (UnifiedAuthService.reauthRequired()) {
+      _log.info('数智人大需要重新认证，暂停后台任务');
+      unawaited(
+        AuthReminderService.instance.check().catchError(
+          (Object _) => AuthCheckResult.none,
+        ),
+      );
+      return null;
+    }
     AccountLifecycleService.instance.syncAccountIfUnset(account);
     final sessionEpoch = AccountLifecycleService.instance.sessionEpoch;
     final cacheEpoch = AccountLifecycleService.instance.cacheEpoch;

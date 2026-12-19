@@ -256,6 +256,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
                 ),
                 const SizedBox(height: 10),
               ],
+              if (!widget.embedded) ...[
               // Flag-1024：整个培养方案入口可被远程静默下线。
               if (!featureEnabled(FeatureGateService.flag1024Curriculum))
                 const SizedBox.shrink()
@@ -273,14 +274,11 @@ class _SchemePageState extends ConsumerState<SchemePage> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.menu_book_outlined, size: 18),
-                    label: Text(
-                      _curriculumGrade == null
-                          ? '当前账号暂无匹配培养方案'
-                          : '查看培养方案',
-                    ),
+                    label: const Text('培养方案'),
                   ),
                 ),
               SizedBox(height: compact ? 14 : 20),
+              ],
               _buildWarningBanner(),
               SizedBox(height: compact ? 8 : 12),
               _buildInfoBanner(),

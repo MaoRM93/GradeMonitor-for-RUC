@@ -125,8 +125,8 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
           ? snapshot.semesterName
           : snapshot.semesterId;
       ToastHost().show(added > 0
-          ? '已从「$semLabel」导入 $added 门在修课程'
-          : '「$semLabel」课表中的课程均已在列表或已出正式成绩');
+          ? '已从“$semLabel”导入 $added 门在修课程'
+          : '“$semLabel”课表中的课程均已在列表或已出正式成绩');
     } finally {
       if (mounted) setState(() => _importing = false);
     }
@@ -410,8 +410,8 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
   }
 }
 
-class _RequirementCategorySelection {
-  const _RequirementCategorySelection(this.key);
+class RequirementCategorySelection {
+  const RequirementCategorySelection(this.key);
   final String? key;
 }
 
@@ -459,7 +459,7 @@ class _RequirementCategoryField extends StatelessWidget {
       child: InkWell(
         key: const ValueKey('planning-category-picker-trigger'),
         onTap: () async {
-          final result = await _showRequirementCategoryPicker(
+          final result = await showRequirementCategoryPicker(
             context,
             options: options,
             currentKey: selected?.key,
@@ -519,13 +519,13 @@ class _RequirementCategoryField extends StatelessWidget {
 }
 
 /// 课程归类选择弹窗：按模块分组展示、弱化并右对齐学分、支持搜索与 75% 最大高度约束。
-Future<_RequirementCategorySelection?> _showRequirementCategoryPicker(
+Future<RequirementCategorySelection?> showRequirementCategoryPicker(
   BuildContext context, {
   required List<RequirementOption> options,
   required String? currentKey,
   String unmatchedLabel = '未匹配（不计入）',
 }) {
-  return showDialog<_RequirementCategorySelection>(
+  return showDialog<RequirementCategorySelection>(
     context: context,
     barrierColor: Colors.black.withValues(alpha: .35),
     builder: (ctx) => _RequirementCategoryDialog(
@@ -608,7 +608,7 @@ class _RequirementCategoryDialogState extends State<_RequirementCategoryDialog> 
           creditText: null,
           selected: widget.currentKey == null,
           onTap: () => Navigator.of(context).pop(
-            const _RequirementCategorySelection(null),
+            const RequirementCategorySelection(null),
           ),
         ),
       );
@@ -635,7 +635,7 @@ class _RequirementCategoryDialogState extends State<_RequirementCategoryDialog> 
             creditText: '${_fmt(option.credits)} 学分',
             selected: widget.currentKey == option.key,
             onTap: () => Navigator.of(context).pop(
-              _RequirementCategorySelection(option.key),
+              RequirementCategorySelection(option.key),
             ),
           ),
         );

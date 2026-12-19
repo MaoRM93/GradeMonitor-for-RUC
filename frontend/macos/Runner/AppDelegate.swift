@@ -54,7 +54,12 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
     guard let url = urls.first(where: { $0.scheme?.lowercased() == "grademonitor" }) else {
       return
     }
-    ScheduleWidgetChannel.handleDeepLink(url.absoluteString)
+    if url.host?.lowercased() == "auth" {
+      // 认证提醒深链：只把 route=reauth 交给 Dart 层引导重新登录。
+      ScheduleWidgetChannel.handleAuthDeepLink()
+    } else {
+      ScheduleWidgetChannel.handleDeepLink(url.absoluteString)
+    }
     bringMainWindowToFront()
   }
 
@@ -63,6 +68,8 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
     willPresent notification: UNNotification,
     withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
   ) {
+    // 日程提醒与认证提醒（identifier 前缀 "auth_"）在前台都展示 banner + 声音，
+    // 这里不区分通知类型，统一返回 [.banner, .sound] 即可。
     if #available(macOS 11.0, *) {
       completionHandler([.banner, .sound])
     } else {
@@ -77,7 +84,12 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
   ) {
     let request = response.notification.request
     let userInfo = request.content.userInfo
-    if request.identifier.hasPrefix("sched_") || userInfo["deepLink"] != nil || userInfo["route"] != nil {
+    if ScheduleWidgetChannel.isAuthReauthNotification(identifier: request.identifier, userInfo: userInfo) {
+      // 校园账号需要重新登录：只把 grademonitor://auth?route=reauth 对应的深链
+      // 送到 Dart 层并前置主窗口，绝不自动提交任何登录请求。
+      ScheduleWidgetChannel.handleAuthDeepLink()
+      bringMainWindowToFront()
+    } else if request.identifier.hasPrefix("sched_") || userInfo["deepLink"] != nil || userInfo["route"] != nil {
       ScheduleWidgetChannel.handleNotificationResponse(userInfo)
       bringMainWindowToFront()
     }

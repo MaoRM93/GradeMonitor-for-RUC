@@ -20,27 +20,24 @@ typedef CourseGuideUrlLauncher = Future<bool> Function(String url);
 ///
 /// 桌面/移动端与首页/进度页共用同一组件：
 /// - `dense: true` 用于仪表板标题行右侧，保持单行高度不撑高首屏；
-/// - `dense: false` 用于修读进度页顶部，与「查看培养方案」按钮保持一致视觉重量。
+/// - `dense: false` 用于修读进度页顶部，与“查看培养方案”按钮保持一致视觉重量。
 class CourseGuideButton extends StatelessWidget {
   const CourseGuideButton({super.key, this.dense = false, this.urlLauncher});
 
   final bool dense;
   final CourseGuideUrlLauncher? urlLauncher;
 
+  static ButtonStyle get denseStyle => OutlinedButton.styleFrom(
+    visualDensity: VisualDensity.standard,
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    padding: const EdgeInsets.symmetric(horizontal: 12),
+    minimumSize: const Size(0, 32),
+    textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+  );
+
   @override
   Widget build(BuildContext context) {
-    final style = dense
-        ? OutlinedButton.styleFrom(
-            visualDensity: VisualDensity.compact,
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            minimumSize: const Size(0, 32),
-            textStyle: const TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-            ),
-          )
-        : null;
+    final style = dense ? denseStyle : null;
 
     return OutlinedButton.icon(
       style: style,
@@ -51,7 +48,7 @@ class CourseGuideButton extends StatelessWidget {
   }
 }
 
-/// 打开「查看选课指南」弹窗。
+/// 打开“查看选课指南”弹窗。
 Future<void> showCourseGuideDialog(
   BuildContext context, {
   CourseGuideUrlLauncher? urlLauncher,

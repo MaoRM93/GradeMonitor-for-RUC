@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../backend/service/curriculum_service.dart';
+import '../../backend/service/planning/in_progress_service.dart' show RequirementOption, requirementOptions;
 import '../../backend/service/planning/planning_snapshot.dart';
 import '../../core/network/api_client.dart';
 import '../../core/service/feature_gate_service.dart';
@@ -39,6 +40,98 @@ class ProgressPage extends ConsumerStatefulWidget {
 
   @override
   ConsumerState<ProgressPage> createState() => _ProgressPageState();
+}
+
+class PlanningActions extends ConsumerStatefulWidget {
+  const PlanningActions({super.key});
+  @override
+  ConsumerState<PlanningActions> createState() => _PlanningActionsState();
+}
+class _PlanningActionsState extends ConsumerState<PlanningActions> {
+  bool _openingCurriculum = false;
+  // ---------- 培养方案 PDF 入口（与“方案计算”页同一套规则） ----------
+
+  /// 账号年级：取学号前四位，只认已部署的年级。
+  String? get _curriculumGrade {
+    final username = ref.read(settingsProvider).username.trim();
+    final grade = username.length >= 4 ? username.substring(0, 4) : '';
+    return kCurriculumGrades.contains(grade) ? grade : null;
+  }
+
+  Future<void> _openCurriculum() async {
+    final grade = _curriculumGrade;
+    if (grade == null) {
+      ToastHost().show('当前登录账号未匹配可用培养方案');
+      return;
+    }
+    setState(() => _openingCurriculum = true);
+    if (isMobilePlatform && !CurriculumService.isGradeCachedLocally(grade)) {
+      ToastHost().show('正在下载 $grade 级培养方案，请稍候…');
+    }
+    try {
+      await ApiClient().openCurriculum();
+      if (mounted) {
+        ToastHost().show(
+          isMobilePlatform
+              ? '已打开培养方案，如未弹出请确认已安装 PDF 查看器。'
+              : '已在浏览器中打开培养方案；如无法打开，请检查网络条件后重试。',
+        );
+      }
+    } catch (_) {
+      if (mounted) ToastHost().show('打开失败：请检查网络条件后重试。');
+    } finally {
+      if (mounted) setState(() => _openingCurriculum = false);
+    }
+  }
+  @override
+  Widget build(BuildContext context) {
+    ref.watch(settingsProvider.select((s) => s.username));
+    return ValueListenableBuilder<Map<String, bool>>(
+      valueListenable: FeatureGateService.instance.states,
+      builder: (context, _, _) {
+        final actions = <Widget>[];
+        if (featureEnabled(FeatureGateService.flag1024Curriculum)) {
+          final grade = _curriculumGrade;
+          actions.add(
+            OutlinedButton.icon(
+              style: CourseGuideButton.denseStyle,
+              onPressed: _openingCurriculum || grade == null
+                  ? null
+                  : _openCurriculum,
+              icon: _openingCurriculum
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.menu_book_outlined, size: 16),
+              label: Text(
+                '培养方案',
+              ),
+            ),
+          );
+        }
+        if (featureEnabled(FeatureGateService.flag1102ProgressCourseGuide)) {
+          actions.add(const CourseGuideButton(dense: true));
+        }
+        if (actions.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < actions.length; i++) ...[
+                if (i > 0) const SizedBox(width: 8),
+                SizedBox(height: 32, child: actions[i]),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
 }
 
 class _ProgressPageState extends ConsumerState<ProgressPage> {
@@ -131,8 +224,6 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   bool _beta = false;
   Timer? _saveTimer;
 
-  /// 培养方案 PDF 入口的打开中状态，与“方案计算”页同一套按钮逻辑。
-  bool _openingCurriculum = false;
 
   /// 顶部两则可关闭通知的实际显示状态。两者都隐藏时不保留通知区间距。
   bool _graduationWarningVisible = true;
@@ -332,40 +423,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     }
   }
 
-  // ---------- 培养方案 PDF 入口（与“方案计算”页同一套规则） ----------
 
-  /// 账号年级：取学号前四位，只认已部署的年级。
-  String? get _curriculumGrade {
-    final username = ref.read(settingsProvider).username.trim();
-    final grade = username.length >= 4 ? username.substring(0, 4) : '';
-    return kCurriculumGrades.contains(grade) ? grade : null;
-  }
-
-  Future<void> _openCurriculum() async {
-    final grade = _curriculumGrade;
-    if (grade == null) {
-      ToastHost().show('当前登录账号未匹配可用培养方案');
-      return;
-    }
-    setState(() => _openingCurriculum = true);
-    if (isMobilePlatform && !CurriculumService.isGradeCachedLocally(grade)) {
-      ToastHost().show('正在下载 $grade 级培养方案，请稍候…');
-    }
-    try {
-      await ApiClient().openCurriculum();
-      if (mounted) {
-        ToastHost().show(
-          isMobilePlatform
-              ? '已打开培养方案，如未弹出请确认已安装 PDF 查看器。'
-              : '已在浏览器中打开培养方案；如无法打开，请检查网络条件后重试。',
-        );
-      }
-    } catch (_) {
-      if (mounted) ToastHost().show('打开失败：请检查网络条件后重试。');
-    } finally {
-      if (mounted) setState(() => _openingCurriculum = false);
-    }
-  }
 
   /// 读取本机学时与积分开关；失败时保留现有状态。
   Future<void> _loadFlags() async {
@@ -381,57 +439,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     }
   }
 
-  /// 顶部快捷入口：培养方案 PDF（Flag-1024）与选课指南（Flag-1102）并排展示。
-  ///
-  /// Flag-1024 关闭则隐藏培养方案入口，未匹配培养方案时禁用；
-  /// 两个开关都关闭时不渲染任何按钮。
-  /// 两个开关都关闭时整块不占高度。
-  Widget _buildTopActions() {
-    return ValueListenableBuilder<Map<String, bool>>(
-      valueListenable: FeatureGateService.instance.states,
-      builder: (context, _, _) {
-        final actions = <Widget>[];
-        if (featureEnabled(FeatureGateService.flag1024Curriculum)) {
-          final grade = _curriculumGrade;
-          actions.add(
-            OutlinedButton.icon(
-              onPressed: _openingCurriculum || grade == null
-                  ? null
-                  : _openCurriculum,
-              icon: _openingCurriculum
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.menu_book_outlined, size: 18),
-              label: Text(
-                grade == null ? '当前账号暂无匹配培养方案' : '查看培养方案',
-              ),
-            ),
-          );
-        }
-        if (featureEnabled(FeatureGateService.flag1102ProgressCourseGuide)) {
-          actions.add(const CourseGuideButton());
-        }
-        if (actions.isEmpty) {
-          return const SizedBox.shrink();
-        }
-        return Padding(
-          padding: const EdgeInsets.only(top: 14),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (var i = 0; i < actions.length; i++) ...[
-                if (i > 0) const SizedBox(width: 8),
-                Flexible(child: actions[i]),
-              ],
-            ],
-          ),
-        );
-      },
-    );
-  }
+
 
   PlanMajor? get _major {
     final plan = _plan;
@@ -475,9 +483,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
             ],
           ),
         ],
-              // 培养方案与选课指南入口并排显示，分别由独立开关控制。
-              _buildTopActions(),
-              const SizedBox(height: 14),
+        if (!widget.embedded) const PlanningActions(),
               // 合规提示常驻：不给“不再显示”也不给“叉”。
               NoteBanner.warning(
                 persistKey: 'progress_disclaimer',
@@ -1554,13 +1560,13 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   /// 待归类课程：自动规则没认出来的，加上用户自己“取消归类”踢回来的。
   ///
   /// 每门课只有两个动作，都用符号：↑ 归入某个子项、- 排除。子项列表放在
-  /// 弹层里给出“模块 · 子项”，选完就落到 overrides，优先级压过自动规则。
+  /// 弹层里给出“模块和子项”，选完就落到 overrides，优先级压过自动规则。
   Widget _buildUnmatched(
     ColorScheme cs,
     PlanMajor major,
     List<GradeCourse> courses,
   ) {
-    final options = itemOptions(major);
+    final options = requirementOptions(major);
     return KeyedSubtree(
       key: _unmatchedAnchorKey,
       child: GlassCard(
@@ -1621,7 +1627,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                       ),
                     ),
                     const SizedBox(width: 6),
-                    _assignMenu(cs, course.kth, options),
+                    _assignMenu(course.kth, options),
                     _SymbolAction(
                       icon: Icons.remove,
                       tooltip: '排除',
@@ -1727,30 +1733,20 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     );
   }
 
-  /// ↑ 归入某子项：弹层直接列全部子项，选中即落到 overrides。
-  Widget _assignMenu(ColorScheme cs, String kth, List<ItemOption> options) {
-    return PopupMenuButton<String>(
+  Widget _assignMenu(String kth, List<RequirementOption> options) {
+    return _SymbolAction(
+      icon: Icons.arrow_upward,
       tooltip: '归入某子项',
-      clipBehavior: Clip.antiAlias,
-      borderRadius: AppShape.inner,
-      padding: EdgeInsets.zero,
-      position: PopupMenuPosition.under,
-      onSelected: (key) => _setOverride(kth, key),
-      itemBuilder: (context) => [
-        for (final o in options)
-          PopupMenuItem<String>(
-            value: o.key,
-            height: 36,
-            child: Text(
-              '${o.module} / ${o.item}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12.5, color: cs.onSurface),
-            ),
-          ),
-      ],
-      // tooltip 交给外层 PopupMenuButton，避免套两层。
-      child: const _SymbolAction(icon: Icons.arrow_upward),
+      onTap: () async {
+        final selection = await showRequirementCategoryPicker(
+          context,
+          options: options,
+          currentKey: _state.overrides[kth],
+          unmatchedLabel: '保留在待归类课程',
+        );
+        if (!mounted || selection?.key == null) return;
+        _setOverride(kth, selection!.key);
+      },
     );
   }
   // ---------- 体测计算器 ----------
@@ -2170,7 +2166,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     _persist();
   }
 
-  /// 右框允许自由输入：先按 key 精确匹配，再按“模块 · 子项”或裸子项名兜底。
+  /// 右框允许自由输入：先按 key 精确匹配，再按“模块和子项”或裸子项名兜底。
   String? _resolveRight(String raw, List<ItemOption> options) {
     final text = raw.trim();
     if (text.isEmpty) return null;

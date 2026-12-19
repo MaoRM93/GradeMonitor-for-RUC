@@ -314,9 +314,20 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
       final resp = await api.queryOnce();
       await _refreshAll();
       if (mounted) {
-        ToastHost().show(
-          _hasNewChange(resp.data) ? '查询成功' : '查询成功，没有新的变动',
-        );
+        final results = resp.data is Map ? resp.data['results'] : null;
+        final rankError = results is Map ? results['rank_error'] : null;
+        final gradesError = results is Map ? results['grades_error'] : null;
+        if (gradesError != null && rankError != null) {
+          ToastHost().show('查询失败，请稍后再试');
+        } else if (rankError != null) {
+          ToastHost().show('成绩已更新，排名查询失败，请稍后再试');
+        } else if (gradesError != null) {
+          ToastHost().show('排名已更新，成绩查询失败，请稍后再试');
+        } else {
+          ToastHost().show(
+            _hasNewChange(resp.data) ? '查询成功' : '查询成功，没有新的变动',
+          );
+        }
       }
     } catch (_) {
       if (mounted) ToastHost().show('查询失败，请稍后再试');

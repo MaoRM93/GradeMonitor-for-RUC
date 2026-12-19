@@ -9,6 +9,7 @@ library;
 import 'dart:async';
 
 import '../../core/logger/app_logger.dart';
+import '../auth/unified_auth_service.dart';
 import '../storage/feature_gates_storage.dart';
 import '../storage/settings_storage.dart';
 
@@ -69,11 +70,13 @@ class NewMonitorScheduler {
       final settings = SettingsStorage.publicSettings();
       if ((settings['username']?.toString() ?? '').isEmpty) return false;
       if (settings['work_mode']?.toString() == 'view') return false;
+      if (UnifiedAuthService.reauthRequired()) return false;
       return taskGates.any(FeatureGatesStorage.gateEnabled);
     } catch (_) {
       return false;
     }
   }
+
 
   /// 是否满足运行条件（供 UI 展示“新监控将随设置生效”提示）。
   bool get eligible {

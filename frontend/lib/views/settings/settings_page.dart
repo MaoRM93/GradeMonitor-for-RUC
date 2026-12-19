@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -31,6 +32,7 @@ import '../../core/service/update_installer.dart';
 import '../../core/service/update_service.dart';
 import '../../core/service/update_verifier.dart';
 import '../../providers/settings_provider.dart';
+import '../../providers/unified_auth_provider.dart';
 import '../../providers/monitor_provider.dart';
 import '../../widgets/note_banner.dart';
 import '../../widgets/toast_host.dart';
@@ -119,8 +121,28 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
   @override
   void setState(VoidCallback fn) {
+    if (_deferSetStateWhileLocked(fn)) return;
     super.setState(fn);
     _subPageRev.value++;
+  }
+
+  /// 框架在 persistentCallbacks 阶段（build / finalizeTree）不允许标记重建。
+  ///
+  /// 不能直接调用 super.setState：OOBE 预览关闭等回调会在组件卸载过程中
+  /// 触发本页的监听器，此时框架已锁树，直接 setState 会抛
+  /// “setState() or markNeedsBuild() called when widget tree was locked”。
+  /// 统一推迟到本帧结束后再执行，既保留刷新语义，也不会打断卸载流程。
+  bool _deferSetStateWhileLocked(VoidCallback fn) {
+    final binding = WidgetsBinding.instance;
+    if (binding.schedulerPhase != SchedulerPhase.persistentCallbacks) {
+      return false;
+    }
+    binding.addPostFrameCallback((_) {
+      if (!mounted) return;
+      super.setState(fn);
+      _subPageRev.value++;
+    });
+    return true;
   }
 
   Future<void> _checkAuth() async {
@@ -1472,7 +1494,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   // ==================== 子页面内容 ====================
 
   Widget _buildAccountSubPage(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
     if (!_loaded || (_checkingAuth && !_loggedIn)) {
       return const _SettingsGroup(
         padding: EdgeInsets.all(20),
@@ -1488,254 +1509,19 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         ),
       );
     }
-    if (!_loggedIn) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (_authMessage.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Text(_authMessage),
-            ),
-          _SettingsGroup(
-            padding: const EdgeInsets.all(20),
-            child: _buildLoginForm(colorScheme),
-          ),
-        ],
-      );
-    }
-
-    final availableModes = _loginModes.isNotEmpty
-        ? _loginModes
-        : const <LoginMode>[
-            LoginMode(
-              id: 'cas',
-              name: 'CAS 统一身份验证',
-              description: '支持统一单点登录，学务中心等服务免二次验证',
-              needsCaptcha: true,
-              recommended: true,
-            ),
-            LoginMode(
-              id: 'jw',
-              name: '教务系统',
-              description: '直连教务系统账号认证',
-              needsCaptcha: false,
-              recommended: false,
-            ),
-            LoginMode(
-              id: 'vruc',
-              name: '传统登录',
-              description: '通过旧版统一入口授权',
-              needsCaptcha: false,
-              recommended: false,
-            ),
-          ];
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _SectionTitle(title: '当前账号', icon: Icons.badge_rounded),
-        const SizedBox(height: 12),
-        _SettingsGroup(
-          padding: const EdgeInsets.all(20),
-          child: Row(
-            children: [
-              CircleAvatar(
-                radius: 22,
-                backgroundColor: colorScheme.primary.withValues(alpha: .12),
-                child: Icon(
-                  Icons.person_rounded,
-                  size: 24,
-                  color: colorScheme.primary,
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '学号',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: colorScheme.onSurface.withValues(alpha: .5),
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    SelectableText(
-                      _usernameCtrl.text.isEmpty ? '未绑定' : _usernameCtrl.text,
-                      key: const ValueKey('settings_account_student_id'),
-                      maxLines: 1,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: .5,
-                        color: colorScheme.onSurface,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: colorScheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  _shortLoginModeLabel(_loginMode),
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: colorScheme.onPrimaryContainer,
-                  ),
-                ),
-              ),
-            ],
-          ),
+    return _UnifiedAccountSettings(
+      loggedIn: _loggedIn,
+      onLogout: _isLoggingOut ? null : _logout,
+      onAuthChanged: () => unawaited(_checkAuth()),
+      onOpenDeveloperLogin: () => _showSwitchChannelDialog(
+        const LoginMode(
+          id: 'cas',
+          name: 'CAS 统一身份验证',
+          description: '开发者诊断：保留旧登录入口',
+          needsCaptcha: true,
+          recommended: true,
         ),
-        const SizedBox(height: 24),
-        _SectionTitle(title: '登录渠道与切换', icon: Icons.swap_horiz_rounded),
-        const SizedBox(height: 12),
-        _SegmentedSettingsGroup(
-          children: [
-            for (final mode in availableModes)
-              InkWell(
-                key: ValueKey('settings_account_channel_${mode.id}'),
-                onTap: mode.id == _loginMode
-                    ? null
-                    : () => _showSwitchChannelDialog(mode),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18,
-                    vertical: 14,
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              _fullLoginModeLabel(mode.id),
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                color: colorScheme.onSurface,
-                              ),
-                            ),
-                            if (mode.description.isNotEmpty) ...[
-                              const SizedBox(height: 2),
-                              Text(
-                                mode.description,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      if (mode.id == _loginMode)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: colorScheme.primary.withValues(alpha: .14),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            '当前渠道',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: colorScheme.primary,
-                            ),
-                          ),
-                        )
-                      else
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              '切换',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                                color: colorScheme.primary,
-                              ),
-                            ),
-                            const SizedBox(width: 2),
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              size: 18,
-                              color: colorScheme.primary,
-                            ),
-                          ],
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-          ],
-        ),
-        if (featureEnabled(FeatureGateService.flag1084Logout)) ...[
-          const SizedBox(height: 24),
-          _SegmentedSettingsGroup(
-            children: [
-              InkWell(
-                key: const ValueKey('settings_account_logout'),
-                onTap: _isLoggingOut ? null : _logout,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18,
-                    vertical: 15,
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      if (_isLoggingOut)
-                        SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: colorScheme.error,
-                          ),
-                        )
-                      else
-                        Icon(
-                          Icons.logout_rounded,
-                          size: 18,
-                          color: colorScheme.error,
-                        ),
-                      const SizedBox(width: 8),
-                      Text(
-                        _isLoggingOut ? '退出中...' : '退出登录',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: colorScheme.error,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ],
+      ),
     );
   }
 
@@ -1790,7 +1576,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      '将以学号 ${_usernameCtrl.text.isEmpty ? "当前账号" : _usernameCtrl.text} 通过「${_fullLoginModeLabel(target.id)}」重新建立会话。',
+                      '将以学号 ${_usernameCtrl.text.isEmpty ? "当前账号" : _usernameCtrl.text} 通过“${_fullLoginModeLabel(target.id)}”重新建立会话。',
                       style: TextStyle(
                         fontSize: 13,
                         color: scheme.onSurfaceVariant,
@@ -2185,6 +1971,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   value: _hideUnknownCourses,
                   onChanged: _onHideUnknownChanged,
                 ),
+
               if (Platform.isWindows)
                 _SettingsToggleItem(
                   key: const ValueKey('settings_desktop_widget_enabled'),
@@ -3975,4 +3762,440 @@ class _ZhMaterialLocalizationsDelegate
   bool shouldReload(
     covariant LocalizationsDelegate<MaterialLocalizations> old,
   ) => false;
+}
+
+/// 设置页的“校园账号”面板。
+///
+/// 认证状态完全来自统一认证协调器：数智人大与微人大各自独立，
+/// 职业规划平台的授权状态单独展示。这里不出现 JWT、Cookie、
+/// 接口名或功能开关编号等技术细节。
+class _UnifiedAccountSettings extends ConsumerStatefulWidget {
+  const _UnifiedAccountSettings({
+    required this.loggedIn,
+    required this.onLogout,
+    required this.onAuthChanged,
+    required this.onOpenDeveloperLogin,
+  });
+
+  final bool loggedIn;
+  final Future<void> Function()? onLogout;
+  final VoidCallback onAuthChanged;
+  final VoidCallback onOpenDeveloperLogin;
+
+  @override
+  ConsumerState<_UnifiedAccountSettings> createState() =>
+      _UnifiedAccountSettingsState();
+}
+
+class _UnifiedAccountSettingsState
+    extends ConsumerState<_UnifiedAccountSettings> {
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(ref.read(unifiedAuthProvider.notifier).refresh());
+    });
+  }
+
+  String _formatLocal(DateTime? value) {
+    if (value == null) return '—';
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${value.month}月${value.day}日 ${two(value.hour)}:${two(value.minute)}';
+  }
+
+  Color _stateColor(ColorScheme scheme, PlatformAuthView view) {
+    if (view.authenticated) return const Color(0xFF16A34A);
+    if (view.needsAttention) return scheme.error;
+    if (view.offline) return const Color(0xFFD97706);
+    return scheme.onSurfaceVariant;
+  }
+
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final view = ref.watch(unifiedAuthProvider);
+    final my = view.my;
+    final v = view.v;
+
+    if (view.loading && !view.hasAccount && !my.authenticated) {
+      return const _SettingsGroup(
+        padding: EdgeInsets.all(20),
+        child: SizedBox(
+          height: 84,
+          child: Center(
+            child: SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final careerLabel = view.careerAuthorized
+        ? '已授权'
+        : (view.careerState == 'authorizationInvalid' ? '授权失效' : '未授权');
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _SectionTitle(title: '校园账号', icon: Icons.badge_rounded),
+        const SizedBox(height: 12),
+        _SettingsGroup(
+          padding: const EdgeInsets.all(20),
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 22,
+                backgroundColor: scheme.primary.withValues(alpha: .12),
+                child: Icon(
+                  Icons.person_rounded,
+                  size: 24,
+                  color: scheme.primary,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '学号',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurface.withValues(alpha: .5),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    SelectableText(
+                      view.maskedAccount.isEmpty
+                          ? (view.account.isEmpty ? '未绑定' : view.account)
+                          : view.maskedAccount,
+                      key: const ValueKey('settings_account_student_id'),
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: .5,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        _SettingsGroup(
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: [
+              _AccountStatusRow(
+                key: const ValueKey('settings_account_my'),
+                title: '数智人大',
+                stateText: my.label,
+                stateColor: _stateColor(scheme, my),
+                subtitle: my.errorMessage,
+                details: [
+                  ('上次认证', _formatLocal(view.lastActiveAuthLocal)),
+                  ('下次认证', _formatLocal(view.nextReauthLocal)),
+                ],
+                actionLabel: my.authenticated || my.needsAttention
+                    ? '重新验证'
+                    : '去登录',
+                onAction: () => requestAuthDeepLink(const AuthDeepLinkTarget(route:'reauth')),
+                showDivider: true,
+              ),
+              _AccountStatusRow(
+                key: const ValueKey('settings_account_v'),
+                title: '微人大',
+                stateText: v.label,
+                stateColor: _stateColor(scheme, v),
+                subtitle: v.errorMessage,
+                details: [('职业规划平台', careerLabel)],
+                actionLabel: v.authenticated || v.needsAttention
+                    ? '重新验证'
+                    : '去登录',
+                onAction: () => requestAuthDeepLink(const AuthDeepLinkTarget(route:'reauth')),
+                showDivider: true,
+              ),
+              _SettingsSwitchRow(
+                key: const ValueKey('settings_account_passwords_shared'),
+                title: '两个平台密码一致',
+                value: view.passwordsShared,
+                valueLabel: view.passwordsShared ? '开启' : '关闭',
+              ),
+              if (!view.secureStorageAvailable)
+                const _SettingsNoteRow(
+                  icon: Icons.warning_amber_rounded,
+                  text: '请开启系统安全存储，以便保存登录信息。',
+                ),
+            ],
+          ),
+        ),
+        if (view.needsReauth) ...[
+          const SizedBox(height: 12),
+          _SettingsGroup(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Icon(Icons.schedule_rounded, size: 20, color: scheme.error),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    '校园账号需要重新登录，成绩、排名、课表与讲座的自动更新已暂停。',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 24),
+        _SegmentedSettingsGroup(
+          children: [
+            if (widget.loggedIn) ...[ InkWell(
+                key: const ValueKey('settings_account_logout'),
+                onTap: widget.onLogout == null
+                    ? null
+                    : () => unawaited(widget.onLogout!()),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 15,
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.logout_rounded,
+                        size: 18,
+                        color: scheme.error,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '退出登录',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: scheme.error,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _AccountStatusRow extends StatelessWidget {
+  const _AccountStatusRow({
+    super.key,
+    required this.title,
+    required this.stateText,
+    required this.stateColor,
+    required this.actionLabel,
+    required this.onAction,
+    this.subtitle,
+    this.details = const [],
+    this.showDivider = false,
+  });
+
+  final String title;
+  final String stateText;
+  final Color stateColor;
+  final String? subtitle;
+  final List<(String, String)> details;
+  final String actionLabel;
+  final VoidCallback? onAction;
+  final bool showDivider;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 14, 12, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                  const Spacer(),
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: stateColor,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    stateText,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: stateColor,
+                    ),
+                  ),
+                ],
+              ),
+              if (subtitle != null && subtitle!.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  subtitle!,
+                  style: TextStyle(fontSize: 12, color: scheme.error),
+                ),
+              ],
+              for (final entry in details) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 96,
+                      child: Text(
+                        entry.$1,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: scheme.onSurface.withValues(alpha: .55),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        entry.$2,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 2),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: onAction,
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Text(
+                    actionLabel,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (showDivider)
+          Container(
+            height: 1,
+            margin: const EdgeInsets.only(left: 18),
+            color: scheme.outlineVariant.withValues(alpha: .4),
+          ),
+      ],
+    );
+  }
+}
+
+class _SettingsSwitchRow extends StatelessWidget {
+  const _SettingsSwitchRow({
+    super.key,
+    required this.title,
+    required this.value,
+    required this.valueLabel,
+  });
+
+  final String title;
+  final bool value;
+  final String valueLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              style: TextStyle(fontSize: 14, color: scheme.onSurface),
+            ),
+          ),
+          Text(
+            valueLabel,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: value ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SettingsNoteRow extends StatelessWidget {
+  const _SettingsNoteRow({required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 4, 18, 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 16, color: const Color(0xFFD97706)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

@@ -6,6 +6,7 @@
 library;
 
 import '../auth/login_manager.dart';
+import '../auth/unified_auth_service.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -206,6 +207,13 @@ class MonitorService {
       return true;
     }
 
+    // 已到 6 天统一重新认证周期：暂停依赖数智人大认证的自动联网任务，
+    // 等用户主动重新认证后恢复。后台任务绝不自行续期。
+    if (UnifiedAuthService.reauthRequired()) {
+      _logger.info('[后台任务] 数智人大需要重新认证，暂停自动检测');
+      return true;
+    }
+
     final username = (settings['username'] ?? '').toString();
     final password = (settings['password'] ?? '').toString();
     if (TeachingAuth.paused || !TeachingAuth.canQuery(username, password)) {
@@ -356,6 +364,12 @@ class MonitorService {
         // 工作模式：view（仅查看与管理）不自动查询，等下一轮再看。
         // 界面已经隐藏了开关，这里再兜一层，防止旧配置残留导致后台偷跑。
         if ((settings['work_mode'] ?? 'full').toString() == 'view') {
+          await _cancellableSleep(const Duration(seconds: 30), generation);
+          continue;
+        }
+
+        // 已到 6 天统一重新认证周期：暂停自动联网任务。
+        if (UnifiedAuthService.reauthRequired()) {
           await _cancellableSleep(const Duration(seconds: 30), generation);
           continue;
         }
@@ -671,8 +685,7 @@ class MonitorService {
       );
 
       final service = RankService(username, password);
-      final semesters = CacheStorage.deriveSemestersFromLocalGrades();
-      final newRank = await service.fetchLatestRank(semesters: semesters);
+      final newRank = await service.fetchLatestRank(forceRefreshSemesters: false);
 
       if (!_isRunContextValid(
         expectedAccount: username,
@@ -698,6 +711,9 @@ class MonitorService {
       }
 
       if (oldRank != null && oldRank.isNotEmpty) {
+        if (!RankService.hasSameSemesterScope(oldRank, newRank)) {
+          _logger.info('[自动监控] 排名统计学期范围已变更或旧基线无学期集合，已重建排名基线');
+        }
         final changes = RankService.diffRank(oldRank, newRank);
         if (changes.isNotEmpty) {
           // 若本轮先弹出了出分通知，等待满 5 秒再弹排名通知

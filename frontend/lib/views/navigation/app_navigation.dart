@@ -28,8 +28,15 @@ import '../../widgets/window_controls.dart';
 import '../../widgets/beta_badge.dart';
 import '../../core/service/update_service.dart';
 import '../../core/service/nav_signal.dart' hide academicPlanningTabRequest;
-import '../../core/service/nav_signal.dart' as nav_signal show academicPlanningTabRequest;
+import '../../core/service/nav_signal.dart'
+    as nav_signal
+    show academicPlanningTabRequest;
 import '../../core/service/session_service.dart';
+import '../../backend/auth/legacy_auth_migration.dart';
+import '../../backend/auth/unified_auth_service.dart';
+import '../../providers/unified_auth_provider.dart';
+import '../auth/force_login_page.dart';
+import '../auth/reauth_page.dart';
 import '../../backend/storage/app_prefs_storage.dart';
 import '../../providers/settings_provider.dart';
 
@@ -41,11 +48,7 @@ enum NavDestination {
     label: '学务中心',
     flag: FeatureGateService.flag1105Activities,
   ),
-  planning(
-    icon: Icons.assignment_rounded,
-    label: '学业发展',
-    beta: true,
-  ),
+  planning(icon: Icons.assignment_rounded, label: '学业发展', beta: true),
   forwarders(icon: Icons.send_to_mobile_rounded, label: '通知转发'),
   settings(icon: Icons.settings_rounded, label: '设置');
 
@@ -133,6 +136,17 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
   /// 本会话是否已自动弹过“发现新版本”（避免每小时重复打扰）
   bool _autoUpdatePrompted = false;
 
+  /// 统一认证是否已到 6 天周期，需要主动重新认证。
+  bool _reauthRequired = false;
+  late final AppLifecycleListener _authLifecycle;
+  bool get _localGate {
+    final record = UnifiedAuthService.instance.loadRecord();
+    return record.account.isEmpty || UnifiedAuthService.reauthRequired();
+  }
+
+  /// 138 版本强制重新登录尚未完成（增量更新后拦截进入主界面）。
+  bool _forceReloginRequired = false;
+
   /// 本会话是否已弹过“预发行版本”告警（只弹一次）
   bool _preReleasePrompted = false;
 
@@ -147,16 +161,21 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     SessionService.logoutSignal.addListener(_onLoggedOut);
     // 跨页面导航请求（仪表板“查看完整成绩 →”等）
     navRequest.addListener(_onNavRequest);
+    // 系统重新登录通知的深链：直接跳到重新认证页
+    _authLifecycle = AppLifecycleListener(onResume: _checkReauthGate);
+    authDeepLinkSignal.addListener(_onAuthDeepLink);
     // 监听远端功能遥测开关变化，确保底栏/侧栏与受控页即时启停
     FeatureGateService.instance.states.addListener(_onFeatureGatesChanged);
     OobeTestController.instance.addListener(_resumeDeferredEvents);
     _restoreLastDestination();
     // 首帧渲染后再检查欢迎页，确保 context 可用
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _onAuthDeepLink();
       _checkWelcomeWithRetry();
       // 启动时的静默检查可能在监听挂上前已完成，补查一次
       _onAutoUpdateFound();
       _onPreReleaseFound();
+      unawaited(_checkReauthGate());
     });
   }
 
@@ -189,6 +208,8 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     UpdateService.preReleaseFound.removeListener(_onPreReleaseFound);
     SessionService.logoutSignal.removeListener(_onLoggedOut);
     navRequest.removeListener(_onNavRequest);
+    _authLifecycle.dispose();
+    authDeepLinkSignal.removeListener(_onAuthDeepLink);
     FeatureGateService.instance.states.removeListener(_onFeatureGatesChanged);
     super.dispose();
   }
@@ -208,6 +229,52 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
 
   void _onFeatureGatesChanged() {
     if (mounted) setState(() {});
+  }
+
+  /// 点击系统“校园账号需要重新登录”通知后跳转到重新认证页。
+  void _onAuthDeepLink() {
+    final target = authDeepLinkSignal.value;
+    if (target == null) return;
+    authDeepLinkSignal.value = null;
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    if (!mounted) return;
+    setState(() {
+      _reauthRequired = true;
+    });
+  }
+
+  /// 校验统一认证是否已到 6 天周期（启动、恢复前台、深链都会走到这里）。
+  Future<void> _checkReauthGate() async {
+    if (!mounted || _reauthRequired || _forceReloginRequired) return;
+    if (!_localGate) await ref.read(unifiedAuthProvider.notifier).refresh();
+    if (mounted &&
+        _welcomePhase == 'main' &&
+        _localGate &&
+        !_forceReloginRequired) {
+      Navigator.of(context).popUntil((r) => r.isFirst);
+      setState(() => _reauthRequired = true);
+    }
+  }
+
+  void _onReauthCompleted() {
+    setState(() {
+      _reauthRequired = false;
+    });
+    unawaited(ref.read(unifiedAuthProvider.notifier).refresh());
+  }
+
+  void _onForceReloginCompleted() {
+    ForceReloginMigration.markCompleted();
+    setState(() {
+      _forceReloginRequired = false;
+      _reauthRequired = false;
+    });
+    unawaited(ref.read(unifiedAuthProvider.notifier).refresh());
+    ref.invalidate(timetableControllerProvider);
+    ref.invalidate(activityControllerProvider);
+    ref.read(planningOverlayProvider.notifier).reload();
+    _onAutoUpdateFound();
+    _onPreReleaseFound();
   }
 
   /// 启动时恢复上次停留的导航目的地；旧值 scheme/progress 迁移到学业规划。
@@ -254,7 +321,15 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
       AppNavTarget.activities => NavDestination.activities,
       AppNavTarget.forwarders => NavDestination.forwarders,
       AppNavTarget.settings => NavDestination.settings,
+      AppNavTarget.careerPractice => NavDestination.activities,
+      AppNavTarget.reauth => NavDestination.settings,
     };
+    if (target == AppNavTarget.reauth) {
+      setState(() {
+        _reauthRequired = true;
+      });
+      return;
+    }
     if (target == AppNavTarget.scheme) {
       nav_signal.academicPlanningTabRequest.value = 'scheme';
     } else if (target == AppNavTarget.planningProgress) {
@@ -299,13 +374,18 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
 
         if (mounted) {
           // 检查完成后一次性决定去向，避免主界面先渲染再被欢迎页覆盖
+          final forceRelogin = ForceReloginMigration.needsRelogin();
           final phase = (!welcomeCompleted || showWelcomeAlways)
               ? 'welcome'
               : 'main';
-          setState(() => _welcomePhase = phase);
+          setState(() {
+            _welcomePhase = phase;
+            _forceReloginRequired = phase == 'main' && forceRelogin;
+          });
           // 直接进主界面时，启动静默检查可能早已完成（监听回调因当时还在
           // checking 阶段被跳过），这里补触发两个告警
-          if (phase == 'main') {
+          if (phase == 'main' && !forceRelogin) {
+            if (_localGate) setState(() => _reauthRequired = true);
             _onAutoUpdateFound();
             _onPreReleaseFound();
           }
@@ -318,11 +398,18 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
         }
       }
     }
-    // 后端始终未就绪：按主界面继续（与旧行为一致）
+    // 后端始终未就绪：按主界面继续（仍遵循强制重新登录闸门）
     if (mounted) {
-      setState(() => _welcomePhase = 'main');
-      _onAutoUpdateFound();
-      _onPreReleaseFound();
+      final forceRelogin = ForceReloginMigration.needsRelogin();
+      setState(() {
+        _welcomePhase = 'main';
+        _forceReloginRequired = forceRelogin;
+      });
+      if (!forceRelogin) {
+        if (_localGate) setState(() => _reauthRequired = true);
+        _onAutoUpdateFound();
+        _onPreReleaseFound();
+      }
     }
   }
 
@@ -333,9 +420,10 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
   bool _isDestEnabled(NavDestination d) {
     if (d.flag != null && !featureEnabled(d.flag!)) return false;
     if (d == NavDestination.planning) {
-      // 修读进度与方案计算全部关闭时才隐藏「学业规划」，避免误屏蔽方案计算（811/82）。
+      // 修读进度与方案计算全部关闭时才隐藏“学业规划”，避免误屏蔽方案计算（811/82）。
       final progressOn = featureEnabled(FeatureGateService.flag1025Progress);
-      final schemeOn = featureEnabled(FeatureGateService.flag1020SchemeChooser) ||
+      final schemeOn =
+          featureEnabled(FeatureGateService.flag1020SchemeChooser) ||
           featureEnabled(FeatureGateService.flag1021CoreCard) ||
           featureEnabled(FeatureGateService.flag1022Inputs) ||
           featureEnabled(FeatureGateService.flag1023Result);
@@ -369,23 +457,32 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                     options: QrScanOptions(
                       contextProvider: (scannedAid) async {
                         final actState = ref.read(activityControllerProvider);
-                        final targetAid =
-                            scannedAid.isNotEmpty ? scannedAid : aid;
+                        final targetAid = scannedAid.isNotEmpty
+                            ? scannedAid
+                            : aid;
                         final match = actState.activities
                             .where((a) => a.aid == targetAid)
                             .firstOrNull;
                         final myMatch = actState.myItems
                             .where((m) => m.aid == targetAid)
                             .firstOrNull;
-                        final registered = (match?.isRegistered ?? false) ||
+                        final registered =
+                            (match?.isRegistered ?? false) ||
                             (myMatch != null) ||
-                            actState.subscription.joinedAids.contains(targetAid);
+                            actState.subscription.joinedAids.contains(
+                              targetAid,
+                            );
                         final signed =
-                            (match?.attended ?? false) || (myMatch?.signedIn ?? false);
+                            (match?.attended ?? false) ||
+                            (myMatch?.signedIn ?? false);
                         return CheckinContext(
                           now: DateTime.now(),
-                          registered: (match != null || myMatch != null) ? registered : null,
-                          alreadySigned: (match != null || myMatch != null) ? signed : null,
+                          registered: (match != null || myMatch != null)
+                              ? registered
+                              : null,
+                          alreadySigned: (match != null || myMatch != null)
+                              ? signed
+                              : null,
                           activityStart: match?.startTime ?? myMatch?.startTime,
                           activityEnd: match?.endTime ?? myMatch?.endTime,
                         );
@@ -537,172 +634,198 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     final showMobileNav =
         compact &&
         _welcomePhase == 'main' &&
+        !_forceReloginRequired &&
+        !_reauthRequired &&
         featureEnabled(FeatureGateService.flag1051SideNav);
 
-    final overlayStyle = (isDark
-            ? SystemUiOverlayStyle.light
-            : SystemUiOverlayStyle.dark)
-        .copyWith(
-          statusBarColor: Colors.transparent,
-          statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
-          statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
-        );
+    final overlayStyle =
+        (isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
+            .copyWith(
+              statusBarColor: Colors.transparent,
+              statusBarIconBrightness: isDark
+                  ? Brightness.light
+                  : Brightness.dark,
+              statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+            );
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: overlayStyle,
       child: Scaffold(
-      // 自绘标题栏已移除：内容直接铺满整个窗口，
-      // Windows 的最小化/最大化/关闭改为右上角悬浮胶囊（WindowControlsOverlay），
-      // 窗口拖拽由顶部透明拖拽带（WindowDragStrip）接管；
-      // macOS 不使用这两个浮层，继续走系统原生红绿灯与原生拖拽。
-      bottomNavigationBar: showMobileNav
-          ? _buildMobileBottomBar(
-              destinations: mobileDests,
-              activeDest: effectiveDest,
-              barSurface: railSurface,
-              onBarSurface: railOnSurface,
-              selectedSurface: selectedSurface,
-            )
-          : null,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          Positioned.fill(
-            child: _welcomePhase == 'checking'
-                ? ColoredBox(
-                    color: colorScheme.surface,
-                    child: const Center(
-                      child: CircularProgressIndicator(semanticsLabel: '正在启动'),
-                    ),
-                  )
-                : _welcomePhase == 'welcome'
-                // 欢迎向导占满整个窗口（iPhone 激活式逐页设置）
-                ? WelcomeFlow(
-                    onCompleted: () {
-                      setState(() => _welcomePhase = 'main');
-                      // 欢迎流程中若静默检查已发现更新/预发行，进入主界面后补弹
-                      _onAutoUpdateFound();
-                      _onPreReleaseFound();
-                    },
-                  )
-                : compact
-                ? _buildPage(effectiveDest)
-                : Row(
-                    children: [
-                      // Flag-1051：左侧导航栏可被远程静默下线。
-                      // 下线后内容区占满整窗，当前页面保持不变。
-                      if (featureEnabled(FeatureGateService.flag1051SideNav))
-                        Material(
-                          color: railSurface,
-                          child: SizedBox(
-                            width: 212,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Padding(
-                                    padding: const EdgeInsets.only(top: 48),
-                                    child: Center(
-                                      child: SizedBox(
-                                        width: 164,
-                                        child: SvgPicture.asset(
-                                          'assets/grade_monitor_logo.svg',
-                                          colorMapper: _LogoColorMapper(
-                                            ink: isDark
-                                                ? Colors.white
-                                                : colorScheme.onSurface,
-                                            accent: isRucRed
-                                                ? const Color(0xFFE9C680)
-                                                : colorScheme.primary,
+        // 自绘标题栏已移除：内容直接铺满整个窗口，
+        // Windows 的最小化/最大化/关闭改为右上角悬浮胶囊（WindowControlsOverlay），
+        // 窗口拖拽由顶部透明拖拽带（WindowDragStrip）接管；
+        // macOS 不使用这两个浮层，继续走系统原生红绿灯与原生拖拽。
+        bottomNavigationBar: showMobileNav
+            ? _buildMobileBottomBar(
+                destinations: mobileDests,
+                activeDest: effectiveDest,
+                barSurface: railSurface,
+                onBarSurface: railOnSurface,
+                selectedSurface: selectedSurface,
+              )
+            : null,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned.fill(
+              child: _welcomePhase == 'checking'
+                  ? ColoredBox(
+                      color: colorScheme.surface,
+                      child: const Center(
+                        child: CircularProgressIndicator(
+                          semanticsLabel: '正在启动',
+                        ),
+                      ),
+                    )
+                  : _welcomePhase == 'welcome'
+                  // 欢迎向导占满整个窗口（iPhone 激活式逐页设置）
+                  ? WelcomeFlow(
+                      onCompleted: () {
+                        setState(() {
+                          _welcomePhase = 'main';
+                          _reauthRequired = _localGate;
+                        });
+                        // 欢迎流程中若静默检查已发现更新/预发行，进入主界面后补弹
+                        _onAutoUpdateFound();
+                        _onPreReleaseFound();
+                      },
+                    )
+                  // 138 版本起强制重新登录（增量更新用户不可跳过，直至完成登录）
+                  : _forceReloginRequired
+                  ? ForceLoginPage(onCompleted: _onForceReloginCompleted)
+                  // 6 天周期到期：强制回到统一重新认证页
+                  : _reauthRequired
+                  ? ReauthPage(onCompleted: _onReauthCompleted)
+                  : compact
+                  ? _buildPage(effectiveDest)
+                  : Row(
+                      children: [
+                        // Flag-1051：左侧导航栏可被远程静默下线。
+                        // 下线后内容区占满整窗，当前页面保持不变。
+                        if (featureEnabled(FeatureGateService.flag1051SideNav))
+                          Material(
+                            color: railSurface,
+                            child: SizedBox(
+                              width: 212,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 48),
+                                      child: Center(
+                                        child: SizedBox(
+                                          width: 164,
+                                          child: SvgPicture.asset(
+                                            'assets/grade_monitor_logo.svg',
+                                            colorMapper: _LogoColorMapper(
+                                              ink: isDark || isRucRed
+                                                  ? Colors.white
+                                                  : colorScheme.onSurface,
+                                              accent: isRucRed
+                                                  ? const Color(0xFFE9C680)
+                                                  : colorScheme.primary,
+                                            ),
                                           ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                  const SizedBox(height: 66),
-                                  Expanded(
-                                    child: Transform.translate(
-                                      offset: const Offset(0, -58),
-                                      child: Center(
-                                        child: Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.stretch,
-                                          children: [
-                                            for (
-                                              var index = 0;
-                                              index < _navigationGroups.length;
-                                              index++
-                                            ) ...[
-                                              if (_visibleGroup(
-                                                    index,
-                                                    viewOnly: viewOnly,
-                                                  )
-                                                  case final group?) ...[
-                                                _NavGroup(
-                                                  destinations: group,
-                                                  current: effectiveDest,
-                                                  onColor: railOnSurface,
-                                                  groupColor: isRucRed
-                                                      ? Colors.white.withValues(
-                                                          alpha: .08,
-                                                        )
-                                                      : colorScheme.surface
-                                                          .withValues(alpha: .62),
-                                                  selectedColor: selectedSurface,
-                                                  onSelect: _selectDestination,
-                                                ),
-                                                if (index !=
-                                                    _navigationGroups.length - 1)
-                                                  const SizedBox(height: 14),
+                                    const SizedBox(height: 66),
+                                    Expanded(
+                                      child: Transform.translate(
+                                        offset: const Offset(0, -58),
+                                        child: Center(
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.stretch,
+                                            children: [
+                                              for (
+                                                var index = 0;
+                                                index <
+                                                    _navigationGroups.length;
+                                                index++
+                                              ) ...[
+                                                if (_visibleGroup(
+                                                      index,
+                                                      viewOnly: viewOnly,
+                                                    )
+                                                    case final group?) ...[
+                                                  _NavGroup(
+                                                    destinations: group,
+                                                    current: effectiveDest,
+                                                    onColor: railOnSurface,
+                                                    groupColor: isRucRed
+                                                        ? Colors.white
+                                                              .withValues(
+                                                                alpha: .08,
+                                                              )
+                                                        : colorScheme.surface
+                                                              .withValues(
+                                                                alpha: .62,
+                                                              ),
+                                                    selectedColor:
+                                                        selectedSurface,
+                                                    onSelect:
+                                                        _selectDestination,
+                                                  ),
+                                                  if (index !=
+                                                      _navigationGroups.length -
+                                                          1)
+                                                    const SizedBox(height: 14),
+                                                ],
                                               ],
                                             ],
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  Padding(
-                                    padding: const EdgeInsets.only(bottom: 14),
-                                    child: Center(
-                                      child: GestureDetector(
-                                        onTap: _onVersionTap,
-                                        child: Text(
-                                          UpdateService.VerStatus.isEmpty
-                                              ? '…'
-                                              : UpdateService.VerStatus,
-                                          style: TextStyle(
-                                            fontSize: 10,
-                                            color: colorScheme.onSurface
-                                                .withValues(alpha: .48),
                                           ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                ],
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                        bottom: 14,
+                                      ),
+                                      child: Center(
+                                        child: GestureDetector(
+                                          onTap: _onVersionTap,
+                                          child: Text(
+                                            UpdateService.VerStatus.isEmpty
+                                                ? '…'
+                                                : UpdateService.VerStatus,
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              color: colorScheme.onSurface
+                                                  .withValues(alpha: .48),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
+                        Expanded(
+                          child: ColoredBox(
+                            color: Theme.of(context).scaffoldBackgroundColor,
+                            child: effectiveDest == NavDestination.dashboard
+                                ? const EmbeddedContentNavigator(child: DashboardPage())
+                                : _buildPage(effectiveDest),
+                          ),
                         ),
-                      Expanded(
-                        child: ColoredBox(
-                          color: Theme.of(context).scaffoldBackgroundColor,
-                          child: _buildPage(effectiveDest),
-                        ),
-                      ),
-                    ],
-                  ),
-          ),
-          // 顶部透明拖拽带：拖动移窗 / 双击最大化（Windows 专用）
-          const WindowDragStrip(),
-          // 右上角悬浮的最小化 / 最大化 / 关闭（Windows 专用）
-          const WindowControlsOverlay(),
-        ],
+                      ],
+                    ),
+            ),
+            // 顶部透明拖拽带：拖动移窗 / 双击最大化（Windows 专用）
+            const WindowDragStrip(),
+            // 右上角悬浮的最小化 / 最大化 / 关闭（Windows 专用）
+            const WindowControlsOverlay(),
+          ],
+        ),
       ),
-    ),
     );
   }
 }

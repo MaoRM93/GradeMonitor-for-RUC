@@ -1,6 +1,8 @@
 import 'dart:io';
+import 'package:timezone/timezone.dart' as tz;
 import 'dart:ui' show Color;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import '../../backend/service/schedule/schedule_widget_bridge.dart';
 import '../../backend/storage/feature_gates_storage.dart';
 import '../logger/app_logger.dart';
 import 'android_platform_service.dart';
@@ -19,13 +21,11 @@ class NotificationService {
 
   static const String androidGradeChannelId = 'grademonitor_grade_updates';
   static const String androidGradeChannelName = '成绩更新';
-  static const String androidGradeChannelDesc =
-      '检测到新出成绩或成绩变动时以顶部横幅弹出提醒';
+  static const String androidGradeChannelDesc = '检测到新出成绩或成绩变动时以顶部横幅弹出提醒';
 
   static const String androidRankChannelId = 'grademonitor_rank_updates';
   static const String androidRankChannelName = '排名更新';
-  static const String androidRankChannelDesc =
-      '检测到专业排名或班级排名变动时以顶部横幅弹出提醒';
+  static const String androidRankChannelDesc = '检测到专业排名或班级排名变动时以顶部横幅弹出提醒';
 
   static const String androidScheduleChannelId =
       'grademonitor_schedule_reminders';
@@ -46,6 +46,60 @@ class NotificationService {
 
   /// 带 payload 的通知点击回调（用于日程提醒直达详情）
   static void Function(String? payload)? onNotificationPayloadTap;
+
+  static const _authId = 51001;
+  Future<void> handleAuthLaunch() async {
+    try {
+      final details = await _plugin?.getNotificationAppLaunchDetails();
+      if (details?.didNotificationLaunchApp == true &&
+          details?.notificationResponse?.payload ==
+              ScheduleWidgetBridge.authReauthDeepLink) {
+        _onSelect(details!.notificationResponse!);
+      }
+    } catch (e) {
+      _log.warning('读取启动通知失败: $e');
+    }
+  }
+
+  Future<void> cancelAuth() async {
+    if (!Platform.isAndroid && !Platform.isMacOS) return;
+    await init();
+    await _plugin?.cancel(_authId);
+  }
+
+  Future<bool> scheduleAuth(DateTime due, String title, String body) async {
+    if (!Platform.isAndroid && !Platform.isMacOS) return false;
+    try {
+      await init();
+      if (!_initialized || !due.isAfter(DateTime.now())) return false;
+      await _plugin!.zonedSchedule(
+        _authId,
+        title,
+        body,
+        tz.TZDateTime.from(due, tz.UTC),
+        const NotificationDetails(
+          android: AndroidNotificationDetails(
+            'campus_auth',
+            '校园账号认证',
+            importance: Importance.high,
+            priority: Priority.high,
+          ),
+          macOS: DarwinNotificationDetails(
+            presentAlert: true,
+            presentSound: true,
+          ),
+        ),
+        payload: ScheduleWidgetBridge.authReauthDeepLink,
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        uiLocalNotificationDateInterpretation:
+            UILocalNotificationDateInterpretation.absoluteTime,
+      );
+      return true;
+    } catch (e) {
+      _log.warning('系统认证提醒调度失败: $e');
+      return false;
+    }
+  }
 
   Future<void> init() async {
     if (_initialized) return;
@@ -168,7 +222,9 @@ class NotificationService {
     _log.info('用户点击了通知 (payload=${response.payload})');
     try {
       final payload = response.payload;
-      if (payload != null && payload.trim().isNotEmpty && onNotificationPayloadTap != null) {
+      if (payload != null &&
+          payload.trim().isNotEmpty &&
+          onNotificationPayloadTap != null) {
         onNotificationPayloadTap!.call(payload);
         return;
       }
@@ -210,7 +266,7 @@ class NotificationService {
     }
   }
 
-  /// 显示原生系统通知（macOS / Android）。
+  /// 显示原生系统通知（macOS / Android / Windows）。
   Future<void> show(
     String title,
     String message, {
@@ -228,6 +284,19 @@ class NotificationService {
           );
     if (!notificationEnabled) {
       _log.info('系统通知已被远程下线，跳过投递: $title');
+      return;
+    }
+    // Windows：原生托盘气泡（schedule_widget 通道），失败时退回 PowerShell Toast。
+    if (Platform.isWindows) {
+      final delivered = await _tryWindowsNativeNotification(
+        title,
+        message,
+        kind: kind,
+        payload: payload,
+      );
+      if (!delivered) {
+        await _fallbackWindowsToast(title, message);
+      }
       return;
     }
     if (!Platform.isMacOS && !Platform.isAndroid) {
@@ -344,6 +413,92 @@ class NotificationService {
     }
 
     await _fallbackOsascript(title, message);
+  }
+
+  /// Windows：经 schedule_widget 原生通道投递托盘气泡。
+  /// 返回 true 表示原生层确认投递，false 表示需要走 PowerShell Toast 兜底。
+  Future<bool> _tryWindowsNativeNotification(
+    String title,
+    String message, {
+    String? kind,
+    String? payload,
+  }) async {
+    try {
+      final isAuth = kind == ScheduleWidgetBridge.authReauthKind;
+      final effectivePayload =
+          payload ?? (isAuth ? ScheduleWidgetBridge.authReauthDeepLink : null);
+      final delivered = await ScheduleWidgetBridge.instance
+          .tryShowSystemNotification(
+            title: title,
+            body: message,
+            payload: effectivePayload,
+            authReauth: isAuth,
+          );
+      if (delivered) {
+        _log.info('Windows 托盘气泡通知已发送: $title');
+        return true;
+      }
+      _log.warning('Windows 原生通知通道不可用，回退 PowerShell Toast: $title');
+    } catch (e) {
+      // 不在日志里输出 payload（可能含深链参数）。
+      _log.warning('Windows 原生通知投递失败，回退 PowerShell Toast: $e');
+    }
+    return false;
+  }
+
+  /// XML 文本节点转义（Toast 模板要求合法 XML）。
+  static String _escapeXml(String value) => value
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&apos;');
+
+  /// 兜底：PowerShell + WinRT Toast（原生通道未注册时保证提醒可达）。
+  Future<void> _fallbackWindowsToast(String title, String message) async {
+    if (!Platform.isWindows) return;
+    try {
+      final trimmedTitle = title.trim();
+      final safeTitle = _escapeXml(
+        trimmedTitle.isEmpty ? 'GradeMonitor' : trimmedTitle,
+      );
+      final safeBody = _escapeXml(message.trim());
+      final textNodes = StringBuffer('<text>$safeTitle</text>');
+      if (safeBody.isNotEmpty) {
+        textNodes.write('<text>$safeBody</text>');
+      }
+      final toastXml =
+          '<toast><visual><binding template="ToastGeneric">'
+          '$textNodes</binding></visual></toast>';
+      final script = <String>[
+        r'$ErrorActionPreference = "Stop"',
+        '[Windows.UI.Notifications.ToastNotificationManager, '
+            'Windows.UI.Notifications, ContentType = WindowsRuntime] '
+            '| Out-Null',
+        '[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, '
+            'ContentType = WindowsRuntime] | Out-Null',
+        "\$xmlText = '${toastXml.replaceAll("'", "''")}'",
+        r'$xml = New-Object Windows.Data.Xml.Dom.XmlDocument',
+        r'$xml.LoadXml($xmlText)',
+        r'$toast = New-Object Windows.UI.Notifications.ToastNotification $xml',
+        '[Windows.UI.Notifications.ToastNotificationManager]'
+            "::CreateToastNotifier('GradeMonitor').Show(\$toast)",
+      ].join('\n');
+
+      final result = await Process.run('powershell', <String>[
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        script,
+      ]).timeout(const Duration(seconds: 5));
+      if (result.exitCode == 0) {
+        _log.info('通知已发送（PowerShell Toast 兜底）: $title');
+      } else {
+        _log.warning('PowerShell Toast 兜底失败 (exit=${result.exitCode})');
+      }
+    } catch (e) {
+      _log.error('PowerShell Toast 兜底失败: $title', e);
+    }
   }
 
   /// 兜底：osascript（图标为系统占位图，但保证提醒可达）

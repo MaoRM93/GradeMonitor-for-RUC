@@ -110,6 +110,7 @@ class LoginError implements Exception {
 
 /// RUC 登录多入口管理、传统 v.ruc OAuth 登录与会话恢复。
 class LoginManager {
+  static const automaticRenewal = false;
   LoginManager._();
 
   static const String modeJw = 'jw';
@@ -517,17 +518,17 @@ class LoginManager {
         return true;
       }
       if (state == JwLogin.probeExpired) {
-        _logger.info('教务 token 本地未过期但服务端已失效，改用 CASTGC 静默续期');
+        _logger.info('教务 token 本地未过期但服务端已失效，需要重新认证');
       } else {
         // 网络异常等无法判定：保守沿用原会话，避免网络抖动时误踢用户
         _logger.warning('会话探活无法判定（网络异常），保留原会话等待重试');
         throw LoginError(kindNetwork, '探活暂不可用');
       }
     } else {
-      _logger.info('教务 token 已过期，尝试用 CASTGC 静默续期');
+      _logger.info('教务 token 已过期');
     }
 
-    if (await CasLogin.silentRenew(session)) {
+    if (automaticRenewal && await CasLogin.silentRenew(session)) {
       final state = await JwLogin.probeSession(session);
       if (state == JwLogin.probeExpired) {
         _logger.info('静默续期后探活仍判定失效，需要重新登录');
@@ -625,7 +626,7 @@ class TeachingAuth {
     String password,
     String mode,
     String captcha,
-    bool remember,
+    bool remember, {Future<void> Function()? beforeCommit,}
   ) async {
     if (_interactive) throw StateError('正在登录');
     reset();
@@ -641,6 +642,8 @@ class TeachingAuth {
         captcha: captcha,
         rememberMe: remember,
       );
+      _flight.check(expected);
+      await beforeCommit?.call();
       _flight.check(expected);
       SettingsStorage.updateSettings({
         'username': user,
@@ -697,7 +700,7 @@ class TeachingAuth {
       );
       _flight.check(expected);
       if (!restored) {
-        if (LoginManager.modeNeedsCaptcha(mode)) {
+        if (!LoginManager.automaticRenewal || LoginManager.modeNeedsCaptcha(mode)) {
           throw LoginError(kindCaptchaRequired, '请在设置中完成验证码登录');
         }
         if (password.isEmpty || settings['password'] != password) {

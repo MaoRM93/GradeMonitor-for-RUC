@@ -152,7 +152,7 @@ class CourseDetailSheet extends StatelessWidget {
                   if (hc.ktmcName.isNotEmpty) hc.ktmcName,
                   if (hc.teacher.isNotEmpty) hc.teacher,
                   if (hc.isCancelled) '停课' else if (hc.isMakeup) '补课',
-                ].join(' · '),
+                ].join('  '),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),

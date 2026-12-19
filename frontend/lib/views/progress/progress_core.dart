@@ -68,7 +68,7 @@ class PlanMajor {
   final double total;
   final List<PlanModule> modules;
 
-  /// 课程体系表内的「归一化课程名 -> 模块/子项 key」精准映射。
+  /// 课程体系表内的“归一化课程名 -> 模块/子项 key”精准映射。
   final Map<String, String> courseCategories;
 }
 

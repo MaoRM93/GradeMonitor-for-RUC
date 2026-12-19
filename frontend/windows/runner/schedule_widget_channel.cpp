@@ -9,6 +9,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -540,6 +541,45 @@ void EncodableToJson(std::ostringstream& os, const flutter::EncodableValue& val)
   }
 }
 
+// Reads the int64 fields the Dart layer may encode as int, int64 or double.
+int64_t ReadInt64Field(const flutter::EncodableMap& map, const char* key) {
+  auto it = map.find(flutter::EncodableValue(key));
+  if (it == map.end()) return 0;
+  if (const auto* i32 = std::get_if<int32_t>(&it->second)) return *i32;
+  if (const auto* i64 = std::get_if<int64_t>(&it->second)) return *i64;
+  if (const auto* d = std::get_if<double>(&it->second)) {
+    if (d != nullptr && *d == *d) return static_cast<int64_t>(*d);
+    return 0;
+  }
+  return 0;
+}
+
+std::string ReadStringField(const flutter::EncodableMap& map, const char* key) {
+  auto it = map.find(flutter::EncodableValue(key));
+  if (it == map.end()) return std::string();
+  if (const auto* s = std::get_if<std::string>(&it->second)) return *s;
+  return std::string();
+}
+
+// Collects one reminder map. Either scheduledAtUtcMs or triggerAtUtcMs may
+// carry the UTC trigger time; triggerAtUtcMs wins when both are present.
+ScheduleReminder ParseReminderMap(const flutter::EncodableMap& map) {
+  ScheduleReminder reminder;
+  reminder.id = ReadStringField(map, "id");
+  reminder.instance_id = ReadStringField(map, "instanceId");
+  reminder.title = ReadStringField(map, "title");
+  reminder.body = ReadStringField(map, "body");
+  reminder.route = ReadStringField(map, "route");
+  reminder.event_id = ReadStringField(map, "eventId");
+  reminder.date_iso = ReadStringField(map, "dateIso");
+  reminder.payload = ReadStringField(map, "payload");
+  reminder.trigger_utc_ms = ReadInt64Field(map, "triggerAtUtcMs");
+  if (reminder.trigger_utc_ms <= 0) {
+    reminder.trigger_utc_ms = ReadInt64Field(map, "scheduledAtUtcMs");
+  }
+  return reminder;
+}
+
 }  // namespace
 
 ScheduleWidgetChannel::ScheduleWidgetChannel() = default;
@@ -552,13 +592,11 @@ void ScheduleWidgetChannel::Initialize(flutter::BinaryMessenger* messenger,
   widget_window_ = std::make_unique<ScheduleWidgetWindow>();
   widget_window_->SetMainWindow(main_hwnd_);
   widget_window_->SetDeepLinkCallback([this](const std::string& deep_link) {
-    if (channel_) {
-      channel_->InvokeMethod(
-          "onDeepLink",
-          std::make_unique<flutter::EncodableValue>(deep_link));
-    } else {
-      pending_deep_link_ = deep_link;
-    }
+    // The desktop widget only ever reports its generic trigger, but keep the
+    // conversion in one place so both paths hand Dart the same Map shape.
+    ScheduleReminderDeepLink link;
+    link.deep_link = deep_link;
+    EmitDeepLink(link);
   });
 
   channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
@@ -578,9 +616,19 @@ void ScheduleWidgetChannel::Initialize(flutter::BinaryMessenger* messenger,
     }
     widget_window_->CreateAndShow();
   }
+
+  reminder_native_ = std::make_unique<ScheduleReminderNative>();
+  reminder_native_->SetMainWindow(main_hwnd_);
+  reminder_native_->SetDeepLinkCallback(
+      [this](const ScheduleReminderDeepLink& link) { EmitDeepLink(link); });
+  reminder_native_->Start();
 }
 
 void ScheduleWidgetChannel::Shutdown() {
+  if (reminder_native_) {
+    reminder_native_->Shutdown();
+    reminder_native_.reset();
+  }
   channel_.reset();
   if (widget_window_) {
     widget_window_->Destroy();
@@ -589,7 +637,95 @@ void ScheduleWidgetChannel::Shutdown() {
 }
 
 void ScheduleWidgetChannel::SetInitialDeepLink(const std::string& deep_link) {
-  pending_deep_link_ = deep_link;
+  if (deep_link.empty()) return;
+  // Dart only understands the Map form, so a bare link is wrapped as one.
+  flutter::EncodableMap args;
+  args[flutter::EncodableValue("deepLink")] =
+      flutter::EncodableValue(deep_link);
+  pending_deep_link_ = flutter::EncodableValue(args);
+}
+
+void ScheduleWidgetChannel::EmitDeepLink(const ScheduleReminderDeepLink& link) {
+  if (link.deep_link.empty()) return;
+  flutter::EncodableMap args;
+  args[flutter::EncodableValue("deepLink")] =
+      flutter::EncodableValue(link.deep_link);
+  if (!link.route.empty()) {
+    args[flutter::EncodableValue("route")] =
+        flutter::EncodableValue(link.route);
+  }
+  if (!link.id.empty()) {
+    args[flutter::EncodableValue("id")] = flutter::EncodableValue(link.id);
+  }
+  if (!link.date_iso.empty()) {
+    args[flutter::EncodableValue("dateIso")] =
+        flutter::EncodableValue(link.date_iso);
+  }
+  if (!link.payload.empty()) {
+    args[flutter::EncodableValue("payload")] =
+        flutter::EncodableValue(link.payload);
+  }
+  EmitDeepLinkValue(flutter::EncodableValue(args));
+}
+
+void ScheduleWidgetChannel::EmitDeepLinkValue(
+    const flutter::EncodableValue& value) {
+  pending_deep_link_ = value;
+  if (!channel_) return;
+  pending_deep_link_ = flutter::EncodableValue();
+  channel_->InvokeMethod("onDeepLink",
+                         std::make_unique<flutter::EncodableValue>(value));
+}
+
+void ScheduleWidgetChannel::HandleScheduleNativeReminders(
+    const flutter::MethodCall<flutter::EncodableValue>& call,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  std::vector<ScheduleReminder> reminders;
+  if (call.arguments() != nullptr) {
+    if (const auto* args =
+            std::get_if<flutter::EncodableMap>(call.arguments())) {
+      auto it = args->find(flutter::EncodableValue("reminders"));
+      if (it != args->end()) {
+        if (const auto* list =
+                std::get_if<flutter::EncodableList>(&it->second)) {
+          reminders.reserve(list->size());
+          for (const flutter::EncodableValue& entry : *list) {
+            const auto* item = std::get_if<flutter::EncodableMap>(&entry);
+            if (item == nullptr) continue;
+            reminders.push_back(ParseReminderMap(*item));
+          }
+        }
+      }
+    }
+  }
+  const bool ok = reminder_native_ != nullptr &&
+                  reminder_native_->ScheduleReminders(reminders);
+  result->Success(flutter::EncodableValue(ok));
+}
+
+void ScheduleWidgetChannel::HandleShowSystemNotification(
+    const flutter::MethodCall<flutter::EncodableValue>& call,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  std::string title;
+  std::string body;
+  std::string payload;
+  if (call.arguments() != nullptr) {
+    if (const auto* args =
+            std::get_if<flutter::EncodableMap>(call.arguments())) {
+      title = ReadStringField(*args, "title");
+      body = ReadStringField(*args, "body");
+      payload = ReadStringField(*args, "payload");
+    }
+  }
+  // 原生层未初始化时返回 false，让 Dart 侧回退到 PowerShell Toast，
+  // 而不是谎报"已投递"导致通知彻底丢失。
+  if (reminder_native_ == nullptr) {
+    result->Success(flutter::EncodableValue(false));
+    return;
+  }
+  const bool shown =
+      reminder_native_->ShowSystemNotification(title, body, payload);
+  result->Success(flutter::EncodableValue(shown));
 }
 
 void ScheduleWidgetChannel::HandleMethodCall(
@@ -680,18 +816,36 @@ void ScheduleWidgetChannel::HandleMethodCall(
   }
 
   if (method == "getInitialDeepLink") {
-    if (pending_deep_link_.empty()) {
+    if (pending_deep_link_.IsNull()) {
       result->Success(flutter::EncodableValue());
     } else {
-      std::string link = std::move(pending_deep_link_);
-      pending_deep_link_.clear();
-      result->Success(flutter::EncodableValue(link));
+      flutter::EncodableValue link = std::move(pending_deep_link_);
+      pending_deep_link_ = flutter::EncodableValue();
+      result->Success(link);
     }
     return;
   }
 
-  if (method == "scheduleNativeReminders" ||
-      method == "cancelAllScheduleReminders") {
+  if (method == "scheduleNativeReminders") {
+    HandleScheduleNativeReminders(call, std::move(result));
+    return;
+  }
+
+  if (method == "cancelAllScheduleReminders") {
+    if (reminder_native_) {
+      reminder_native_->CancelAll();
+    }
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "showSystemNotification") {
+    HandleShowSystemNotification(call, std::move(result));
+    return;
+  }
+
+  if (method == "cancelAuthNotifications") {
+    // Windows 的托盘气泡没有持久队列（系统自行回收），无需按前缀清理。
     result->Success(flutter::EncodableValue(true));
     return;
   }

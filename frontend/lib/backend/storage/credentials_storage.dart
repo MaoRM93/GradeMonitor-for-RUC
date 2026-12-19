@@ -504,36 +504,44 @@ class CredentialsStorage {
     }
   }
 
-  // -------------------------------------------------- 兜底：0600 文件 + base64
+  // -------------------------------------------------- 旧版不安全兜底文件的清理
+  //
+  // 历史版本在系统安全存储失败时，会把 Base64 编码的密码写进 0600 文件
+  // （credentials.bin / credentials_<name>.bin）。Base64 不是加密，这等于明文
+  // 落盘。新版本**不再写入**任何兜底文件，并在启动/读取时主动删除残留副本。
 
-  static String? _fallbackRead() {
-    final path = _dataFile(_credFileName);
-    try {
-      final file = File(path);
-      if (!file.existsSync()) return null;
-      final raw = file.readAsStringSync(encoding: ascii).trim();
-      if (raw.isEmpty) return null;
-      return utf8.decode(base64.decode(raw));
-    } catch (e) {
-      _logger.warning('读取兜底凭据文件失败: $e');
-      return null;
+  /// 是否运行在提供系统安全存储的平台上（macOS 钥匙串 / Windows DPAPI /
+  /// Android Keystore）。其它平台一律视为“安全存储不可用”。
+  static bool get secureStorageSupported =>
+      Platform.isAndroid || Platform.isMacOS || Platform.isWindows;
+
+  /// 删除旧版本遗留的不安全兜底凭据文件（Base64 + 0600）。
+  ///
+  /// 返回是否清理干净。可重复调用。
+  static bool purgeLegacyFallbackFiles() {
+    var ok = true;
+    for (final name in <String?>[null, ..._secretLoaded, ..._knownSecretNames]) {
+      final path = name == null ? _dataFile(_credFileName) : _secretFile(name);
+      try {
+        final file = File(path);
+        if (file.existsSync()) {
+          file.deleteSync();
+          _logger.warning('已删除旧版本不安全兜底凭据文件: $name');
+        }
+      } catch (e) {
+        ok = false;
+        _logger.warning('删除旧版兜底凭据文件失败（$name）: ${e.runtimeType}');
+      }
     }
+    return ok;
   }
 
-  static bool _fallbackWrite(String password) {
-    final path = _dataFile(_credFileName);
-    try {
-      final encoded = ascii.encode(base64.encode(utf8.encode(password)));
-      _writeBytesRestricted(path, Uint8List.fromList(encoded));
-      return true;
-    } catch (e) {
-      _logger.warning('写入兜底凭据文件失败: $e');
-      return false;
-    }
-  }
-
-  static bool _fallbackClear() {
-    final path = _dataFile(_credFileName);
+  /// 删除单个旧版兜底文件；[name] 为 null 时删除教务密码的兜底文件。
+  ///
+  /// 与 [purgeLegacyFallbackFiles] 不同，这里的失败只记日志、不抛异常，
+  /// 因为调用方（clearPassword / clearSecret）已经在做尽力清理。
+  static bool _deleteLegacyFallbackFile(String? name) {
+    final path = name == null ? _dataFile(_credFileName) : _secretFile(name);
     try {
       final file = File(path);
       if (file.existsSync()) {
@@ -541,50 +549,17 @@ class CredentialsStorage {
       }
       return true;
     } catch (e) {
-      _logger.warning('清理兜底凭据文件失败: ${e.runtimeType}');
+      _logger.warning('清理旧版兜底凭据文件失败（$name）: ${e.runtimeType}');
       return false;
     }
   }
 
-  static String? _fallbackReadNamed(String name) {
-    final path = _secretFile(name);
-    try {
-      final file = File(path);
-      if (!file.existsSync()) return null;
-      final raw = file.readAsStringSync(encoding: ascii).trim();
-      if (raw.isEmpty) return null;
-      return utf8.decode(base64.decode(raw));
-    } catch (e) {
-      _logger.warning('读取兜底凭据文件失败（$name）: $e');
-      return null;
-    }
-  }
-
-  static bool _fallbackWriteNamed(String name, String value) {
-    final path = _secretFile(name);
-    try {
-      final encoded = ascii.encode(base64.encode(utf8.encode(value)));
-      _writeBytesRestricted(path, Uint8List.fromList(encoded));
-      return true;
-    } catch (e) {
-      _logger.warning('写入兜底凭据文件失败（$name）: $e');
-      return false;
-    }
-  }
-
-  static bool _fallbackClearNamed(String name) {
-    final path = _secretFile(name);
-    try {
-      final file = File(path);
-      if (file.existsSync()) {
-        file.deleteSync();
-      }
-      return true;
-    } catch (e) {
-      _logger.warning('清理兜底凭据文件失败（$name）: ${e.runtimeType}');
-      return false;
-    }
-  }
+  /// 已知的命名密钥（用于清理兜底文件；未知名字的兜底文件由调用方显式清理）。
+  static const Set<String> _knownSecretNames = <String>{
+    'career-oauth-credentials',
+    'career-oauth-session',
+    'v-password',
+  };
 
   // ------------------------------------------------------------------ 对外接口
 
@@ -616,7 +591,8 @@ class CredentialsStorage {
         }
       }
     } else {
-      value = _fallbackRead();
+      // 无系统安全存储的平台不读任何兜底文件：Base64 不是加密。
+      value = null;
     }
 
     _cached = (value != null && value.isNotEmpty) ? value : null;
@@ -655,12 +631,14 @@ class CredentialsStorage {
         }
       }
     } else {
-      ok = _fallbackWrite(password);
+      _logger.error('当前平台没有可用的系统安全存储，已拒绝保存登录凭据');
+      return false;
     }
 
     if (!ok) {
-      _logger.warning('凭据安全存储不可用，降级写入 0600 兜底文件');
-      ok = _fallbackWrite(password);
+      // 绝不静默降级为 Base64 文件；由上层提示用户改用仅查看模式。
+      _logger.error('系统安全存储不可用，已拒绝保存登录凭据');
+      return false;
     }
 
     if (ok) {
@@ -691,7 +669,7 @@ class CredentialsStorage {
         _logger.warning('清理 DPAPI 凭据失败: ${e.runtimeType}');
       }
     }
-    ok = _fallbackClear() && ok;
+    ok = _deleteLegacyFallbackFile(null) && ok;
     return ok;
   }
 
@@ -702,7 +680,7 @@ class CredentialsStorage {
     var ok = true;
     if (Platform.isAndroid) {
       ok = await AndroidPlatformService.instance.deleteSecure(keychainAccount) && ok;
-      ok = _fallbackClear() && ok;
+      ok = _deleteLegacyFallbackFile(null) && ok;
       return ok;
     }
     return clearPassword();
@@ -752,7 +730,7 @@ class CredentialsStorage {
         }
       }
     } else {
-      value = _fallbackReadNamed(key);
+      value = null;
     }
 
     final normalized = (value != null && value.isNotEmpty) ? value : null;
@@ -803,18 +781,13 @@ class CredentialsStorage {
           _logger.warning('写入 DPAPI 凭据失败（$key）: $e');
         }
       }
-    } else if (allowFallback) {
-      ok = _fallbackWriteNamed(key, value);
     }
 
-    if (!ok && (Platform.isMacOS || !allowFallback)) {
-      // macOS 钥匙串不可用时不能把 PAT 降级为 Base64 文件；那不是加密。
-      _logger.error('凭据安全存储不可用（$key），已拒绝写入不安全兜底文件');
-      return false;
-    }
+    // allowFallback 参数保留是为了兼容旧调用点，但已彻底停用：
+    // 安全存储失败时绝不把密钥降级写进 Base64 文件。
     if (!ok) {
-      _logger.warning('凭据安全存储不可用（$key），降级写入受限兜底文件');
-      ok = _fallbackWriteNamed(key, value);
+      _logger.error('系统安全存储不可用（$key），已拒绝写入不安全兜底文件');
+      return false;
     }
 
     if (ok) {
@@ -854,7 +827,7 @@ class CredentialsStorage {
         _logger.warning('清理 DPAPI 凭据失败（$key）: ${e.runtimeType}');
       }
     }
-    ok = _fallbackClearNamed(key) && ok;
+    ok = _deleteLegacyFallbackFile(key) && ok;
     return ok;
   }
 

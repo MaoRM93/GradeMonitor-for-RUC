@@ -32,12 +32,16 @@ class CareerLecturesTab extends StatelessWidget {
     required this.controller,
     this.onOpenOfficial,
     this.onLogin,
+    this.onOpenDetail,
   });
 
   final CareerLectureController controller;
 
   final VoidCallback? onLogin;
   final ValueChanged<String>? onOpenOfficial;
+
+  /// 自定义活动详情页打开回调；为空时回退至只读详情页。
+  final ValueChanged<CareerLecture>? onOpenDetail;
 
   @override
   Widget build(BuildContext context) {
@@ -178,6 +182,11 @@ class CareerLecturesTab extends StatelessWidget {
   }
 
   void _openDetail(BuildContext context, CareerLecture lecture) {
+    final handler = onOpenDetail;
+    if (handler != null) {
+      handler(lecture);
+      return;
+    }
     unawaited(
       Navigator.of(context, rootNavigator: isCompactLayout(context)).push(
         MaterialPageRoute<void>(
@@ -504,7 +513,7 @@ class _CareerLectureDetailPageState extends State<CareerLectureDetailPage> {
           fetch: service.fetchPoster,
           child: Scaffold(
             appBar: const SecondaryAppBar(title: '讲座详情'),
-            extendBodyBehindAppBar: true,
+            extendBodyBehindAppBar: false,
             body: Builder(
               builder: (bodyContext) => SingleChildScrollView(
                 padding: EdgeInsets.fromLTRB(

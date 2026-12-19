@@ -13,6 +13,7 @@ import 'auth/cas_login.dart';
 import 'auth/jw_login.dart';
 import 'auth/login_manager.dart';
 import 'service/account_lifecycle_service.dart';
+import 'service/unified_auth_api.dart';
 import 'service/curriculum_service.dart';
 import 'service/data_cleanup_service.dart';
 import 'service/developer_auth_service.dart';
@@ -313,6 +314,14 @@ class LocalBackend {
       return LocalApiResponse(e.statusCode, <String, dynamic>{
         'detail': e.detail,
       });
+    } on UnifiedApiException catch (e) {
+      _log.debug(
+        '<-- $normalizedMethod $normalizedPath ${e.statusCode} '
+        '(${sw.elapsedMilliseconds}ms)',
+      );
+      return LocalApiResponse(e.statusCode, <String, dynamic>{
+        'detail': e.detail,
+      });
     } on CurriculumException catch (e) {
       return LocalApiResponse(e.statusCode, <String, dynamic>{
         'detail': e.detail,
@@ -375,6 +384,49 @@ class LocalBackend {
     }
     if (method == 'POST' && path == '/api/logout') {
       return LocalApiResponse(200, await _handleLogout());
+    }
+
+    // ---- 统一认证（数智人大 + 微人大 双平台） ----
+    if (method == 'GET' && path == '/api/auth/unified/status') {
+      return LocalApiResponse(200, await _handleUnifiedStatus());
+    }
+    if (method == 'POST' && path == '/api/auth/unified/captcha') {
+      return LocalApiResponse(200, await _handleUnifiedCaptcha(body));
+    }
+    if (method == 'POST' && path == '/api/auth/unified/login') {
+      return LocalApiResponse(200, await _handleUnifiedLogin(body));
+    }
+    if (method == 'POST' && path == '/api/auth/unified/reauth') {
+      return LocalApiResponse(200, await _handleUnifiedReauth(body));
+    }
+    if (method == 'POST' && path == '/api/auth/unified/platform') {
+      return LocalApiResponse(200, await _handleUnifiedPlatform(body));
+    }
+    if (method == 'POST' && path == '/api/auth/unified/credentials') {
+      return LocalApiResponse(200, await _handleUnifiedCredentials());
+    }
+    if (method == 'GET' && path == '/api/auth/unified/reminder') {
+      return LocalApiResponse(200, await _handleAuthReminderCheck());
+    }
+
+    // ---- 职业实践（职业规划平台原生报名 / 退报） ----
+    if (method == 'GET' && path == '/api/career/practice/detail') {
+      return LocalApiResponse(200, await _handleCareerDetail(query));
+    }
+    if (method == 'GET' && path == '/api/career/practice/enroll-record') {
+      return LocalApiResponse(200, await _handleCareerEnrollRecord(query));
+    }
+    if (method == 'GET' && path == '/api/career/practice/profile') {
+      return LocalApiResponse(200, await _handleCareerProfile());
+    }
+    if (method == 'POST' && path == '/api/career/practice/enroll') {
+      return LocalApiResponse(200, await _handleCareerEnroll(body));
+    }
+    if (method == 'POST' && path == '/api/career/practice/remove') {
+      return LocalApiResponse(200, await _handleCareerRemove(body));
+    }
+    if (method == 'GET' && path == '/api/career/practice/status') {
+      return LocalApiResponse(200, await _handleCareerStatus());
     }
 
     // ---- Data ----
@@ -851,6 +903,60 @@ class LocalBackend {
       'settings': result.settings,
     };
   }
+
+  // ---------- 统一认证 / 职业实践（委托给 unified_auth_api） ----------
+
+  UnifiedAuthApi get _unifiedApi => UnifiedAuthApi(
+    clearInMemoryCache: _clearInMemoryAcademicCache,
+    reloadAccountCache: _initCache,
+  );
+
+  Future<Map<String, dynamic>> _handleUnifiedStatus() =>
+      _unifiedApi.status();
+
+  Future<Map<String, dynamic>> _handleUnifiedCaptcha(
+    Map<String, dynamic> body,
+  ) => _unifiedApi.captcha(body);
+
+  Future<Map<String, dynamic>> _handleUnifiedLogin(
+    Map<String, dynamic> body,
+  ) => _unifiedApi.login(body);
+
+  Future<Map<String, dynamic>> _handleUnifiedReauth(
+    Map<String, dynamic> body,
+  ) => _unifiedApi.reauth(body);
+
+  Future<Map<String, dynamic>> _handleUnifiedPlatform(
+    Map<String, dynamic> body,
+  ) => _unifiedApi.platform(body);
+
+  Future<Map<String, dynamic>> _handleUnifiedCredentials() =>
+      _unifiedApi.clearCredentials();
+
+  Future<Map<String, dynamic>> _handleAuthReminderCheck() =>
+      _unifiedApi.reminderCheck();
+
+  Future<Map<String, dynamic>> _handleCareerDetail(
+    Map<String, dynamic> query,
+  ) => _unifiedApi.careerDetail(query);
+
+  Future<Map<String, dynamic>> _handleCareerEnrollRecord(
+    Map<String, dynamic> query,
+  ) => _unifiedApi.careerEnrollRecord(query);
+
+  Future<Map<String, dynamic>> _handleCareerProfile() =>
+      _unifiedApi.careerProfile();
+
+  Future<Map<String, dynamic>> _handleCareerEnroll(
+    Map<String, dynamic> body,
+  ) => _unifiedApi.careerEnroll(body);
+
+  Future<Map<String, dynamic>> _handleCareerRemove(
+    Map<String, dynamic> body,
+  ) => _unifiedApi.careerRemove(body);
+
+  Future<Map<String, dynamic>> _handleCareerStatus() =>
+      _unifiedApi.careerStatus();
 
   // ---------- Data 处理 ----------
 
@@ -1821,7 +1927,7 @@ class LocalBackend {
       final oldRank = CacheStorage.loadLocalRank(account: username);
       final rs = RankService(username, password);
       final newRank = await rs.fetchLatestRank(
-        semesters: CacheStorage.deriveSemestersFromLocalGrades(),
+        forceRefreshSemesters: true,
       );
       if (!queryStillValid()) {
         return <String, dynamic>{
@@ -1831,21 +1937,12 @@ class LocalBackend {
       }
       if (newRank != null) {
         final rankChanges = <String>[];
-        if (oldRank != null) {
-          if (newRank['pm']?.toString() != oldRank['pm']?.toString()) {
-            rankChanges.add(
-              '专业排名: ${oldRank['pm']}/${oldRank['countnum']} '
-              '→ ${newRank['pm']}/${newRank['countnum']}',
-            );
-          }
-          if (newRank['bjpm']?.toString() != oldRank['bjpm']?.toString()) {
-            rankChanges.add(
-              '班级排名: ${oldRank['bjpm']}/${oldRank['bjgms']} '
-              '→ ${newRank['bjpm']}/${newRank['bjgms']}',
-            );
-          }
-        } else {
+        if (oldRank == null || oldRank.isEmpty) {
           rankChanges.add('首次获取排名数据');
+        } else if (!RankService.hasSameSemesterScope(oldRank, newRank)) {
+          _log.info('排名统计学期范围变化或旧缓存缺少学期记录，已重建排名监控基线（不发送虚假排名变动通知）');
+        } else {
+          rankChanges.addAll(RankService.diffRank(oldRank, newRank));
         }
         _updateRankCache(newRank);
         if (rankChanges.isNotEmpty) {

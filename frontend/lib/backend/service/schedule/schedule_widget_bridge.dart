@@ -14,6 +14,13 @@ class ScheduleWidgetBridge {
   static const MethodChannel defaultChannel = MethodChannel(channelName);
   static final ScheduleWidgetBridge instance = ScheduleWidgetBridge();
 
+  /// 认证提醒（校园账号需要重新登录）通知的 kind 标记，与 macOS 原生
+  /// `ScheduleWidgetChannel.authReauthKind` 保持一致。
+  static const String authReauthKind = 'auth_reauth';
+
+  /// 认证提醒深链：点击通知后引导 Dart 弹出重新登录，不会自动提交登录。
+  static const String authReauthDeepLink = 'grademonitor://auth?route=reauth';
+
   final MethodChannel _channel;
 
   Future<T?> _invoke<T>(String method, [dynamic arguments]) async {
@@ -65,5 +72,50 @@ class ScheduleWidgetBridge {
   Future<bool> isDesktopWidgetEnabled() async {
     final result = await _invoke<bool>('isDesktopWidgetEnabled');
     return result == true;
+  }
+
+  /// 立即投递一条系统通知（Windows 走托盘气泡，macOS 走 UNUserNotificationCenter）。
+  Future<void> showSystemNotification({
+    required String title,
+    required String body,
+    String? payload,
+    String? id,
+    bool authReauth = false,
+  }) async {
+    await tryShowSystemNotification(
+      title: title,
+      body: body,
+      payload: payload,
+      id: id,
+      authReauth: authReauth,
+    );
+  }
+
+  /// 与 [showSystemNotification] 相同，但返回原生层是否确认投递成功。
+  /// 无原生实现（后台 Isolate / 单测 / 未注册插件）时返回 false，
+  /// 供调用方决定是否退回 PowerShell Toast 等兜底方案。
+  Future<bool> tryShowSystemNotification({
+    required String title,
+    required String body,
+    String? payload,
+    String? id,
+    bool authReauth = false,
+  }) async {
+    final result = await _invoke<bool>(
+      'showSystemNotification',
+      <String, dynamic>{
+        'title': title,
+        'body': body,
+        'payload': ?payload,
+        'id': ?id,
+        'kind': authReauth ? authReauthKind : 'system',
+      },
+    );
+    return result == true;
+  }
+
+  /// 取消全部认证提醒通知（macOS 需要按 identifier 前缀删除）。
+  Future<void> cancelAuthNotifications() async {
+    await _invoke<void>('cancelAuthNotifications');
   }
 }

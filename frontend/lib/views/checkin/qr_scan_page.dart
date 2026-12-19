@@ -643,13 +643,10 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
                 borderRadius: BorderRadius.circular(15),
                 child: FittedBox(
                   fit: BoxFit.cover,
-                  child: RotatedBox(
-                    quarterTurns: (preview.quarterTurns + 1) % 4,
-                    child: SizedBox(
-                      width: preview.width.toDouble(),
-                      height: preview.height.toDouble(),
-                      child: Texture(textureId: preview.textureId),
-                    ),
+                  child: SizedBox(
+                    width: (preview.quarterTurns.isOdd ? preview.height : preview.width).toDouble(),
+                    height: (preview.quarterTurns.isOdd ? preview.width : preview.height).toDouble(),
+                    child: Texture(textureId: preview.textureId),
                   ),
                 ),
               ),

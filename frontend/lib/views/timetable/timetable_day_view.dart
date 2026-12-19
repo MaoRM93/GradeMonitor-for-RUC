@@ -11,6 +11,7 @@ import '../../core/service/feature_gate_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/meta_separator.dart';
 import '../../providers/timetable_provider.dart';
+import 'course_detail_sheet.dart';
 import 'timetable_palette.dart';
 
 class TimetableDayView extends StatefulWidget {
@@ -133,15 +134,31 @@ class _TimetableDayViewState extends State<TimetableDayView> {
       return !dayDate.isBefore(sd) && !dayDate.isAfter(ed);
     }).toList();
 
-    // 按开始时间排序（课程和日程统一）。
-    final entries = <_DayEntry>[];
+    // 按开始时间排序（课程按同一时间段叠放，优先展示正常上课）。
+    final slotGroups = <String, List<TimetableCourse>>{};
     for (final c in courses) {
+      final key = '${c.startMinutes}-${c.endMinutes}';
+      slotGroups.putIfAbsent(key, () => <TimetableCourse>[]).add(c);
+    }
+
+    int coursePriority(TimetableCourse c) {
+      if (!c.isCancelled && !c.isMakeup) return 0;
+      if (!c.isCancelled) return 1;
+      return 2;
+    }
+
+    final entries = <_DayEntry>[];
+    for (final group in slotGroups.values) {
+      group.sort((a, b) => coursePriority(a).compareTo(coursePriority(b)));
+      final primary = group.first;
+      final hidden = group.length > 1 ? group.sublist(1) : const <TimetableCourse>[];
       entries.add(_DayEntry(
-        start: c.startMinutes,
-        end: c.endMinutes,
-        course: c,
-        inCurrentWeek: c.explicitDate != null || isCourseInWeek(c, widget.week),
-        isAdjusted: c.isAdjusted,
+        start: primary.startMinutes,
+        end: primary.endMinutes,
+        course: primary,
+        hiddenCourses: hidden,
+        inCurrentWeek: primary.explicitDate != null || isCourseInWeek(primary, widget.week),
+        isAdjusted: primary.isAdjusted,
       ));
     }
     for (final o in dayOverlays) {
@@ -169,7 +186,7 @@ class _TimetableDayViewState extends State<TimetableDayView> {
 
     const weekdayLabels = <String>['一', '二', '三', '四', '五', '六', '日'];
 
-    const agendaPadding = EdgeInsets.fromLTRB(16, 4, 16, 16);
+    const agendaPadding = EdgeInsets.fromLTRB(8, 4, 8, 16);
 
     Widget entryTile(int index) {
       final entry = entries[index];
@@ -198,7 +215,15 @@ class _TimetableDayViewState extends State<TimetableDayView> {
                 entry: entry,
                 isNow: isNow,
                 isPast: isPast,
-                onTap: () => widget.onCourseTap?.call(entry.course!),
+                onTap: entry.hiddenCourses.isNotEmpty
+                    ? () => showCourseDetailSheet(
+                          context,
+                          entry.course!,
+                          week: widget.week,
+                          weekStartDate: snap.weekStartDate,
+                          hiddenCourses: entry.hiddenCourses,
+                        )
+                    : () => widget.onCourseTap?.call(entry.course!),
               ),
       );
     }
@@ -315,6 +340,7 @@ class _DayEntry {
   final int start;
   final int end;
   final TimetableCourse? course;
+  final List<TimetableCourse> hiddenCourses;
   final TimetableOverlayItem? overlay;
   final bool inCurrentWeek;
   final bool isAdjusted;
@@ -324,6 +350,7 @@ class _DayEntry {
     required this.start,
     required this.end,
     this.course,
+    this.hiddenCourses = const <TimetableCourse>[],
     this.overlay,
     this.inCurrentWeek = true,
     this.isAdjusted = false,
@@ -340,6 +367,7 @@ class _CourseCard extends StatelessWidget {
   final String status;
   final bool cancelled;
   final bool makeup;
+  final int hiddenCount;
   final bool inCurrentWeek;
   final bool isNow;
   final bool isPast;
@@ -359,6 +387,7 @@ class _CourseCard extends StatelessWidget {
        status = entry.course!.statusText,
        cancelled = entry.course!.isCancelled,
        makeup = entry.course!.isMakeup,
+       hiddenCount = entry.hiddenCourses.length,
        inCurrentWeek = entry.inCurrentWeek;
 
   _CourseCard.custom({
@@ -375,6 +404,7 @@ class _CourseCard extends StatelessWidget {
        status = '',
        cancelled = false,
        makeup = false,
+       hiddenCount = 0,
        inCurrentWeek = true;
 
   @override
@@ -397,7 +427,7 @@ class _CourseCard extends StatelessWidget {
           child: InkWell(
             onTap: onTap,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
               child: () {
                 final compactTime = FeatureGateService.instance.isEnabled(
                   FeatureGateService.flag1117CompactDayCardTime,
@@ -414,7 +444,7 @@ class _CourseCard extends StatelessWidget {
                       : CrossAxisAlignment.start,
                   children: [
                     SizedBox(
-                      width: 54,
+                      width: 56,
                       child: compactTime
                           ? Column(
                               mainAxisSize: MainAxisSize.min,
@@ -461,7 +491,7 @@ class _CourseCard extends StatelessWidget {
                               ],
                             ),
                     ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -483,6 +513,8 @@ class _CourseCard extends StatelessWidget {
                             if (cancelled) _tag(theme, status.isEmpty ? '停课' : status, scheme.error, scheme.onError),
                             if (!makeup && !cancelled && status.isNotEmpty && status.trim() != '正常' && status.trim() != '上课')
                               _tag(theme, status, scheme.secondaryContainer, scheme.onSecondaryContainer),
+                            if (hiddenCount > 0)
+                              _tag(theme, '+$hiddenCount', scheme.primaryContainer, scheme.onPrimaryContainer),
                           ],
                         ),
                         if (meta.isNotEmpty) ...[
@@ -567,12 +599,12 @@ class _OverlayCard extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           child: Container(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 SizedBox(
-                  width: 62,
+                  width: 56,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
@@ -582,7 +614,7 @@ class _OverlayCard extends StatelessWidget {
                     ],
                   ),
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,

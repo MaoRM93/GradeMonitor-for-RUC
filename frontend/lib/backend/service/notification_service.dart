@@ -8,6 +8,7 @@ import '../storage/feature_gates_storage.dart';
 import '../storage/notification_center.dart';
 import '../storage/settings_storage.dart';
 import 'forwarder_service.dart';
+import 'schedule/schedule_widget_bridge.dart';
 
 /// 后端通知服务：构造通知正文、落盘 recent_change、触发移动端转发，
 /// 并通过进程内事件回调（[onEmitEvent]）交由 Flutter 原生通知通道展示。
@@ -160,10 +161,6 @@ class BackendNotificationService {
     int newCount = 0,
     int changedCount = 0,
     List<Map<String, dynamic>>? courseDetails,
-    String rankPm = 'N/A',
-    String rankCountnum = 'N/A',
-    String rankBjpm = 'N/A',
-    String rankBjgms = 'N/A',
     bool isSimple = false,
   }) {
     final structured = _buildGradesExtra(courseDetails);
@@ -358,6 +355,17 @@ class BackendNotificationService {
       unawaited(_fallbackMacOsascript(title, message));
       return true;
     }
+    if (Platform.isWindows) {
+      unawaited(
+        _fallbackWindows(
+          title,
+          message,
+          payload: payload,
+          authReauth: false,
+        ),
+      );
+      return true;
+    }
     return false;
   }
 
@@ -437,6 +445,100 @@ class BackendNotificationService {
     // macOS 兜底：osascript
     if (Platform.isMacOS) {
       unawaited(_fallbackMacOsascript(title, message));
+    }
+    // Windows 兜底：原生托盘气泡，不可用时退回 PowerShell Toast
+    if (Platform.isWindows) {
+      final kind = (extra?['kind'] ?? '').toString();
+      final isAuth = kind == ScheduleWidgetBridge.authReauthKind;
+      unawaited(_fallbackWindows(title, message, authReauth: isAuth));
+    }
+  }
+
+  /// Windows 兜底：先走原生托盘气泡（schedule_widget 通道），
+  /// 通道不可用（后台 Isolate / 原生未注册）时退回 PowerShell Toast。
+  static Future<void> _fallbackWindows(
+    String title,
+    String message, {
+    String? payload,
+    bool authReauth = false,
+  }) async {
+    try {
+      final effectivePayload = payload ??
+          (authReauth ? ScheduleWidgetBridge.authReauthDeepLink : null);
+      final delivered = await ScheduleWidgetBridge.instance
+          .tryShowSystemNotification(
+            title: title,
+            body: message,
+            payload: effectivePayload,
+            authReauth: authReauth,
+          );
+      if (delivered) {
+        _logger.info('Windows 托盘气泡通知已发送: $title');
+        return;
+      }
+      _logger.debug('Windows 原生通知通道不可用，回退 PowerShell Toast');
+    } catch (e) {
+      // 不打印 payload，避免泄漏深链参数。
+      _logger.debug('Windows 原生通知投递失败，回退 PowerShell Toast: $e');
+    }
+    await _fallbackWindowsToast(title, message);
+  }
+
+  /// XML 文本节点转义（Toast 模板要求合法 XML）。
+  static String _escapeXml(String value) => value
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&apos;');
+
+  /// 兜底：PowerShell + WinRT Toast（AppId 固定 GradeMonitor）。
+  static Future<void> _fallbackWindowsToast(
+    String title,
+    String message,
+  ) async {
+    if (!Platform.isWindows) return;
+    try {
+      final trimmedTitle = title.trim();
+      final safeTitle = _escapeXml(
+        trimmedTitle.isEmpty ? 'GradeMonitor' : trimmedTitle,
+      );
+      final safeBody = _escapeXml(message.trim());
+      final textNodes = StringBuffer('<text>$safeTitle</text>');
+      if (safeBody.isNotEmpty) {
+        textNodes.write('<text>$safeBody</text>');
+      }
+      final toastXml =
+          '<toast><visual><binding template="ToastGeneric">'
+          '$textNodes</binding></visual></toast>';
+      final script = <String>[
+        r'$ErrorActionPreference = "Stop"',
+        '[Windows.UI.Notifications.ToastNotificationManager, '
+            'Windows.UI.Notifications, ContentType = WindowsRuntime] '
+            '| Out-Null',
+        '[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, '
+            'ContentType = WindowsRuntime] | Out-Null',
+        "\$xmlText = '${toastXml.replaceAll("'", "''")}'",
+        r'$xml = New-Object Windows.Data.Xml.Dom.XmlDocument',
+        r'$xml.LoadXml($xmlText)',
+        r'$toast = New-Object Windows.UI.Notifications.ToastNotification $xml',
+        '[Windows.UI.Notifications.ToastNotificationManager]'
+            "::CreateToastNotifier('GradeMonitor').Show(\$toast)",
+      ].join('\n');
+
+      final result = await Process.run('powershell', <String>[
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        script,
+      ]).timeout(const Duration(seconds: 5));
+      if (result.exitCode == 0) {
+        _logger.info('通知已发送（PowerShell Toast 兜底）: $title');
+      } else {
+        _logger.warning('PowerShell Toast 兜底失败 (exit=${result.exitCode})');
+      }
+    } catch (e) {
+      _logger.error('PowerShell Toast 兜底失败: $title', e);
     }
   }
 

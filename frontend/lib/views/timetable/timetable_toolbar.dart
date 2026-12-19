@@ -4,6 +4,7 @@ library;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../../backend/service/schedule/schedule_widget_bridge.dart';
+import '../../backend/service/schedule/unified_schedule_service.dart';
 
 import '../../backend/service/timetable/timetable_models.dart';
 import '../../backend/service/timetable/timetable_time.dart';
@@ -67,8 +68,8 @@ class TimetableToolbar extends StatelessWidget {
       onSelectSemester: onSelectSemester,
     );
 
-    /// 紧凑模式下的固定尺寸图标按钮：IconButton 的 Material3 最小尺寸会
-    /// 撑到 40–48 逻辑像素，窄屏一行放不下，这里直接用 InkResponse 定尺寸。
+    /// 紧凑模式下的圆形图标按钮：统一圆底与描边图标，适配窄屏不溢出。
+    final circleBg = scheme.onSurface.withValues(alpha: 0.06);
     Widget compactIcon({
       required String tooltip,
       required IconData icon,
@@ -77,14 +78,19 @@ class TimetableToolbar extends StatelessWidget {
     }) {
       return Tooltip(
         message: tooltip,
-        child: InkResponse(
-          onTap: onPressed,
-          radius: 20,
-          child: SizedBox(
-            width: 32,
-            height: 40,
-            child: Center(
-              child: child ?? Icon(icon, size: 20),
+        child: Material(
+          color: circleBg,
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onPressed,
+            customBorder: const CircleBorder(),
+            child: SizedBox(
+              width: 30,
+              height: 30,
+              child: Center(
+                child: child ?? Icon(icon, size: 17, color: onPressed == null ? scheme.onSurface.withValues(alpha: 0.38) : scheme.onSurface),
+              ),
             ),
           ),
         ),
@@ -114,7 +120,7 @@ class TimetableToolbar extends StatelessWidget {
         if (compact)
           compactIcon(
             tooltip: '上一周',
-            icon: Icons.chevron_left_rounded,
+            icon: Icons.chevron_left,
             onPressed: onPreviousWeek,
           )
         else
@@ -124,15 +130,18 @@ class TimetableToolbar extends StatelessWidget {
             onPressed: onPreviousWeek,
           ),
         if (compact)
-          Expanded(
-            child: Text(
-              '第$week周',
-              maxLines: 1,
-              textAlign: TextAlign.center,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w600,
-                fontSize: 13,
+          Flexible(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Text(
+                '第$week周',
+                maxLines: 1,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
               ),
             ),
           )
@@ -176,7 +185,7 @@ class TimetableToolbar extends StatelessWidget {
         if (compact)
           compactIcon(
             tooltip: '下一周',
-            icon: Icons.chevron_right_rounded,
+            icon: Icons.chevron_right,
             onPressed: onNextWeek,
           )
         else
@@ -197,6 +206,12 @@ class TimetableToolbar extends StatelessWidget {
         : null;
 
     final actions = <Widget>[
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS)
+        (compact ? compactIcon : iconButton)(
+          tooltip: '添加今日课表小组件',
+          icon: Icons.file_download_outlined,
+          onPressed: () => _showMacWidget(context),
+        ),
       if (!compact && !_isCurrentWeek(state))
         TextButton.icon(
           onPressed: onToday,
@@ -207,20 +222,20 @@ class TimetableToolbar extends StatelessWidget {
         if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
           compactIcon(
             tooltip: '一键添加到桌面',
-            icon: Icons.download_rounded,
+            icon: Icons.file_download_outlined,
             onPressed: () => _pinSchedule(context),
           ),
         compactIcon(
           tooltip: '选择学期',
-          icon: Icons.calendar_today_rounded,
+          icon: Icons.calendar_today_outlined,
           onPressed: state.semesters.isEmpty
               ? null
               : () => _showSemesterDialog(context, state, onSelectSemester),
         ),
-        compactIcon(tooltip: '添加日程', icon: Icons.add_rounded, onPressed: onAddCustom),
+        compactIcon(tooltip: '添加日程', icon: Icons.add, onPressed: onAddCustom),
         compactIcon(
           tooltip: '从教务系统同步课表',
-          icon: Icons.sync_rounded,
+          icon: Icons.refresh,
           onPressed: refreshing ? null : onRefresh,
           child: syncChild,
         ),
@@ -257,10 +272,11 @@ class TimetableToolbar extends StatelessWidget {
 
     if (compact) {
       return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
         child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Expanded(child: weekNavigator),
+            Flexible(child: weekNavigator),
             ...actions,
           ],
         ),
@@ -306,27 +322,69 @@ class TimetableToolbar extends StatelessWidget {
     return maxWeek > 0 ? '共 $maxWeek 教学周' : '教学周';
   }
 
+  Future<void> _showMacWidget(BuildContext context) async {
+    var busy = false;
+    var message = '';
+    await showDialog<void>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(builder: (context, update) {
+        Future<void> refresh() async {
+          update(() => busy = true);
+          try {
+            final snapshot = await UnifiedScheduleService().refreshFromLocalStorage(
+              account: state.account,
+              semesterId: state.selectedSemesterId,
+            );
+            final ok = await ScheduleWidgetBridge.defaultChannel
+                .invokeMethod<bool>('reloadScheduleWidget');
+            message = ok != true ? '无法刷新小组件，请重新打开应用后重试'
+                : snapshot.status == 'logged_out' ? '请先登录'
+                : snapshot.status == 'unsynced' ? '请先从教务系统同步课表'
+                : '已更新课表数据，桌面显示可能稍有延迟';
+          } catch (_) {
+            message = '刷新失败，请检查小组件是否已添加后重试';
+          } finally {
+            if (context.mounted) update(() => busy = false);
+          }
+        }
+        return AlertDialog(
+          title: const Text('今日课表小组件'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Text('右键点击桌面，选择“编辑小组件”，搜索 GradeMonitor，添加中号“今日课表”。'),
+            if (message.isNotEmpty) Padding(
+              padding: const EdgeInsets.only(top: 12), child: Text(message)),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('关闭')),
+            FilledButton.icon(onPressed: busy ? null : refresh,
+              icon: const Icon(Icons.refresh), label: Text(busy ? '刷新中' : '刷新课表数据')),
+          ],
+        );
+      }),
+    );
+  }
+
   static Future<void> _pinSchedule(BuildContext context) async {
     final result = await ScheduleWidgetBridge.instance.requestPin();
     if (!context.mounted) return;
     if (result == 'requested') {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('请在桌面确认添加。如未出现弹窗，可长按桌面空白处添加「课表日程」。'),
+        content: Text('请在桌面确认添加。如未出现弹窗，可长按桌面空白处添加“课表日程”。'),
       ));
       return;
     }
     final steps = switch (result) {
-      'xiaomi' || 'redmi' || 'poco' => '双指捏合桌面，打开「添加小部件」，在全部或安卓小部件中查找。',
-      'huawei' || 'honor' => '双指捏合桌面，打开「窗口小工具」或「桌面卡片」中的小工具。',
-      'oppo' || 'realme' || 'oneplus' => '长按桌面空白处，打开「插件」或「小布组件」中的安卓组件。',
-      'vivo' || 'iqoo' => '长按桌面空白处，打开「原子组件」或「桌面挂件」。',
-      _ => '长按桌面空白处，打开「小组件」或「小工具」。',
+      'xiaomi' || 'redmi' || 'poco' => '双指捏合桌面，打开“添加小部件”，在全部或安卓小部件中查找。',
+      'huawei' || 'honor' => '双指捏合桌面，打开“窗口小工具”或“桌面卡片”中的小工具。',
+      'oppo' || 'realme' || 'oneplus' => '长按桌面空白处，打开“插件”或“小布组件”中的安卓组件。',
+      'vivo' || 'iqoo' => '长按桌面空白处，打开“原子组件”或“桌面挂件”。',
+      _ => '长按桌面空白处，打开“小组件”或“小工具”。',
     };
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('手动添加到桌面'),
-        content: Text('$steps\n找到 GradeMonitor 的「课表日程」，长按拖到桌面空白处。'),
+        content: Text('$steps\n找到 GradeMonitor 的“课表日程”，长按拖到桌面空白处。'),
         actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('知道了'))],
       ),
     );
@@ -507,12 +565,13 @@ class _ViewMenuButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return PopupMenuButton<String>(
+    final menuButton = PopupMenuButton<String>(
       tooltip: '视图',
       clipBehavior: Clip.antiAlias,
-      padding: compact ? _kCompactIconPadding : const EdgeInsets.all(8),
-      iconSize: compact ? 18 : null,
-      icon: compact ? const Icon(Icons.more_vert_rounded) : null,
+      padding: compact ? EdgeInsets.zero : const EdgeInsets.all(8),
+      constraints: compact ? const BoxConstraints(minWidth: 30, minHeight: 30) : null,
+      iconSize: compact ? 17 : null,
+      icon: compact ? Icon(Icons.more_vert, size: 17, color: scheme.onSurface) : null,
       onSelected: _handle,
       itemBuilder: (context) => [
         if (onToggleViewMode != null)
@@ -634,6 +693,17 @@ class _ViewMenuButton extends StatelessWidget {
             ),
           ),
       ],
+    );
+    if (!compact) return menuButton;
+    return Material(
+      color: scheme.onSurface.withValues(alpha: 0.06),
+      shape: const CircleBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: SizedBox(
+        width: 30,
+        height: 30,
+        child: Center(child: menuButton),
+      ),
     );
   }
 

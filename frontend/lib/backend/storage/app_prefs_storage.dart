@@ -49,6 +49,9 @@ class AppPrefsStorage {
   static const String activitiesPlanWeek = 'activities_plan_week';
   static const String activitiesPlanSemester = 'activities_plan_semester';
   static const String activitiesGoal = 'activities_goal';
+  static const String authMigrationClearedBuild = 'auth_migration_cleared_build';
+  static const String authMigrationCompletedBuild =
+      'auth_migration_completed_build';
 
   static Map<String, dynamic> _load() {
     final cached = _cache;

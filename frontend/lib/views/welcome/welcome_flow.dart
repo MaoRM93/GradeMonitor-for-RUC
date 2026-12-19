@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,7 +12,11 @@ import '../../widgets/secondary_app_bar.dart';
 import '../../widgets/android_keep_alive_guide.dart';
 import '../../widgets/feature_gate.dart';
 import '../../widgets/expressive_switch.dart';
+import '../../backend/auth/legacy_auth_migration.dart';
 import '../../providers/settings_provider.dart';
+import '../../providers/unified_auth_provider.dart';
+import '../../backend/auth/unified_auth_service.dart';
+import '../auth/unified_login_card.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import '../../widgets/toast_host.dart';
 import '../../widgets/window_controls.dart';
@@ -76,7 +79,6 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
   // → 7 保留后台运行（Android 完整模式专用）→ 8 主题选择 → 9 完成
   static const int _pIntro = 0;
   static const int _pAgreement = 1;
-  static const int _pLoginMode = 2;
   static const int _pAccount = 3;
   static const int _pWorkMode = 4;
   static const int _pMonitor = 5;
@@ -87,10 +89,6 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
 
   /// 引导页“卡片级”容器统一圆角：与主按钮、全局输入框的 12 对齐。
   /// 4px 只用于“推荐 / 需验证码”小标签，不参与此常量。
-
-  /// 主题输入框（contentPadding 16/14 + 浮动标签）实测渲染高度 55；
-  /// 验证码图片块取同值，保证同一行内视觉高度一致。
-  static const double _captchaTileHeight = 55;
 
   int _page = _pIntro;
   int _transitionDirection = 1;
@@ -103,33 +101,21 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
   int _countdown = 10;
   Timer? _countdownTimer;
 
-  // ---- 登录入口选择页 ----
-  List<LoginMode> _loginModes = const [];
+  // ---- 账号页 ----
+  //
+  // 认证方式统一由 UnifiedLoginCard 承担：一个学号、一套或两套密码、
+  // 两套独立验证码、一个登录按钮。引导流程不再让普通用户选择
+  // “教务直连 / CAS / 传统登录”，旧的入口选择只保留在开发者调试里。
   bool _rememberMe = true;
   String _loginMode = 'cas';
-  bool _modesLoading = false;
-  bool _modesLoaded = false;
-
-  // ---- 账号页 ----
+  final bool _verifying = false;
   final _usernameCtrl = TextEditingController();
-  final _passwordCtrl = TextEditingController();
-  final _captchaCtrl = TextEditingController();
-  bool _hidePassword = true;
-  bool _verifying = false;
 
-  // ---- 验证码 ----
-  /// 当前选中的入口是否**固定**需要验证码（CAS）
-  bool _modeNeedsCaptcha = false;
+  /// 微人大会话是否已经建立（登录页显示“已登录 ✓”）。
+  bool _vSessionActive = false;
 
-  /// 登录失败后后端临时要求验证码（教务系统触发风控时）
-  bool _captchaRequiredByServer = false;
-
-  /// 验证码会话 id 与图片（base64 data URI）
-  String _captchaId = '';
-  String _captchaImage = '';
-  bool _captchaLoading = false;
-
-  bool get _showCaptcha => _modeNeedsCaptcha || _captchaRequiredByServer;
+  /// 数智人大是否已完成登录（避免依赖异步刷新的 provider 造成误拦截）。
+  bool _mySignedIn = false;
 
   // ---- 监控设置页 ----
   bool _autoMonitor = false;
@@ -162,10 +148,8 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
       duration: const Duration(milliseconds: 5200),
     )..repeat(reverse: true);
     _pageMotionController = AnimationController(vsync: this);
-    // 账号/密码输入实时刷新主按钮可用状态
+    // 学号输入实时刷新主按钮可用状态
     _usernameCtrl.addListener(_refreshState);
-    _passwordCtrl.addListener(_refreshState);
-    _captchaCtrl.addListener(_refreshState);
 
     UiPrefsService.ensureLoaded().then((_) {
       if (!mounted) return;
@@ -199,8 +183,6 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
     switch (page) {
       case _pAgreement:
         return featureEnabled(FeatureGateService.flag1040Agreement);
-      case _pLoginMode:
-        return featureEnabled(FeatureGateService.flag1041LoginMode);
       case _pAccount:
         return featureEnabled(FeatureGateService.flag1042Account);
       case _pWorkMode:
@@ -276,10 +258,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
       _page = page;
       _pageMotion = _WelcomePageMotion.entering;
     });
-    if (page == _pLoginMode) _loadLoginModes();
-    if (page == _pAccount && _showCaptcha && _captchaImage.isEmpty) {
-      _refreshCaptcha();
-    }
+    if (page == _pAccount) _loadUnifiedAuthState();
 
     await _pageMotionController.animateTo(
       1,
@@ -332,8 +311,6 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
     _ambientController.dispose();
     _pageMotionController.dispose();
     _usernameCtrl.dispose();
-    _passwordCtrl.dispose();
-    _captchaCtrl.dispose();
     super.dispose();
   }
 
@@ -366,8 +343,6 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
       case _pAgreement:
         // 倒计时提醒仅出现在按钮内部
         return _countdown > 0 ? '请再阅读 $_countdown 秒' : '同意';
-      case _pLoginMode:
-        return _modesLoading ? '正在加载...' : '下一步';
       case _pAccount:
         return _verifying ? '正在验证...' : '下一步';
       case _pWorkMode:
@@ -390,19 +365,9 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         return true;
       case _pAgreement:
         return _agreed && _countdown <= 0;
-      case _pLoginMode:
-        return !_modesLoading && _loginMode.isNotEmpty;
       case _pAccount:
-        final base =
-            _usernameCtrl.text.trim().isNotEmpty &&
-            _passwordCtrl.text.isNotEmpty &&
-            !_verifying;
-        // 验证码字符数由教务系统决定，可能是字母、数字或二者混合；前端只
-        // 约束为非空，避免新版验证码因位数变化而无法提交。
-        if (_showCaptcha) {
-          return base && _captchaCtrl.text.trim().isNotEmpty;
-        }
-        return base;
+        // 密码与验证码由统一登录卡片自行校验并提交。
+        return !_verifying;
       case _pWorkMode:
         return true;
       case _pMonitor:
@@ -415,81 +380,6 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
     }
   }
 
-  /// 加载登录入口列表（进入“选择登录入口”页时调用一次）
-  Future<void> _loadLoginModes() async {
-    if (_modesLoaded || _modesLoading) return;
-    setState(() => _modesLoading = true);
-    final modes = await ref.read(settingsProvider.notifier).fetchLoginModes();
-    if (!mounted) return;
-    // 默认选中推荐入口（教务系统直连）
-    var selected = _loginMode;
-    if (modes.isNotEmpty && !modes.any((m) => m.id == selected)) {
-      selected = modes
-          .firstWhere((m) => m.recommended, orElse: () => modes.first)
-          .id;
-    }
-    setState(() {
-      _loginModes = modes;
-      _loginMode = selected;
-      _modesLoading = false;
-      _modesLoaded = true;
-      _applyModeCaptchaFlag();
-    });
-  }
-
-  /// 入口切换后同步“是否需要验证码”并预取验证码
-  void _applyModeCaptchaFlag() {
-    final mode = _loginModes.where((m) => m.id == _loginMode);
-    _modeNeedsCaptcha = mode.isNotEmpty && mode.first.needsCaptcha;
-    if (_showCaptcha) {
-      _refreshCaptcha();
-    } else {
-      _captchaId = '';
-      _captchaImage = '';
-      _captchaCtrl.clear();
-    }
-  }
-
-  /// 选择一个登录入口
-  void _selectLoginMode(String id) {
-    if (id == _loginMode) return;
-    setState(() {
-      _loginMode = id;
-      _captchaRequiredByServer = false;
-      _applyModeCaptchaFlag();
-    });
-  }
-
-  /// 拉取一张新验证码（切换入口 / 验证失败 / 用户点击刷新）
-  Future<void> _refreshCaptcha() async {
-    if (_captchaLoading) return;
-    final requestedMode = _loginMode;
-    setState(() => _captchaLoading = true);
-    final result = await ref
-        .read(settingsProvider.notifier)
-        .fetchLoginCaptcha(_loginMode);
-    if (!mounted) return;
-    if (requestedMode != _loginMode) {
-      setState(() => _captchaLoading = false);
-      if (_showCaptcha) _refreshCaptcha();
-      return;
-    }
-    setState(() {
-      _captchaLoading = false;
-      if (result != null) {
-        _captchaId = result.$1;
-        _captchaImage = result.$2;
-        _captchaCtrl.clear();
-      } else {
-        _captchaId = '';
-        _captchaImage = '';
-      }
-    });
-    if (result == null && mounted) {
-      ToastHost().show('验证码获取失败，请点击图片重试');
-    }
-  }
-
   /// 账号页点击主按钮：先做真实登录验证，失败留在本页
   Future<void> _onPrimary() async {
     switch (_page) {
@@ -497,36 +387,13 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         _startFromIntro();
         break;
       case _pAgreement:
-      case _pLoginMode:
         // 下一步：跳过被功能组下线的步骤，并补齐目标页的进入副作用
         _advance();
         break;
       case _pAccount:
-        setState(() => _verifying = true);
-        final result = await ref
-            .read(settingsProvider.notifier)
-            .login(
-              _usernameCtrl.text.trim(),
-              _passwordCtrl.text,
-              mode: _loginMode,
-              captcha: _captchaCtrl.text.trim(),
-              captchaId: _captchaId,
-              rememberMe: _rememberMe,
-            );
-        if (!mounted) return;
-        setState(() => _verifying = false);
-        if (!result.success) {
-          ToastHost().show(result.message);
-          // 后端要求验证码（教务系统风控）：动态补出输入框并取码
-          if (result.captchaRequired && !_showCaptcha) {
-            setState(() {
-              _captchaRequiredByServer = true;
-              _applyModeCaptchaFlag();
-            });
-          } else if (_showCaptcha) {
-            // 验证码错误/过期：立刻换一张，让用户直接重输
-            _refreshCaptcha();
-          }
+        // 登录动作由统一登录卡片完成；这里只负责放行到下一步。
+        if (!_mySignedIn || !_vSessionActive) {
+          ToastHost().show('请先完成校园账号登录');
           return;
         }
         _advance();
@@ -953,8 +820,6 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         return _buildIntroPage(cs);
       case _pAgreement:
         return _buildAgreementPage(cs);
-      case _pLoginMode:
-        return _buildLoginModePage(cs);
       case _pAccount:
         return _buildAccountPage(cs);
       case _pWorkMode:
@@ -1238,157 +1103,48 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
     );
   }
 
-  // ---- Page 2: 选择登录入口 ----
-  Widget _buildLoginModePage(ColorScheme cs) {
-    return _contentGroup(
-      460,
-      SingleChildScrollView(
-        padding: EdgeInsets.symmetric(horizontal: _hPad, vertical: 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _pageHeader(cs, Icons.login_rounded, '选择登录入口', null, inkShift: 8.2),
-            const SizedBox(height: 20),
-            if (_modesLoading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 40),
-                child: Center(
-                  child: SizedBox(
-                    width: 22,
-                    height: 22,
-                    child: CircularProgressIndicator(strokeWidth: 2.2),
-                  ),
-                ),
-              )
-            else
-              // 一组纵向选项：只有首项的上两角、末项的下两角是大圆角，
-              // 中间项一律小圆角，整组视觉上拼成一个圆角矩形。
-              ...List.generate(_loginModes.length, (i) {
-                return _buildModeTile(
-                  cs,
-                  _loginModes[i],
-                  first: i == 0,
-                  last: i == _loginModes.length - 1,
-                );
-              }),
-          ],
-        ),
-      ),
-    );
+  /// 读取统一认证状态，供账号页显示两平台当前情况。
+  Future<void> _loadUnifiedAuthState() async {
+    await ref.read(unifiedAuthProvider.notifier).refresh();
+    if (!mounted) return;
+    final view = ref.read(unifiedAuthProvider);
+    setState(() {
+      _vSessionActive = view.vSignedIn;
+      _mySignedIn = view.mySignedIn && view.vSignedIn && !view.needsReauth;
+      if (_usernameCtrl.text.trim().isEmpty && view.account.isNotEmpty) {
+        _usernameCtrl.text = view.account;
+      }
+    });
   }
 
-  /// 单个登录入口选项卡片
-  ///
-  /// [first] / [last] 决定它是整组的第一项还是最后一项：只有首项的上两角
-  /// 与末项的下两角用大圆角，其余角（含中间项四角）一律小圆角。
-  Widget _buildModeTile(
-    ColorScheme cs,
-    LoginMode m, {
-    required bool first,
-    required bool last,
-  }) {
-    final selected = _loginMode == m.id;
-    final radius = AppShape.segmented(first: first, last: last);
-    return Padding(
-      padding: EdgeInsets.only(top: first ? 0 : AppShape.gapInner),
-      child: InkWell(
-        borderRadius: radius,
-        onTap: () => _selectLoginMode(m.id),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-          decoration: BoxDecoration(
-            borderRadius: radius,
-            color: selected
-                ? cs.primary.withValues(alpha: .07)
-                : AppShape.groupFill(cs),
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Icon(
-                  selected
-                      ? Icons.radio_button_checked_rounded
-                      : Icons.radio_button_unchecked_rounded,
-                  size: 20,
-                  color: selected
-                      ? cs.primary
-                      : cs.onSurface.withValues(alpha: .35),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Text(
-                          m.name,
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                            color: cs.onSurface,
-                          ),
-                        ),
-                        if (m.id == 'jw') ...[
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: cs.secondary.withValues(alpha: .12),
-                              borderRadius: AppShape.inner,
-                            ),
-                            child: Text(
-                              '经典',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: cs.secondary,
-                              ),
-                            ),
-                          ),
-                        ],
-                        if (m.needsCaptcha) ...[
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: cs.tertiary.withValues(alpha: .12),
-                              borderRadius: AppShape.inner,
-                            ),
-                            child: Text(
-                              '需验证码',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: cs.tertiary,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+  /// 统一登录成功后：记录账号与持久化选项。
+  void _onUnifiedLoginSuccess(UnifiedLoginOutcome outcome, bool allOk) {
+    if (!mounted) return;
+    final view = ref.read(unifiedAuthProvider);
+    setState(() {
+      if (outcome.myOk) {
+        _mySignedIn = true;
+        _rememberMe = outcome.remembered;
+        if (!outcome.remembered) {
+          _workMode = 'view';
+          _autoMonitor = false;
+          _rankMonitor = false;
+        }
+      }
+      _loginMode = 'cas';
+      _vSessionActive = outcome.vOk || view.vSignedIn;
+      _usernameCtrl.text = UnifiedAuthService.instance.loadRecord().account;
+    });
+    if (outcome.myOk) {
+      // 全新安装/退出重登流程中完成了新版统一登录，放行后续启动。
+      ForceReloginMigration.markCompleted();
+    }
   }
 
-  // ---- Page 3: 账号登录 ----
+  // ---- Page 3: 账号登录（统一登录卡片）----
+  //
+  // 普通用户不再需要理解“教务直连 / CAS / 传统登录”的差别：一个学号、
+  // 一套或两套密码、两套独立验证码、一个登录按钮即可同时完成两套认证。
   Widget _buildAccountPage(ColorScheme cs) {
     return _contentGroup(
       400,
@@ -1399,140 +1155,15 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _pageHeader(cs, Icons.person_outline, '账户', null, inkShift: 10.4),
-            const SizedBox(height: 24),
-            TextField(
-              controller: _usernameCtrl,
-              decoration: const InputDecoration(
-                labelText: '学号',
-                hintText: 'ShuZhi / V RUC 账户',
-                prefixIcon: Icon(Icons.badge_outlined, size: 18),
-              ),
+            const SizedBox(height: 18),
+            UnifiedLoginCard(
+              initialAccount: _usernameCtrl.text,
+              vSessionActive: _vSessionActive,
+              compact: true,
+              onSuccess: _onUnifiedLoginSuccess,
             ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _passwordCtrl,
-              obscureText: _hidePassword,
-              style: _hidePassword
-                  ? const TextStyle(letterSpacing: -1.2)
-                  : null,
-              keyboardType: TextInputType.visiblePassword,
-              enableSuggestions: false,
-              autocorrect: false,
-              inputFormatters: [
-                FilteringTextInputFormatter.allow(RegExp(r'[\x00-\x7F]')),
-              ],
-              decoration: InputDecoration(
-                labelText: '密码',
-                hintText: 'ShuZhi / V RUC 密码',
-                labelStyle: const TextStyle(letterSpacing: 0),
-                floatingLabelStyle: const TextStyle(letterSpacing: 0),
-                hintStyle: const TextStyle(letterSpacing: 0),
-                prefixIcon: const Icon(Icons.key_outlined, size: 18),
-                suffixIcon: IconButton(
-                  icon: Icon(
-                    _hidePassword
-                        ? Icons.visibility_off_rounded
-                        : Icons.visibility_rounded,
-                    size: 18,
-                  ),
-                  onPressed: () =>
-                      setState(() => _hidePassword = !_hidePassword),
-                ),
-              ),
-            ),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              controlAffinity: ListTileControlAffinity.leading,
-              title: const Text('记住我，允许重启后继续监控'),
-              value: _rememberMe,
-              onChanged: _verifying
-                  ? null
-                  : (v) => setState(() => _rememberMe = v ?? false),
-            ),
-
-            // 需要验证码的入口（或教务系统触发风控时）才显示
-            if (_showCaptcha) ...[
-              const SizedBox(height: 16),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _captchaCtrl,
-                      keyboardType: TextInputType.visiblePassword,
-                      enableSuggestions: false,
-                      autocorrect: false,
-                      inputFormatters: [
-                        FilteringTextInputFormatter.allow(
-                          RegExp(r'[A-Za-z0-9]'),
-                        ),
-                      ],
-                      decoration: const InputDecoration(
-                        labelText: '验证码',
-                        hintText: '请输入验证码',
-                        counterText: '',
-                        prefixIcon: Icon(Icons.verified_outlined, size: 18),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  _buildCaptchaImage(cs),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '看不清？点击图片可刷新验证码',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: cs.onSurface.withValues(alpha: .5),
-                ),
-              ),
-            ],
           ],
         ),
-      ),
-    );
-  }
-
-  /// 验证码图片（点击刷新）；加载中显示占位
-  Widget _buildCaptchaImage(ColorScheme cs) {
-    return InkWell(
-      borderRadius: AppShape.outer,
-      onTap: _captchaLoading ? null : _refreshCaptcha,
-      child: Container(
-        width: 120,
-        height: _captchaTileHeight,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          borderRadius: AppShape.outer,
-          color: Colors.white,
-        ),
-        child: _captchaLoading
-            ? const SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : _captchaImage.isEmpty
-            ? Text(
-                '点击获取',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: cs.onSurface.withValues(alpha: .55),
-                ),
-              )
-            : Image.memory(
-                base64Decode(
-                  _captchaImage.contains(',')
-                      ? _captchaImage.split(',').last
-                      : _captchaImage,
-                ),
-                width: 112,
-                height: 40,
-                fit: BoxFit.contain,
-                gaplessPlayback: true,
-              ),
       ),
     );
   }

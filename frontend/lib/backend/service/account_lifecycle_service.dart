@@ -5,7 +5,10 @@ import 'package:grademonitor/core/logger/app_logger.dart';
 
 import '../auth/login_manager.dart';
 import '../auth/session_store.dart';
+import '../auth/unified_auth_service.dart';
+import '../auth/unified_auth_models.dart';
 import 'activities/activity_transport.dart';
+import 'auth_reminder_service.dart';
 import 'schedule/schedule_coordinator.dart';
 import '../storage/cache_storage.dart';
 import '../storage/credentials_storage.dart';
@@ -169,6 +172,25 @@ class AccountLifecycleService {
       'credentials_password',
       () => CredentialsStorage.clearPasswordAsync(),
     );
+    await runStep('credentials_v_password', () async {
+      return CredentialsStorage.clearSecret(UnifiedAuthService.vPasswordSecret);
+    });
+
+    // 4.1 统一认证生命周期：取消认证提醒、清空账号记录与职业规划授权。
+    // 退出登录后旧账号的提醒绝不能再弹出，微人大 / 职业规划凭据也必须一并清除。
+    await runStep('auth_reminders', () async {
+      await AuthReminderService.instance.cancelAll();
+      return true;
+    });
+    await runStep('career_authorization', () async {
+      await UnifiedAuthService.instance.career.clearAll();
+      return true;
+    });
+    await runStep('unified_auth_record', () async {
+      UnifiedAuthService.instance.saveRecord(const UnifiedAuthRecord());
+      UnifiedAuthService.instance.disposeCaptchaSessions();
+      return true;
+    });
 
     // 5. 清除登录配置状态；即使磁盘失败也不回退内存态。
     await runStep('settings', () async {

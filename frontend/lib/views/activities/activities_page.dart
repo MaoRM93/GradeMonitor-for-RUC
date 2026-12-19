@@ -20,6 +20,7 @@ import '../../widgets/toast_host.dart';
 import '../progress/policy_points.dart';
 import '../progress/career_hours.dart' show showCareerLectureLogin;
 import '../career_lectures/career_lectures_page.dart';
+import '../career_practice/career_practice_tab.dart';
 import 'activity_card_layout.dart';
 import 'activity_common_widgets.dart';
 import 'activity_detail_page.dart';
@@ -92,23 +93,23 @@ class ActivitiesPage extends StatelessWidget {
       ),
     );
     if (embedded) {
-      return _EmbeddedActivitiesNavigator(child: body);
+      return EmbeddedContentNavigator(child: body);
     }
     return Scaffold(body: SafeArea(child: body));
   }
 }
 
-class _EmbeddedActivitiesNavigator extends StatefulWidget {
-  const _EmbeddedActivitiesNavigator({required this.child});
+class EmbeddedContentNavigator extends StatefulWidget {
+  const EmbeddedContentNavigator({required this.child});
   final Widget child;
 
   @override
-  State<_EmbeddedActivitiesNavigator> createState() =>
-      _EmbeddedActivitiesNavigatorState();
+  State<EmbeddedContentNavigator> createState() =>
+      EmbeddedContentNavigatorState();
 }
 
-class _EmbeddedActivitiesNavigatorState
-    extends State<_EmbeddedActivitiesNavigator> {
+class EmbeddedContentNavigatorState
+    extends State<EmbeddedContentNavigator> {
   final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
   late final ValueNotifier<Widget> _rootChild = ValueNotifier<Widget>(
     widget.child,
@@ -126,7 +127,7 @@ class _EmbeddedActivitiesNavigatorState
   }
 
   @override
-  void didUpdateWidget(covariant _EmbeddedActivitiesNavigator oldWidget) {
+  void didUpdateWidget(covariant EmbeddedContentNavigator oldWidget) {
     super.didUpdateWidget(oldWidget);
     _rootChild.value = widget.child;
   }
@@ -583,8 +584,9 @@ class _ActivityShellState extends ConsumerState<_ActivityShell>
                       onOpenOfficial: _openOfficial,
                       onScanQr: effectiveOnScanQr,
                     ),
-                    CareerLecturesTab(
-                      controller: _careerController,
+                    // “职业实践”直接展示统一活动列表；点击进入详情支持原生报名/取消报名与前往官网。
+                    CareerPracticeTab(
+                      lectureController: _careerController,
                       onOpenOfficial: _openOfficialCareer,
                       onLogin: _loginForLectures,
                     ),

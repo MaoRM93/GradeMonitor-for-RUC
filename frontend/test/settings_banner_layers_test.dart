@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:grademonitor/views/settings/settings_banner_background.dart';
 
 void main() {
-  testWidgets('banner switches all six assets and paints spheres', (
+  testWidgets('banner paints gradient background and three spheres', (
     tester,
   ) async {
     final key = GlobalKey();
@@ -15,7 +15,6 @@ void main() {
         'green': Colors.green,
         'blue': Colors.blue,
       }.entries) {
-        final mode = brightness == Brightness.dark ? 'night' : 'light';
         await tester.pumpWidget(
           Theme(
             data: ThemeData(
@@ -39,10 +38,13 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(
-          find.byKey(ValueKey('assets/background_${mode}_${entry.key}.svg')),
-          findsOneWidget,
+        expect(find.byType(SettingsBannerBackground), findsOneWidget);
+        final paint = find.descendant(
+          of: find.byType(SettingsBannerBackground),
+          matching: find.byType(CustomPaint),
         );
+        expect(paint, findsOneWidget);
+        expect(tester.widget<CustomPaint>(paint).painter, isNotNull);
         final boundary =
             key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
         await tester.runAsync(() async {
@@ -51,11 +53,12 @@ void main() {
             format: ui.ImageByteFormat.rawRgba,
           ))!;
           int pixel(int x, int y) => pixels.getUint32((300 * y + x) * 4);
+          // 三颗球心与左上角背景必须是四种不同的颜色。
           expect({
-            pixel(10, 135),
-            pixel(235, 10),
+            pixel(10, 10),
+            pixel(12, 139),
+            pixel(237, 0),
             pixel(195, 210),
-            pixel(150, 110),
           }, hasLength(4));
           image.dispose();
         });

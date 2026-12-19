@@ -11,6 +11,8 @@ enum AppNavTarget {
   activities,
   forwarders,
   settings,
+  careerPractice,
+  reauth,
 }
 
 /// 当前待处理的导航请求；AppNavigation 消费后会置回 null。
@@ -67,4 +69,61 @@ void requestScheduleDeepLink(ScheduleDeepLinkTarget target) {
   scheduleDeepLinkSignal.value = null;
   scheduleDeepLinkSignal.value = target;
   requestNav(AppNavTarget.dashboard);
+}
+
+/// 认证深链请求：来自系统重新登录通知（`grademonitor://auth?route=reauth`）。
+class AuthDeepLinkTarget {
+  /// 目前只有 'reauth'。
+  final String route;
+
+  /// 可选平台：'my' / 'v'；为空表示需要重新认证数智人大。
+  final String? platform;
+
+  const AuthDeepLinkTarget({required this.route, this.platform});
+}
+
+/// 当前待处理的认证深链请求；消费后会置回 null。
+final ValueNotifier<AuthDeepLinkTarget?> authDeepLinkSignal =
+    ValueNotifier<AuthDeepLinkTarget?>(null);
+
+/// 请求跳转到统一重新认证页面。
+void requestAuthDeepLink(AuthDeepLinkTarget target) {
+  authDeepLinkSignal.value = null;
+  authDeepLinkSignal.value = target;
+  requestNav(AppNavTarget.reauth);
+}
+
+/// 解析通知/深链携带的认证载荷；不是认证载荷时返回 null。
+///
+/// 支持三种形态：`grademonitor://auth?route=reauth`、裸字符串 `auth_reauth`、
+/// 以及 Map 形式 `{'route': 'reauth', 'kind': 'auth_reauth', 'platform': 'v'}`。
+AuthDeepLinkTarget? parseAuthDeepLink(Object? raw) {
+  if (raw == null) return null;
+  if (raw is Map) {
+    final route = raw['route']?.toString();
+    final kind = raw['kind']?.toString();
+    if (route == 'reauth' || kind == 'auth_reauth') {
+      final platform = raw['platform']?.toString();
+      return AuthDeepLinkTarget(
+        route: 'reauth',
+        platform: (platform == null || platform.isEmpty) ? null : platform,
+      );
+    }
+    return null;
+  }
+  final text = raw.toString().trim();
+  if (text.isEmpty) return null;
+  if (text == 'auth_reauth') return const AuthDeepLinkTarget(route: 'reauth');
+  final uri = Uri.tryParse(text);
+  if (uri == null) return null;
+  final isAuth =
+      uri.scheme == 'grademonitor' && uri.host == 'auth' ||
+      uri.path == '/auth' ||
+      uri.path.endsWith('/auth');
+  if (!isAuth) return null;
+  final platform = uri.queryParameters['platform'];
+  return AuthDeepLinkTarget(
+    route: uri.queryParameters['route'] ?? 'reauth',
+    platform: (platform == null || platform.isEmpty) ? null : platform,
+  );
 }

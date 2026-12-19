@@ -1,7 +1,7 @@
 name: grademonitor
 description: "GradeMonitor - 自动查成绩桌面小工具"
 publish_to: 'none'
-version: 111.0.0+134
+version: 111.0.0+145
 
 environment:
   sdk: ^3.12.2
@@ -32,6 +32,7 @@ dependencies:
   screen_retriever: ^0.2.2
 
   # 本地通知
+  timezone: ^0.10.1
   flutter_local_notifications: ^18.0.1
 
   # JSON 序列化

@@ -3,10 +3,8 @@ import Foundation
 
 enum PaginationStateStore {
   static func currentOffset(firstInstanceId: String, totalCount: Int) -> Int {
-    guard totalCount > 2,
-          let defaults = UserDefaults(suiteName: ScheduleConstants.appGroupId) else {
-      return 0
-    }
+    guard totalCount > 2 else { return 0 }
+    let defaults = UserDefaults.standard
     let storedFirstId = defaults.string(forKey: ScheduleConstants.paginationFirstIdKey)
     if storedFirstId != firstInstanceId {
       defaults.set(firstInstanceId, forKey: ScheduleConstants.paginationFirstIdKey)
@@ -19,9 +17,7 @@ enum PaginationStateStore {
   }
 
   static func applyDelta(_ delta: Int, firstInstanceId: String, totalCount: Int) {
-    guard let defaults = UserDefaults(suiteName: ScheduleConstants.appGroupId) else {
-      return
-    }
+    let defaults = UserDefaults.standard
     let maxOffset = max(0, totalCount - 2)
     let storedFirstId = defaults.string(forKey: ScheduleConstants.paginationFirstIdKey)
     let baseOffset: Int

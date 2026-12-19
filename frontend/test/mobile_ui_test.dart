@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:grademonitor/providers/unified_auth_provider.dart';
 
 import 'package:dio/dio.dart' as dio;
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grademonitor/backend/auth/login_manager.dart' show AuthState, TeachingAuth;
+import 'package:grademonitor/backend/auth/unified_auth_models.dart';
 import 'package:grademonitor/backend/storage/app_prefs_storage.dart';
 import 'package:grademonitor/backend/storage/cache_storage.dart';
 import 'package:grademonitor/backend/storage/settings_storage.dart';
@@ -66,6 +68,12 @@ class _AuthedAdapter implements dio.HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+class _StubCampusAuth extends UnifiedAuthController {
+  _StubCampusAuth():super(ApiClient());
+  @override
+  Future<void> refresh() async {}
+}
+
 class _StubGradesNotifier extends GradesNotifier {
   _StubGradesNotifier(List<GradeCourse> initial) : super(ApiClient()) {
     state = AsyncValue.data(initial);
@@ -109,6 +117,7 @@ void main() {
     SettingsStorage.saveSettings(<String, dynamic>{
       ...SettingsStorage.defaultSettings,
       'welcome_completed': true,
+      'unified_auth':jsonEncode(UnifiedAuthRecord(account:'2024000001',mySessionSaved:true,vSessionSaved:true,lastActiveAuthUtc:DateTime.now().toUtc()).toJson()),
       'username': '2024000001',
     });
   });
@@ -158,6 +167,7 @@ void main() {
   ProviderScope wrapPhone(Widget child) {
     return ProviderScope(
       overrides: [
+        unifiedAuthProvider.overrideWith((_)=>_StubCampusAuth()),
         webSocketProvider.overrideWithValue(_SilentWs()),
         monitorProvider.overrideWith((_) => _StubMonitorNotifier()),
         gradesProvider.overrideWith((_) => _StubGradesNotifier(sampleCourses)),
@@ -175,6 +185,22 @@ void main() {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
+    final prevMigration = AppPrefsStorage.readInt(
+      AppPrefsStorage.authMigrationCompletedBuild,
+      fallback: 0,
+    );
+    await tester.runAsync(() async {
+      AppPrefsStorage.write(
+        AppPrefsStorage.authMigrationCompletedBuild,
+        AuthPolicy.requiredAuthMigrationBuild,
+      );
+    });
+    addTearDown(() async {
+      AppPrefsStorage.write(
+        AppPrefsStorage.authMigrationCompletedBuild,
+        prevMigration == 0 ? null : prevMigration,
+      );
+    });
 
     await tester.pumpWidget(wrapPhone(const AppNavigation()));
     await tester.pumpAndSettle();
@@ -557,6 +583,10 @@ void main() {
       await tester.runAsync(() async {
         AppPrefsStorage.reload();
         AppPrefsStorage.write('navigation_destination', 'scheme');
+        AppPrefsStorage.write(
+          AppPrefsStorage.authMigrationCompletedBuild,
+          AuthPolicy.requiredAuthMigrationBuild,
+        );
       });
 
       await tester.pumpWidget(wrapPhone(const AppNavigation()));
@@ -673,10 +703,18 @@ void main() {
     await tester.tap(accKey);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('settings_account_student_id')), findsOneWidget);
-    expect(find.text('2024200029'), findsOneWidget);
-    expect(find.text('CAS 统一身份验证'), findsOneWidget);
-    expect(find.text('教务系统'), findsOneWidget);
-    expect(find.text('传统登录'), findsOneWidget);
+    // 统一登录后账号页展示脱敏学号，不再让用户选择 CAS / 教务直连 / 传统登录
+    expect(find.text('2024200029'), findsNothing);
+    expect(find.text('CAS 统一身份验证'), findsNothing);
+    expect(find.text('传统登录'), findsNothing);
+    expect(find.byKey(const ValueKey('settings_account_my')), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings_account_v')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('settings_account_passwords_shared')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('settings_account_clear_credentials')), findsNothing);
+    expect(find.byKey(const ValueKey('settings_account_edit_credentials')), findsNothing);
     expect(find.byKey(const ValueKey('settings_account_logout')), findsOneWidget);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();

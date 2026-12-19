@@ -102,13 +102,13 @@ class _CourseGuideDialog extends StatelessWidget {
               ),
               const SizedBox(height: AppShape.gapInner),
               _GuideLinkTile(
-                title: 'RUCourse 内网',
+                title: '选课社区（校内）',
                 borderRadius: AppShape.segmented(first: false, last: false),
                 onTap: () => _open(CourseGuideLinks.campusUrl),
               ),
               const SizedBox(height: AppShape.gapInner),
               _GuideLinkTile(
-                title: 'RUCourse 校外',
+                title: '选课社区（校外）',
                 borderRadius: AppShape.segmented(first: false, last: true),
                 onTap: () => _open(CourseGuideLinks.offCampusUrl),
               ),

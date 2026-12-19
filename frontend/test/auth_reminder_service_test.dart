@@ -195,14 +195,14 @@ void main() {
     });
   });
 
-  group('微人大单独失效提醒', () {
-    test('当天只提醒一次，文案指向微人大重新验证', () async {
+  group('微单独失效提醒', () {
+    test('当天只提醒一次，文案指向微重新验证', () async {
       seed(age: const Duration(hours: 2), vSessionSaved: true);
       await reminder.notifyVSessionExpired(account: '2024000001');
       await reminder.notifyVSessionExpired(account: '2024000001');
       expect(delivered, hasLength(1));
       final (title, body, payload) = delivered.single;
-      expect(title, '微人大登录已失效');
+      expect(title, '微账号登录已失效');
       expect(body, contains('职业实践'));
       expect(payload, contains('platform=v'));
     });

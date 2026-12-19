@@ -89,12 +89,13 @@ class TimetableMonitorTask {
     final requestedSemester = (semesterOverride != null && semesterOverride.isNotEmpty)
         ? semesterOverride
         : semesterId;
-    final entryBefore = requestedSemester == null
-        ? null
-        : storage.loadEntry(account, requestedSemester);
+    final cached = storage.loadSemesters(account);
+    final cachedId = requestedSemester ??
+        (cached.isEmpty ? null : _pickCurrent(cached, now).id);
+    final entryBefore = cachedId == null ? null : storage.loadEntry(account, cachedId);
 
     // 间隔门控（force 跳过）。
-    if (!force && requestedSemester != null && entryBefore?.lastCheckedAt != null) {
+    if (!force && entryBefore?.lastCheckedAt != null) {
       final elapsed = now.difference(entryBefore!.lastCheckedAt!);
       if (elapsed.inMinutes < intervalMinutes && elapsed >= Duration.zero) {
         return TimetableTaskResult(
@@ -111,17 +112,9 @@ class TimetableMonitorTask {
     }
 
     try {
-      // 解析学期：优先指定，否则从缓存学期列表/学期列表接口选择当前学期。
+      // 缓存只用于间隔门控。每次实际轮询重新获取当前学期，避免跨学期沿用旧列表。
       var targetSemester = requestedSemester;
       String? resolvedName = semesterName;
-      if (targetSemester == null || targetSemester.isEmpty) {
-        final cached = storage.loadSemesters(account);
-        if (cached.isNotEmpty) {
-          final active = _pickCurrent(cached, now);
-          targetSemester = active.id;
-          resolvedName ??= active.name;
-        }
-      }
       if (targetSemester == null || targetSemester.isEmpty) {
         final semesters = await repository.fetchSemesters();
         if (isValid != null && !isValid!()) {
@@ -249,15 +242,18 @@ class TimetableMonitorTask {
   }
 
   Semester _pickCurrent(List<Semester> semesters, DateTime utcNow) {
+    for (final semester in semesters) {
+      if (semester.isCurrent) return semester;
+    }
     final wall = beijingWallClock(utcNow);
     // 按学期 id 形如 YYYY-YYYY-N 选择当前自然学期，否则取列表第一个。
     // 9-12 月及次年 1 月为第一学期，2-8 月为第二学期。
     final y = wall.year;
     final m = wall.month;
     final candidates = <String>[
-      if (m >= 8) ...<String>['$y-${y + 1}-1', '$y-${y + 1}-2']
+      if (m >= 9) ...<String>['$y-${y + 1}-1', '$y-${y + 1}-2']
       else if (m == 1) ...<String>['${y - 1}-$y-1', '${y - 1}-$y-2']
-      else ...<String>['${y - 1}-$y-2', '${y - 1}-$y-1'],
+      else ...<String>[if (m == 7) '${y - 1}-$y-3', '${y - 1}-$y-2', '${y - 1}-$y-1'],
     ];
     for (final c in candidates) {
       for (final s in semesters) {

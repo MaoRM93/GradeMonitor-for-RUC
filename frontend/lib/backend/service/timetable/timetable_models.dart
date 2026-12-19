@@ -8,15 +8,18 @@ class Semester {
   final String id;
   final String name;
 
-  const Semester({required this.id, required this.name});
+  final bool isCurrent;
+
+  const Semester({required this.id, required this.name, this.isCurrent = false});
 
   bool get isVacationSemester => name.contains('寒') || name.contains('暑');
 
-  Map<String, dynamic> toJson() => <String, dynamic>{'id': id, 'name': name};
+  Map<String, dynamic> toJson() => <String, dynamic>{'id': id, 'name': name, if (isCurrent) 'isCurrent': true};
 
   factory Semester.fromJson(Map<String, dynamic> json) => Semester(
         id: (json['id'] ?? '').toString(),
         name: (json['name'] ?? '').toString(),
+        isCurrent: json['isCurrent'] == true,
       );
 
   static String _first(Map<dynamic, dynamic> map, List<String> keys) {
@@ -30,7 +33,11 @@ class Semester {
   factory Semester.fromRaw(Map<dynamic, dynamic> raw) {
     final id = _first(raw, const ['id', 'jczy013id', 'semesterId', 'code', 'value']);
     final name = _first(raw, const ['name', 'xnxq_name', 'jczy013mc', 'semesterName', 'mc', 'label', 'title']);
-    return Semester(id: id, name: name.isEmpty ? id : name);
+    return Semester(
+      id: id,
+      name: name.isEmpty ? id : name,
+      isCurrent: raw['sfdqxqcode']?.toString() == '1',
+    );
   }
 
   @override

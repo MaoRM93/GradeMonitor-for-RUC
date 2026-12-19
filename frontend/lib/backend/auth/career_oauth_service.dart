@@ -199,7 +199,7 @@ class CareerOAuthService implements CareerSessionProvider {
       sessionSecretName,
       jsonEncode(_vSession!.toJson()),
     ))
-      throw StateError('微人大会话保存失败');
+      throw StateError('微会话保存失败');
   }
 
   Map<String, String>? get vCookies => _vSession?.cookies;

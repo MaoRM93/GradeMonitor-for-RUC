@@ -3,6 +3,7 @@ import '../../backend/auth/login_manager.dart' show TeachingAuth, AuthState;
 import '../../backend/service/schedule/schedule_reminder_service.dart';
 import '../../backend/service/schedule/schedule_widget_bridge.dart';
 import '../../backend/service/schedule/unified_schedule_service.dart';
+import '../../backend/storage/feature_gates_storage.dart';
 import '../../backend/storage/app_prefs_storage.dart';
 import '../../backend/storage/cache_storage.dart';
 import '../../backend/storage/settings_storage.dart';
@@ -1467,7 +1468,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         ),
                         const TextSpan(
                           text:
-                              'Copyright © 2024-2030 GradeMonitor for RUC. All rights reserved.\n',
+                              'Copyright © 2024-2030 GradeMonitor. All rights reserved.\n',
                         ),
                         TextSpan(
                           text: 'Github',
@@ -2423,11 +2424,35 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       _SegmentedSettingsGroup(
         children: [
           for (final module in modules.entries)
-            _SettingsToggleItem(
-              title: module.value,
-              value: FeatureGateService.instance.isEnabled(module.key),
-              onChanged: null,
-            ),
+            if (module.key == FeatureGateService.flag1104TimetableMonitor)
+              ValueListenableBuilder<Map<String, bool>>(
+                valueListenable: FeatureGateService.instance.states,
+                builder: (context, gates, _) => _SettingsToggleItem(
+                  title: module.value,
+                  value: FeatureGatesStorage.timetableMonitorAvailable &&
+                      gates[module.key] == true,
+                  onChanged: !FeatureGatesStorage.timetableMonitorAvailable
+                      ? null
+                      : (enabled) async {
+                          try {
+                            await ref.read(apiClientProvider)
+                                .setLocalFeatureGates({module.key: enabled});
+                            await FeatureGateService.instance.ensureLoaded(force: true);
+                            if (FeatureGateService.instance.isEnabled(module.key) != enabled) {
+                              ToastHost().show('课表变动监控设置未生效');
+                            }
+                          } catch (_) {
+                            ToastHost().show('课表变动监控设置保存失败');
+                          }
+                        },
+                ),
+              )
+            else
+              _SettingsToggleItem(
+                title: module.value,
+                value: FeatureGateService.instance.isEnabled(module.key),
+                onChanged: null,
+              ),
         ],
       ),
       const SizedBox(height: 16),
@@ -3836,6 +3861,10 @@ class _UnifiedAccountSettingsState
       );
     }
 
+    final expiredPlatforms = [
+      if (my.needsAttention || my.state == 'signedOut') '数智',
+      if (v.needsAttention || v.state == 'signedOut') '微',
+    ].join('、');
     final careerLabel = view.careerAuthorized
         ? '已授权'
         : (view.careerState == 'authorizationInvalid' ? '授权失效' : '未授权');
@@ -3893,54 +3922,44 @@ class _UnifiedAccountSettingsState
           ),
         ),
         const SizedBox(height: 12),
-        _SettingsGroup(
-          padding: EdgeInsets.zero,
-          child: Column(
-            children: [
-              _AccountStatusRow(
-                key: const ValueKey('settings_account_my'),
-                title: '数智人大',
-                stateText: my.label,
-                stateColor: _stateColor(scheme, my),
-                subtitle: my.errorMessage,
-                details: [
-                  ('上次认证', _formatLocal(view.lastActiveAuthLocal)),
-                  ('下次认证', _formatLocal(view.nextReauthLocal)),
-                ],
-                actionLabel: my.authenticated || my.needsAttention
-                    ? '重新验证'
-                    : '去登录',
-                onAction: () => requestAuthDeepLink(const AuthDeepLinkTarget(route:'reauth')),
-                showDivider: true,
+        _SegmentedSettingsGroup(
+          children: [
+            _AccountStatusRow(
+              key: const ValueKey('settings_account_my'),
+              title: '数智',
+              stateText: my.label,
+              stateColor: _stateColor(scheme, my),
+              subtitle: my.errorMessage,
+              details: [
+                ('上次认证', _formatLocal(view.lastActiveAuthLocal)),
+                ('下次认证', _formatLocal(view.nextReauthLocal)),
+              ],
+              actionLabel: my.authenticated || my.needsAttention
+                  ? '重新验证'
+                  : '去登录',
+              onAction: () => requestAuthDeepLink(const AuthDeepLinkTarget(route:'reauth')),
+            ),
+            _AccountStatusRow(
+              key: const ValueKey('settings_account_v'),
+              title: '微',
+              stateText: v.offline ? '登录状态待确认' : v.label,
+              stateColor: _stateColor(scheme, v),
+              subtitle: v.errorMessage,
+              details: [('职业规划平台', careerLabel)],
+              actionLabel: v.authenticated || v.needsAttention || v.sessionSaved
+                  ? '重新验证'
+                  : '去登录',
+              onAction: () => requestAuthDeepLink(const AuthDeepLinkTarget(route:'reauth')),
+            ),
+            if (!view.secureStorageAvailable)
+              const _SettingsNoteRow(
+                icon: Icons.warning_amber_rounded,
+                text: '请开启系统安全存储，以便保存登录信息。',
               ),
-              _AccountStatusRow(
-                key: const ValueKey('settings_account_v'),
-                title: '微人大',
-                stateText: v.label,
-                stateColor: _stateColor(scheme, v),
-                subtitle: v.errorMessage,
-                details: [('职业规划平台', careerLabel)],
-                actionLabel: v.authenticated || v.needsAttention
-                    ? '重新验证'
-                    : '去登录',
-                onAction: () => requestAuthDeepLink(const AuthDeepLinkTarget(route:'reauth')),
-                showDivider: true,
-              ),
-              _SettingsSwitchRow(
-                key: const ValueKey('settings_account_passwords_shared'),
-                title: '两个平台密码一致',
-                value: view.passwordsShared,
-                valueLabel: view.passwordsShared ? '开启' : '关闭',
-              ),
-              if (!view.secureStorageAvailable)
-                const _SettingsNoteRow(
-                  icon: Icons.warning_amber_rounded,
-                  text: '请开启系统安全存储，以便保存登录信息。',
-                ),
-            ],
-          ),
+          ],
         ),
-        if (view.needsReauth) ...[
+        if (view.needsReauth ||
+            (view.hasAccount && expiredPlatforms.isNotEmpty)) ...[
           const SizedBox(height: 12),
           _SettingsGroup(
             padding: const EdgeInsets.all(16),
@@ -3950,7 +3969,9 @@ class _UnifiedAccountSettingsState
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    '校园账号需要重新登录，成绩、排名、课表与讲座的自动更新已暂停。',
+                    view.needsReauth
+                        ? '校园账号需要重新登录，成绩、排名、课表与讲座的自动更新已暂停。'
+                        : '$expiredPlatforms登录已失效，相关数据暂时无法更新。你仍可查看本地缓存，或手动重新登录。',
                     style: TextStyle(
                       fontSize: 13,
                       color: scheme.onSurfaceVariant,
@@ -3962,42 +3983,21 @@ class _UnifiedAccountSettingsState
           ),
         ],
         const SizedBox(height: 24),
-        _SegmentedSettingsGroup(
-          children: [
-            if (widget.loggedIn) ...[ InkWell(
-                key: const ValueKey('settings_account_logout'),
-                onTap: widget.onLogout == null
-                    ? null
-                    : () => unawaited(widget.onLogout!()),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18,
-                    vertical: 15,
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.logout_rounded,
-                        size: 18,
-                        color: scheme.error,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '退出登录',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: scheme.error,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
+        if (widget.loggedIn)
+          FilledButton.icon(
+            key: const ValueKey('settings_account_logout'),
+            onPressed: widget.onLogout == null
+                ? null
+                : () => unawaited(widget.onLogout!()),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFC62828),
+              foregroundColor: Colors.white,
+              minimumSize: const Size.fromHeight(50),
+              shape: const StadiumBorder(),
+            ),
+            icon: const Icon(Icons.logout_rounded, size: 18),
+            label: const Text('退出登录'),
+          ),
       ],
     );
   }
@@ -4013,7 +4013,6 @@ class _AccountStatusRow extends StatelessWidget {
     required this.onAction,
     this.subtitle,
     this.details = const [],
-    this.showDivider = false,
   });
 
   final String title;
@@ -4023,7 +4022,6 @@ class _AccountStatusRow extends StatelessWidget {
   final List<(String, String)> details;
   final String actionLabel;
   final VoidCallback? onAction;
-  final bool showDivider;
 
   @override
   Widget build(BuildContext context) {
@@ -4122,52 +4120,7 @@ class _AccountStatusRow extends StatelessWidget {
             ],
           ),
         ),
-        if (showDivider)
-          Container(
-            height: 1,
-            margin: const EdgeInsets.only(left: 18),
-            color: scheme.outlineVariant.withValues(alpha: .4),
-          ),
       ],
-    );
-  }
-}
-
-class _SettingsSwitchRow extends StatelessWidget {
-  const _SettingsSwitchRow({
-    super.key,
-    required this.title,
-    required this.value,
-    required this.valueLabel,
-  });
-
-  final String title;
-  final bool value;
-  final String valueLabel;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              title,
-              style: TextStyle(fontSize: 14, color: scheme.onSurface),
-            ),
-          ),
-          Text(
-            valueLabel,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-              color: value ? scheme.primary : scheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

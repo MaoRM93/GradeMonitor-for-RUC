@@ -66,7 +66,7 @@ class UnifiedAuthService {
   ///
   /// 只读持久化记录，不触发任何网络请求；后台任务在每轮开始前调用本方法，
   /// 到期即暂停，绝不因后台成功而续期（续期只能来自用户主动认证）。
-  /// 已有账号必须具有完整的双平台认证记录。
+  /// 单个平台会话失效只影响对应服务，不提前结束认证周期。
   static bool reauthRequired({DateTime? nowUtc}) {
     try {
       final settings = SettingsStorage.publicSettings();
@@ -75,7 +75,6 @@ class UnifiedAuthService {
       final active = (settings['username'] ?? '').toString();
       if (active.isNotEmpty && active != record.account) return true;
       if (record.account.isEmpty) return false;
-      if (!record.mySessionSaved || !record.vSessionSaved) return true;
       return AuthPolicy.isReauthDue(record.lastActiveAuthUtc, nowUtc: nowUtc);
     } catch (_) {
       return false;
@@ -128,7 +127,7 @@ class UnifiedAuthService {
       );
     } catch (error) {
       session.close();
-      _logger.warning('数智人大验证码获取失败: $error');
+      _logger.warning('数智验证码获取失败: $error');
       throw const UnifiedAuthError(
         UnifiedAuthErrorKind.serverUnavailable,
         platform: AuthPlatform.my,
@@ -158,7 +157,7 @@ class UnifiedAuthService {
     } catch (error) {
       session.close();
       _vContext = null;
-      _logger.warning('微人大验证码获取失败: $error');
+      _logger.warning('微验证码获取失败: $error');
       throw const UnifiedAuthError(
         UnifiedAuthErrorKind.serverUnavailable,
         platform: AuthPlatform.v,
@@ -246,7 +245,7 @@ class UnifiedAuthService {
         captcha: myCaptcha,
         remember: true,
         beforeCommit: () async {
-          if (!(await vFuture).ok) throw StateError('微人大未通过');
+          if (!(await vFuture).ok) throw StateError('微未通过');
           final outcome = pending!;
           // 写入开始后若系统存储中断，下次启动必须重新完成认证。
           saveRecord(
@@ -347,7 +346,7 @@ class UnifiedAuthService {
         state: _stateForLoginError(error.kind),
       );
     } catch (error) {
-      _logger.warning('数智人大登录异常: $error');
+      _logger.warning('数智登录异常: $error');
       return PlatformLoginResult.failed(
         AuthPlatform.my,
         const UnifiedAuthError(
@@ -390,7 +389,7 @@ class UnifiedAuthService {
         captcha: captcha,
       );
       _vContext = null;
-      if (outcome.cookies.isEmpty) throw StateError('缺少微人大会话');
+      if (outcome.cookies.isEmpty) throw StateError('缺少微会话');
       stage(outcome);
       context.session.close();
       return PlatformLoginResult.ok(AuthPlatform.v);
@@ -406,7 +405,7 @@ class UnifiedAuthService {
         state: _stateForUnifiedError(error.kind),
       );
     } catch (error) {
-      _logger.warning('微人大登录异常: $error');
+      _logger.warning('微登录异常: $error');
       _vContext?.session.close();
       _vContext = null;
       return PlatformLoginResult.failed(
@@ -462,14 +461,18 @@ class UnifiedAuthService {
         ? PlatformAuthState.verifying
         : record.lastActiveAuthUtc == null
         ? PlatformAuthState.signedOut
-        : due || !record.mySessionSaved
+        : due
         ? PlatformAuthState.reauthRequired
-        : PlatformAuthState.authenticated;
+        : record.mySessionSaved
+        ? PlatformAuthState.authenticated
+        : PlatformAuthState.sessionExpired;
     final vState = _vVerifying
         ? PlatformAuthState.verifying
         : record.vSessionSaved
         ? PlatformAuthState.authenticated
-        : PlatformAuthState.signedOut;
+        : record.lastActiveAuthUtc == null
+        ? PlatformAuthState.signedOut
+        : PlatformAuthState.sessionExpired;
     return UnifiedAuthSnapshot(
       account: record.account,
       my: PlatformAuthSnapshot(
@@ -502,18 +505,23 @@ class UnifiedAuthService {
       return snapshot();
     await career.load();
     final states = await Future.wait([_probeMy(), _probeV()]);
-    if (loadRecord().cycleId != record.cycleId || _loginFlight != null)
+    final current = loadRecord();
+    if (current.account != record.account ||
+        current.cycleId != record.cycleId ||
+        _loginFlight != null ||
+        reauthRequired()) {
       return snapshot();
-    bool invalid(PlatformAuthState s) =>
-        s == PlatformAuthState.sessionExpired ||
-        s == PlatformAuthState.signedOut;
-    if (invalid(states.first) || invalid(states.last)) {
-      saveRecord(
-        record.copyWith(
-          mySessionSaved: !invalid(states.first),
-          vSessionSaved: !invalid(states.last),
-        ),
-      );
+    }
+    // 网络或服务异常时保留原状态，探测成功后允许恢复。
+    bool saved(PlatformAuthState state, bool previous) => switch (state) {
+      PlatformAuthState.authenticated => true,
+      PlatformAuthState.sessionExpired || PlatformAuthState.signedOut => false,
+      _ => previous,
+    };
+    final my = saved(states.first, current.mySessionSaved);
+    final v = saved(states.last, current.vSessionSaved);
+    if (my != current.mySessionSaved || v != current.vSessionSaved) {
+      saveRecord(current.copyWith(mySessionSaved: my, vSessionSaved: v));
     }
     final base = snapshot();
     return base.copyWith(

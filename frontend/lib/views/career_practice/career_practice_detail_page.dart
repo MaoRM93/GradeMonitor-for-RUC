@@ -927,7 +927,7 @@ class _CareerPracticeDetailPageState
     final ok = await _controller.reauthorize();
     if (!mounted) return;
     if (!ok) {
-      ToastHost().show('重新授权未成功，请到“设置 → 校园账号”重新验证微人大');
+      ToastHost().show('重新授权未成功，请到“设置 → 校园账号”重新验证微账号');
     }
   }
 
@@ -1092,7 +1092,7 @@ class _CareerPracticeIssueCard extends StatelessWidget {
           if (auth) ...[
             const SizedBox(height: 6),
             Text(
-              '可先尝试用当前微人大会话静默恢复授权；若仍失败，请到“设置 → 校园账号”重新验证微人大。',
+              '可先尝试用当前微账号会话静默恢复授权；若仍失败，请到“设置 → 校园账号”重新验证微账号。',
               style: textTheme.bodySmall?.copyWith(
                 height: 1.5,
                 color: scheme.onSurfaceVariant,

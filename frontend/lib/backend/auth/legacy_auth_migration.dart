@@ -167,7 +167,7 @@ class LegacyAuthMigration {
           }
         }
       } catch (error) {
-        _logger.warning('迁移旧版本微人大密码失败: ${error.runtimeType}');
+        _logger.warning('迁移旧版本微密码失败: ${error.runtimeType}');
       }
     }
 

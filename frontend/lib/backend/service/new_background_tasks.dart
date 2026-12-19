@@ -49,7 +49,7 @@ class NewBackgroundTasks {
     // 六天周期到期：暂停依赖数智人大认证的自动联网任务，只保留本地缓存展示。
     // 提醒由 AuthReminderService 统一去重，后台执行前同样校验一次认证状态。
     if (UnifiedAuthService.reauthRequired()) {
-      _log.info('数智人大需要重新认证，暂停后台任务');
+      _log.info('数智需要重新认证，暂停后台任务');
       unawaited(
         AuthReminderService.instance.check().catchError(
           (Object _) => AuthCheckResult.none,
@@ -86,9 +86,8 @@ class NewBackgroundTasks {
     if (FeatureGatesStorage.gateEnabled('Flag-1104')) {
       try {
         final storage = TimetableStorage();
-        final cachedSemesters = storage.loadSemesters(account);
-        final resolvedSemester =
-            cachedSemesters.isNotEmpty ? cachedSemesters.first.id : null;
+        bool monitorActive() => isContextValid() &&
+            FeatureGatesStorage.gateEnabled('Flag-1104');
         final repo = TimetableRepository.live(
           account: account,
           password: password,
@@ -97,10 +96,9 @@ class NewBackgroundTasks {
           account: account,
           repository: repo,
           storage: storage,
-          semesterId: resolvedSemester,
-          isValid: isContextValid,
+          isValid: monitorActive,
           onNotify: (title, body, type) {
-            if (isContextValid()) _notify(title, body, type);
+            if (monitorActive()) _notify(title, body, type);
           },
         );
         final result = await task.trigger();

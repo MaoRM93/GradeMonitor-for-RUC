@@ -33,6 +33,17 @@ void main() {
   });
 
   group('本地业务功能开关', () {
+    test('课表监控需要版本开放与本地同意，远程关闭优先', () {
+      const key = 'Flag-1104';
+      final gates = FeatureGatesStorage.loadGates();
+      expect(FeatureGatesStorage.effectiveGates(remoteOverrides: {key: true})[key], isFalse);
+      FeatureGatesStorage.saveGates({...gates, key: true});
+      expect(FeatureGatesStorage.effectiveGates(remoteOverrides: {key: false})[key], isFalse);
+      expect(FeatureGatesStorage.effectiveGates(remoteOverrides: {key: true})[key],
+          FeatureGatesStorage.timetableMonitorAvailable);
+      expect(FeatureGatesStorage.gateEnabled(key), FeatureGatesStorage.timetableMonitorAvailable);
+    });
+
     test('允许本地设置课表等业务开关，拒绝非业务 Flag 与非法值', () async {
       final ok = await LocalBackend.instance.dispatch(
         method: 'POST',

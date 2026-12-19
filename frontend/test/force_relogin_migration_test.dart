@@ -216,6 +216,8 @@ void main() {
     expect(find.text('验证码加载失败，请您在校园网下重试。'), findsOneWidget);
     expect(find.text('登录凭据仅保存在本机，用于后台监控。'), findsNothing);
     expect(find.textContaining('人大'), findsNothing);
+    expect(find.textContaining(RegExp('ruc', caseSensitive: false)), findsNothing);
+    expect(find.widgetWithText(TextButton, '点击此处↗'), findsOneWidget);
     final loginBtn = find.widgetWithText(FilledButton, '登录');
     expect(loginBtn, findsOneWidget);
     final btnWidget = tester.widget<FilledButton>(loginBtn);

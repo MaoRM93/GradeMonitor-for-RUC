@@ -11,6 +11,7 @@ import '../backend/service/schedule/schedule_coordinator.dart';
 import '../backend/service/timetable/timetable.dart';
 import '../backend/storage/app_prefs_storage.dart';
 import '../backend/storage/cache_storage.dart';
+import '../backend/storage/feature_gates_storage.dart';
 import '../backend/storage/settings_storage.dart';
 import '../backend/storage/timetable_storage.dart';
 import '../core/service/feature_gate_service.dart';
@@ -624,21 +625,9 @@ class TimetableController extends StateNotifier<TimetableState> {
         throw const TimetableApiException('课表数据格式异常', code: 'bad_schedule');
       }
       final prevEntry = storage.loadEntry(user, selected);
-      final baselineEstablished =
-          (prevEntry?.baselineEstablished ?? false) ||
-          snapshot.confirmedEmpty ||
-          snapshot.courses.isNotEmpty;
-      final baselineWasEmpty =
-          (prevEntry?.baselineWasEmpty ?? (snapshot.confirmedEmpty && prevEntry?.snapshot == null)) &&
-          snapshot.courses.isEmpty;
-      final entry = (prevEntry ?? TimetableCacheEntry()).copyWith(
-        snapshot: snapshot,
-        baselineEstablished: baselineEstablished,
-        baselineWasEmpty: baselineWasEmpty,
-        lastRefreshAt: snapshot.fetchedAt,
-        lastCheckedAt: state.clock().toUtc(),
-        needsReview: false,
-        reviewReason: '',
+      final entry = (prevEntry ?? const TimetableCacheEntry()).refreshed(
+        snapshot,
+        monitoring: FeatureGatesStorage.gateEnabled('Flag-1104'),
       );
       storage.saveEntry(user, selected, entry);
       if (user != state.account) {
@@ -652,7 +641,7 @@ class TimetableController extends StateNotifier<TimetableState> {
         refreshing: false,
         selectedWeek: _resolveWeek(snapshot),
         lastRefreshAt: snapshot.fetchedAt,
-        needsReview: false,
+        needsReview: entry.needsReview,
         clearError: true,
       );
       _triggerScheduleSync();
@@ -756,12 +745,9 @@ class TimetableController extends StateNotifier<TimetableState> {
             sid;
         final fetched = await repo.fetchSnapshot(sid, semesterName: semName);
         final prevEntry = storage.loadEntry(activeUser, sid);
-        final saved = (prevEntry ?? TimetableCacheEntry()).copyWith(
-          snapshot: fetched,
-          baselineEstablished: true,
-          baselineWasEmpty: fetched.confirmedEmpty && fetched.courses.isEmpty,
-          lastRefreshAt: fetched.fetchedAt,
-          lastCheckedAt: state.clock().toUtc(),
+        final saved = (prevEntry ?? const TimetableCacheEntry()).refreshed(
+          fetched,
+          monitoring: FeatureGatesStorage.gateEnabled('Flag-1104'),
         );
         storage.saveEntry(activeUser, sid, saved);
         return fetched.courses.isNotEmpty ? fetched : null;

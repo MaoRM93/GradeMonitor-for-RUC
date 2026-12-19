@@ -278,14 +278,10 @@ class UnifiedAuthSnapshot {
   /// 是否正在执行登录。
   final bool pending;
 
-  /// 是否需要（重新）认证数智人大。
+  /// 统一认证周期与各平台的临时会话状态独立。
   bool get needsReauth =>
       my.state == PlatformAuthState.reauthRequired ||
-      my.state == PlatformAuthState.sessionExpired ||
-      v.state == PlatformAuthState.sessionExpired ||
-      (account.isNotEmpty &&
-          (my.state == PlatformAuthState.signedOut ||
-              v.state == PlatformAuthState.signedOut));
+      (account.isNotEmpty && my.lastActiveAuthUtc == null);
 
   /// 是否两个平台都已登录。
   bool get allAuthenticated =>

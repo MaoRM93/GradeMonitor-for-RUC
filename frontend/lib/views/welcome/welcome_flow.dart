@@ -1739,7 +1739,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         AppTheme.previewColor(ThemePreset.dynamic),
       ),
       ThemePreset.classicBlue => const _ThemeMeta('经典蓝', Color(0xFF1565C0)),
-      ThemePreset.rucRed => const _ThemeMeta('人大红', Color(0xFFAE0B2A)),
+      ThemePreset.rucRed => const _ThemeMeta('经典红', Color(0xFFAE0B2A)),
       ThemePreset.glacierBlue => const _ThemeMeta('冰川蓝', Color(0xFF34618A)),
       ThemePreset.sageGreen => const _ThemeMeta('鼠尾草绿', Color(0xFF486548)),
       ThemePreset.snowWhite => const _ThemeMeta('典雅灰', Color(0xFF62717D)),

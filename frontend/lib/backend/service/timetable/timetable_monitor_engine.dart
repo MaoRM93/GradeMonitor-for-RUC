@@ -19,6 +19,7 @@ typedef TimetableNotifyCallback = FutureOr<void> Function(
 enum TimetableEventType {
   published,
   added,
+  removed,
   timeChanged,
   adjusted,
   changed,
@@ -137,10 +138,12 @@ class TimetableMonitorEngine {
       );
     }
 
-    final previous = existing.snapshot;
+    final previous = existing.monitorBaseline ?? existing.snapshot;
     // 服务端给出 success 但未证明空表：不当作删课。
     if (snapshot.courses.isEmpty && !snapshot.confirmedEmpty) {
-      final entry = existing.copyWith(lastCheckedAt: nowUtc);
+      final entry = existing.copyWith(
+        lastCheckedAt: nowUtc, pendingRemoval: '', needsReview: false, reviewReason: '',
+      );
       storage.saveEntry(account, sid, entry);
       return TimetableEngineOutcome(
         entry: entry,
@@ -256,6 +259,21 @@ class TimetableMonitorEngine {
       ));
     }
 
+    // 两轮有效快照缺少同一组课程才确认删除。缺失集合变化则重新复核。
+    final missing = diff.removedIds.toSet();
+    final removalKey = missing.isEmpty ? '' : _hashJson(missing.toList()..sort());
+    final confirmed = missing.isNotEmpty && existing.pendingRemoval == removalKey;
+    if (confirmed && previous != null) {
+      events.add(TimetableMonitorEvent(
+        type: TimetableEventType.removed,
+        title: '课表课程已移除',
+        body: names(previous.courses.where((c) => missing.contains(c.id))),
+        notifyType: 'timetable_removed',
+        courseIds: missing.toList(),
+        fingerprint: _fingerprint(['removed', removalKey, previous.fetchedAt.toIso8601String()]),
+      ));
+    }
+
     // 去重通知（持久化已通知的指纹）。
     final already = existing.notifiedFingerprints.toSet();
     final freshEvents = <TimetableMonitorEvent>[];
@@ -278,10 +296,9 @@ class TimetableMonitorEngine {
       keepFingerprints.removeAt(0);
     }
 
-    final hasRemovals = diff.removedIds.isNotEmpty || (snapshot.confirmedEmpty && previous != null && previous.courses.isNotEmpty);
-    if (hasRemovals) {
-      // 删课/整表消失：保留旧快照不覆盖，标记需复核，等待下一次正常调度。
+    if (missing.isNotEmpty && !confirmed) {
       final entry = existing.copyWith(
+        pendingRemoval: removalKey,
         lastCheckedAt: nowUtc,
         notifiedFingerprints: keepFingerprints,
         needsReview: true,
@@ -301,10 +318,12 @@ class TimetableMonitorEngine {
       );
     }
 
-    // 无移除：更新快照与基线状态。
+    // 正常更新或复核通过后，展示与监控重新共用最新快照。
     final entry = existing.copyWith(
       snapshot: snapshot,
-      baselineWasEmpty: baselineWasEmpty && snapshot.confirmedEmpty,
+      clearMonitorBaseline: true,
+      pendingRemoval: '',
+      baselineWasEmpty: snapshot.confirmedEmpty && snapshot.courses.isEmpty,
       notifiedFingerprints: keepFingerprints,
       lastRefreshAt: snapshot.fetchedAt,
       lastCheckedAt: nowUtc,

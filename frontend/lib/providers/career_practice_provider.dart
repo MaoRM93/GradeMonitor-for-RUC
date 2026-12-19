@@ -449,7 +449,7 @@ class CareerPracticeDetailController
         authExpired: true,
         issue: const CareerPracticeIssue(
           kind: CareerPracticeIssueKind.auth,
-          message: '重新授权未成功，请到“设置 → 校园账号”重新验证微人大',
+          message: '重新授权未成功，请到“设置 → 校园账号”重新验证微账号',
         ),
       );
       return false;

@@ -709,13 +709,26 @@ void main() {
     expect(find.text('传统登录'), findsNothing);
     expect(find.byKey(const ValueKey('settings_account_my')), findsOneWidget);
     expect(find.byKey(const ValueKey('settings_account_v')), findsOneWidget);
+    expect(find.text('数智'), findsOneWidget);
+    expect(find.text('微'), findsOneWidget);
+    expect(find.textContaining(RegExp('人大|ruc', caseSensitive: false)), findsNothing);
     expect(
       find.byKey(const ValueKey('settings_account_passwords_shared')),
-      findsOneWidget,
+      findsNothing,
+    );
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey('settings_account_v'))).dy -
+          tester.getBottomLeft(find.byKey(const ValueKey('settings_account_my'))).dy,
+      closeTo(AppShape.gapInner, 0.01),
     );
     expect(find.byKey(const ValueKey('settings_account_clear_credentials')), findsNothing);
     expect(find.byKey(const ValueKey('settings_account_edit_credentials')), findsNothing);
-    expect(find.byKey(const ValueKey('settings_account_logout')), findsOneWidget);
+    final logout = tester.widget<FilledButton>(
+      find.byKey(const ValueKey('settings_account_logout')),
+    );
+    expect(logout.style!.shape!.resolve({}), isA<StadiumBorder>());
+    expect(logout.style!.backgroundColor!.resolve({}), const Color(0xFFC62828));
+    expect(logout.style!.foregroundColor!.resolve({}), Colors.white);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
 

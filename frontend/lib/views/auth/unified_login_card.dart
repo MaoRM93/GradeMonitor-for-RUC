@@ -7,6 +7,7 @@ library;
 
 import 'dart:async';
 import '../../core/service/notification_service.dart';
+import '../../core/service/platform_info.dart';
 import '../../widgets/toast_host.dart';
 import 'dart:convert';
 
@@ -273,7 +274,24 @@ class _UnifiedLoginCardState extends ConsumerState<UnifiedLoginCard> {
             ),
           ],
           const SizedBox(height: 10),
-          const SelectableText('校外可使用学校 VPN（rvpn.ruc.edu.cn）。首次配置后，后续直接连接即可。'),
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 4,
+            children: [
+              const Text('校外可使用学校 VPN'),
+              TextButton(
+                onPressed: () async {
+                  final opened = await openExternalUrl('https://rvpn.ruc.edu.cn');
+                  if (!opened && mounted) ToastHost().show('无法打开链接');
+                },
+                child: const Text(
+                  '点击此处↗',
+                  style: TextStyle(decoration: TextDecoration.underline),
+                ),
+              ),
+            ],
+          ),
+          const Text('首次配置后，后续直接连接即可。'),
           const SizedBox(height: 14),
           _field(
             controller: _accountCtrl,

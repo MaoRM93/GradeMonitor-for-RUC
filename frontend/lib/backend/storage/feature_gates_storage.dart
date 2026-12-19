@@ -348,7 +348,7 @@ class FeatureGatesStorage {
     },
     'Flag-1082': {
       'name': '传统登录',
-      'desc': 'vruc 模式：经 v.ruc.edu.cn 旧版授权链路换取教务会话。',
+      'desc': '传统登录模式通过旧版授权流程获取教务会话。',
       'group': '登录与会话',
     },
     'Flag-1083': {
@@ -508,6 +508,10 @@ class FeatureGatesStorage {
     'Flag-1110',
   };
 
+  // 正式开放前，仅显式指定编译参数的测试包允许用户自行启用。
+  static const timetableMonitorAvailable =
+      bool.fromEnvironment('ENABLE_TIMETABLE_MONITOR');
+
   static const serverModules = {
     'Flag-1103', 'Flag-1104', 'Flag-1105', 'Flag-1107',
     'Flag-1108', 'Flag-1109', 'Flag-1111', 'Flag-1112',
@@ -628,6 +632,7 @@ class FeatureGatesStorage {
     Map<String, bool>? remoteOverrides,
   }) {
     final merged = loadGates();
+    final optedIn = merged['Flag-1104'] == true;
     for (final id in serverModules) {
       merged[id] = !defaultGatesOff.contains(id);
     }
@@ -637,6 +642,8 @@ class FeatureGatesStorage {
         merged[entry.key] = entry.value;
       }
     }
+    merged['Flag-1104'] = timetableMonitorAvailable &&
+        optedIn && overrides['Flag-1104'] != false;
     return merged;
   }
 
@@ -648,6 +655,10 @@ class FeatureGatesStorage {
   /// 优先级：远程覆盖 > 本地 feature_gates.json > 默认 true。
   static bool gateEnabled(String gid) {
     final overrides = _remoteOverrides();
+    if (gid == 'Flag-1104') {
+      return timetableMonitorAvailable &&
+          overrides[gid] != false && loadGates()[gid] == true;
+    }
     if (overrides.containsKey(gid)) {
       return overrides[gid]!;
     }

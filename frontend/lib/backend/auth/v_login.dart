@@ -181,7 +181,7 @@ class VLogin {
         platform: AuthPlatform.v,
       );
     } catch (e) {
-      _logger.error('微人大登录页准备失败: ${e.runtimeType}');
+      _logger.error('微登录页准备失败: ${e.runtimeType}');
       throw const UnifiedAuthError(
         UnifiedAuthErrorKind.serverUnavailable,
         platform: AuthPlatform.v,
@@ -255,7 +255,7 @@ class VLogin {
         platform: AuthPlatform.v,
       );
     } catch (e) {
-      _logger.error('微人大验证码获取失败: ${e.runtimeType}');
+      _logger.error('微验证码获取失败: ${e.runtimeType}');
       throw const UnifiedAuthError(
         UnifiedAuthErrorKind.serverUnavailable,
         platform: AuthPlatform.v,
@@ -357,7 +357,7 @@ class VLogin {
         );
       }
       final token = extractTokenFromFragment(landing.fragment);
-      _logger.info('微人大登录成功');
+      _logger.info('微登录成功');
       return VLoginOutcome(
         cookies: Map<String, String>.from(session.getCookieDict(domain: vHost)),
         careerToken: (token == null || token.isEmpty) ? null : token,
@@ -384,35 +384,44 @@ class VLogin {
   /// 不允许把网络波动当成账号失效。
   static Future<PlatformAuthState> probe(HttpSession session) async {
     try {
-      final response = await session.get(
-        '$vOrigin$loggedPath',
+      // /api/v2/auth/logged 仅用于职业平台令牌。微人大通过 OAuth
+      // 授权跳转确认会话，在回调前停止，不兑换令牌或修改职业授权。
+      Future<HttpSessionResponse> read(String url) => session.get(
+        url,
+        allowRedirects: false,
         timeout: const Duration(seconds: 12),
-        headers: const <String, String>{'Accept': 'application/json'},
       );
-      if (response.statusCode >= 500) {
+      final entry = await read('$careerOrigin$careerEntryPath');
+      if (entry.statusCode < 300 || entry.statusCode >= 400) {
         return PlatformAuthState.serverUnavailable;
       }
-      if (response.statusCode == 401 || response.statusCode == 403) {
+      final authorize = _redirect(entry);
+      if (authorize.origin != vOrigin || authorize.path != authorizePath) {
+        return PlatformAuthState.serverUnavailable;
+      }
+      final response = await read(authorize.toString());
+      if (response.statusCode == 200) {
+        final frame = html_parser.parse(response.text)
+            .querySelector('iframe[src*="/auth/login"]')?.attributes['src'];
+        if (frame != null) {
+          final login = authorize.resolve(frame);
+          if (login.origin == vOrigin && login.path == loginPath) {
+            return PlatformAuthState.sessionExpired;
+          }
+        }
+      }
+      if (response.statusCode < 300 || response.statusCode >= 400) {
+        return PlatformAuthState.serverUnavailable;
+      }
+      final target = _redirect(response);
+      if (target.origin == vOrigin && target.path == loginPath) {
         return PlatformAuthState.sessionExpired;
       }
-      if (response.statusCode == 404) {
-        // 接口不存在时不能据此断定会话失效。
-        return PlatformAuthState.serverUnavailable;
-      }
-      final body = response.json;
-      if (body is Map) {
-        final code = body['code'];
-        if (code == 401 || code == 403) {
-          return PlatformAuthState.sessionExpired;
-        }
-        final data = body['data'];
-        final logged = data is Map ? data['logged'] : null;
-        if (logged == false || logged == 0) {
-          return PlatformAuthState.sessionExpired;
-        }
-        if (logged == true || logged == 1) {
-          return PlatformAuthState.authenticated;
-        }
+      if (target.origin == careerOrigin &&
+          target.path == careerCallbackPath &&
+          !target.queryParameters.containsKey('error') &&
+          (target.queryParameters['code'] ?? '').isNotEmpty) {
+        return PlatformAuthState.authenticated;
       }
       return PlatformAuthState.serverUnavailable;
     } on TimeoutException {

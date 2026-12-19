@@ -17,6 +17,10 @@ String timetableAccountHash(String account) => CacheStorage.accountHash(account)
 class TimetableCacheEntry {
   final TimetableSnapshot? snapshot;
 
+  // 手动刷新只更新展示快照，下一轮监控仍与上次检查结果比较。
+  final TimetableSnapshot? monitorBaseline;
+  final String pendingRemoval;
+
   /// 是否已经建立监控基线。
   final bool baselineEstablished;
 
@@ -36,6 +40,8 @@ class TimetableCacheEntry {
 
   const TimetableCacheEntry({
     this.snapshot,
+    this.monitorBaseline,
+    this.pendingRemoval = '',
     this.baselineEstablished = false,
     this.baselineWasEmpty = false,
     this.notifiedFingerprints = const <String>[],
@@ -45,9 +51,28 @@ class TimetableCacheEntry {
     this.reviewReason = '',
   });
 
+  TimetableCacheEntry refreshed(TimetableSnapshot fresh, {required bool monitoring}) {
+    if (monitoring && baselineEstablished && snapshot != null) {
+      return copyWith(
+        snapshot: fresh,
+        monitorBaseline: monitorBaseline ?? snapshot,
+        lastRefreshAt: fresh.fetchedAt,
+      );
+    }
+    return TimetableCacheEntry(
+      snapshot: fresh,
+      baselineEstablished: fresh.confirmedEmpty || fresh.courses.isNotEmpty,
+      baselineWasEmpty: fresh.confirmedEmpty && fresh.courses.isEmpty,
+      lastRefreshAt: fresh.fetchedAt,
+    );
+  }
+
   TimetableCacheEntry copyWith({
     TimetableSnapshot? snapshot,
     bool clearSnapshot = false,
+    TimetableSnapshot? monitorBaseline,
+    bool clearMonitorBaseline = false,
+    String? pendingRemoval,
     bool? baselineEstablished,
     bool? baselineWasEmpty,
     List<String>? notifiedFingerprints,
@@ -57,6 +82,8 @@ class TimetableCacheEntry {
     String? reviewReason,
   }) {
     return TimetableCacheEntry(
+      monitorBaseline: clearMonitorBaseline ? null : monitorBaseline ?? this.monitorBaseline,
+      pendingRemoval: pendingRemoval ?? this.pendingRemoval,
       snapshot: clearSnapshot ? null : (snapshot ?? this.snapshot),
       baselineEstablished: baselineEstablished ?? this.baselineEstablished,
       baselineWasEmpty: baselineWasEmpty ?? this.baselineWasEmpty,
@@ -70,6 +97,8 @@ class TimetableCacheEntry {
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'snapshot': snapshot?.toJson(),
+        if (monitorBaseline != null) 'monitorBaseline': monitorBaseline!.toJson(),
+        if (pendingRemoval.isNotEmpty) 'pendingRemoval': pendingRemoval,
         'baselineEstablished': baselineEstablished,
         'baselineWasEmpty': baselineWasEmpty,
         'notifiedFingerprints': notifiedFingerprints,
@@ -90,6 +119,10 @@ class TimetableCacheEntry {
     }
     return TimetableCacheEntry(
       snapshot: snapshot,
+      monitorBaseline: json['monitorBaseline'] is Map
+          ? TimetableSnapshot.fromJson(Map<String, dynamic>.from(json['monitorBaseline'] as Map))
+          : null,
+      pendingRemoval: (json['pendingRemoval'] ?? '').toString(),
       baselineEstablished: json['baselineEstablished'] == true,
       baselineWasEmpty: json['baselineWasEmpty'] == true,
       notifiedFingerprints: (json['notifiedFingerprints'] is List)

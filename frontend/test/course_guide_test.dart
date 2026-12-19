@@ -137,17 +137,17 @@ void main() {
     expect(dialogTexts, <String>[
       '查看选课指南',
       '共享文档副本',
-      'RUCourse 内网',
-      'RUCourse 校外',
+      '选课社区（校内）',
+      '选课社区（校外）',
       '选课指南由其建立者独立运营，与本程序、本程序开发者无关。开发者不对这些内容作出任何质量承诺与责任承担。',
       '好',
     ]);
 
     await tester.tap(find.text('共享文档副本'));
     await tester.pump();
-    await tester.tap(find.text('RUCourse 内网'));
+    await tester.tap(find.text('选课社区（校内）'));
     await tester.pump();
-    await tester.tap(find.text('RUCourse 校外'));
+    await tester.tap(find.text('选课社区（校外）'));
     await tester.pump();
 
     expect(launched, [

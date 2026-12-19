@@ -33,8 +33,8 @@ class AuthReminderService {
 
   static const String reauthTitle = '校园账号需要重新登录';
   static const String reauthBody = '认证已到期，成绩、排名、课表及讲座监控已暂停。点击重新登录，完成验证码后恢复监控。';
-  static const String vExpiredTitle = '微人大登录已失效';
-  static const String vExpiredBody = '请重新登录微人大，以继续使用职业实践相关服务。';
+  static const String vExpiredTitle = '微账号登录已失效';
+  static const String vExpiredBody = '请重新登录微账号，以继续使用职业实践相关服务。';
 
   /// 白天提醒的时间窗（本地时间，含起点不含终点）。
   static const int daytimeStartHour = 9;

@@ -29,7 +29,7 @@ extension ThemePresetInfo on ThemePreset {
 
   String get label => switch (this) {
     ThemePreset.dynamic => '动态取色',
-    ThemePreset.rucRed => '人大红',
+    ThemePreset.rucRed => '经典红',
     ThemePreset.glacierBlue => '冰川蓝',
     ThemePreset.sageGreen => '鼠尾草绿',
     ThemePreset.snowWhite => '典雅灰',
@@ -39,7 +39,7 @@ extension ThemePresetInfo on ThemePreset {
 
   String get description => switch (this) {
     ThemePreset.dynamic => '跟随系统壁纸与主题色自动适配',
-    ThemePreset.rucRed => '庄重温暖的人大红',
+    ThemePreset.rucRed => '庄重温暖的经典红',
     ThemePreset.glacierBlue => '清透冷静的冰川蓝',
     ThemePreset.sageGreen => '安静舒展的鼠尾草绿',
     ThemePreset.snowWhite => '克制、典雅的中性灰',

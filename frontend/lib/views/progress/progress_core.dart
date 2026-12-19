@@ -23,7 +23,7 @@ class PlanItem {
   /// 只有确实写了要求的才值得显示：`必修`、`国际性学习课程〔4〕` 这类只是标注，
   /// 当要求展示反而占地方。
   String get requirement {
-    var text = note.trim();
+    var text = note.replaceAll(RegExp('人大|ruc', caseSensitive: false), '').trim();
     if (text.isEmpty) return '';
     // 方案原文用“▲”做条目符号、用“〔N〕”标注第 N 类/第 N 学期，都不是要求本身。
     text = text.replaceAll('▲', '').trim();

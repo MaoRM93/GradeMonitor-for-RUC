@@ -94,7 +94,7 @@ class UnifiedAuthApi {
   }
 
   Future<Map<String, dynamic>> login(Map<String, dynamic> body) async {
-    _requireGate('Flag-1081', '数智人大登录');
+    _requireGate('Flag-1081', '数智登录');
     final account = (body['username'] ?? '').toString().trim();
     final password = (body['password'] ?? '').toString();
     final passwordsShared = body['passwords_shared'] != false;

@@ -171,19 +171,27 @@ void main() {
       expect(UnifiedAuthService.reauthRequired(), isTrue);
     });
 
-    test('缺任一会话都暂停监控，职业授权不参与准入', () {
+    test('平台会话失效不提前要求统一登录，满 144 小时仍拦截', () {
       for (final my in [false, true]) {
         for (final v in [false, true]) {
+          final login = DateTime.utc(2026, 5, 1);
           writeRecord(
             UnifiedAuthRecord(
               account: '2024000001',
-              lastActiveAuthUtc: DateTime.now().toUtc(),
+              lastActiveAuthUtc: login,
               mySessionSaved: my,
               vSessionSaved: v,
               careerAuthorized: false,
             ),
           );
-          expect(UnifiedAuthService.reauthRequired(), !(my && v));
+          final due = login.add(const Duration(hours: 144));
+          final before = due.subtract(const Duration(seconds: 1));
+          expect(UnifiedAuthService.reauthRequired(nowUtc: before), isFalse);
+          final view = UnifiedAuthService().snapshot(nowUtc: before);
+          expect(view.needsReauth, isFalse);
+          expect(view.my.state == PlatformAuthState.authenticated, my);
+          expect(view.v.state == PlatformAuthState.authenticated, v);
+          expect(UnifiedAuthService.reauthRequired(nowUtc: due), isTrue);
         }
       }
     });

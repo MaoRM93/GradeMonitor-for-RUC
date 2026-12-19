@@ -36,9 +36,6 @@ class _ReauthPageState extends ConsumerState<ReauthPage> {
                 decoration: BoxDecoration(
                   color: AppShape.groupFill(scheme),
                   borderRadius: AppShape.outer,
-                  border: Border.all(
-                    color: scheme.outlineVariant.withValues(alpha: .35),
-                  ),
                 ),
                 child: UnifiedLoginCard(
                   mode: UnifiedLoginCardMode.reauth,

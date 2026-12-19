@@ -81,6 +81,7 @@ class FakeTransport implements TimetableTransport {
   final Map<String, Map<String, dynamic>> semesters = <String, Map<String, dynamic>>{};
   final List<({String path, Map<String, dynamic> body})> calls = [];
   bool failWithOffline = false;
+  bool markCurrent = false;
 
   @override
   Future<Map<String, dynamic>> post(
@@ -97,7 +98,7 @@ class FakeTransport implements TimetableTransport {
         'errorCode': 'success',
         'data': [
           {'id': sem3, 'name': '2026-2027 学年 第1学期'},
-          {'id': sem2, 'name': '2025-2026 学年 第2学期'},
+          {'id': sem2, 'name': '2025-2026 学年 第2学期', if (markCurrent) 'sfdqxqcode': '1'},
           {'id': sem1, 'name': '2025-2026 学年 第1学期'},
           {'id': sem4, 'name': '2026-2027 学年 第2学期'},
         ],
@@ -524,6 +525,51 @@ void main() {
           weekStartDate: DateTime.utc(2026, 9, 7),
         );
 
+    test('连续手动刷新和重读缓存不覆盖监控基准、检测时间', () async {
+      final storage = TimetableStorage(rootDir: p.join(tmp.path, 'tt'));
+      final engine = TimetableMonitorEngine(storage: storage, account: 'u');
+      final initial = await engine.evaluate(snap([course('a')]));
+      final changed = snap([course('a', room: '明德201')], hour: 10);
+      for (var i = 0; i < 2; i++) {
+        final entry = storage.loadEntry('u', sem3)!;
+        storage.saveEntry('u', sem3, entry.refreshed(changed, monitoring: true));
+      }
+      final saved = storage.loadEntry('u', sem3)!;
+      expect(saved.snapshot!.courses.single.classroom, '明德201');
+      expect(saved.lastCheckedAt, initial.entry.lastCheckedAt);
+      final result = await engine.evaluate(changed);
+      expect(result.events.single.type, TimetableEventType.timeChanged);
+      expect(result.entry.monitorBaseline, isNull);
+      expect((await engine.evaluate(changed)).events, isEmpty);
+    });
+
+    test('同一组删课连续两轮才确认，恢复或缺失集合变化则重置', () async {
+      final storage = TimetableStorage(rootDir: p.join(tmp.path, 'tt'));
+      final notifications = <String>[];
+      TimetableMonitorEngine engine() => TimetableMonitorEngine(
+        storage: storage,
+        account: 'u',
+        onNotify: (_, _, type) async => notifications.add(type),
+      );
+      final full = snap([course('a'), course('b')]);
+      final partial = snap([course('a')]);
+      final empty = snap([], empty: true);
+      await engine().evaluate(full);
+      expect((await engine().evaluate(partial)).needsReview, isTrue);
+      expect((await engine().evaluate(full)).needsReview, isFalse);
+      expect((await engine().evaluate(partial)).needsReview, isTrue);
+      expect((await engine().evaluate(empty)).needsReview, isTrue);
+      expect((await engine().evaluate(partial)).needsReview, isTrue);
+      expect(notifications, isEmpty);
+      final confirmed = await engine().evaluate(partial);
+      expect(confirmed.needsReview, isFalse);
+      expect(confirmed.entry.snapshot!.courses.single.id, 'a');
+      expect((await engine().evaluate(partial)).events, isEmpty);
+      expect((await engine().evaluate(empty)).needsReview, isTrue);
+      expect((await engine().evaluate(empty)).entry.snapshot!.courses, isEmpty);
+      expect(notifications, ['timetable_removed', 'timetable_removed']);
+    });
+
     test('首轮建立基线不通知；空转非空通知新学期已发布且不重复', () async {
       final storage = TimetableStorage(rootDir: p.join(tmp.path, 'tt'));
       final notes = <String>[];
@@ -664,6 +710,25 @@ void main() {
       final cached = storage.loadEntry('u', sem3)!;
       expect(cached.snapshot!.courses.length, 1);
       expect(cached.needsReview, isFalse);
+    });
+
+    test('旧缓存不锁定上学期，优先使用服务端本学期标记，否则按日期选择', () async {
+      for (final marked in [false, true]) {
+        final storage = TimetableStorage(rootDir: p.join(tmp.path, 'tt-$marked'));
+        storage.saveSemesters('u', [const Semester(id: sem1, name: '旧学期')]);
+        final transport = FakeTransport()..markCurrent = marked;
+        final task = TimetableMonitorTask(
+          account: 'u',
+          repository: TimetableRepository(transport: transport),
+          storage: storage,
+          clock: () => DateTime.utc(2027, 3, 5),
+        );
+        final result = await task.trigger();
+        expect(result.ok, isTrue, reason: result.error);
+        expect(result.snapshot!.semesterId, marked ? sem2 : sem4);
+        expect((await task.trigger()).skipped, isTrue);
+        expect(transport.calls.where((c) => c.path == pathFindSemesterList), hasLength(1));
+      }
     });
 
     test('间隔未到的缓存读取不触发任何拉取', () async {

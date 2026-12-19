@@ -532,8 +532,10 @@ class UnifiedAuthService {
   }
 
   Future<PlatformAuthState> _probeMy() async {
+    final version = TeachingAuth.sessionVersion;
+    final account = loadRecord().account;
     final payload = SessionStore.load();
-    if (!TeachingAuth.owns(loadRecord().account, payload))
+    if (!TeachingAuth.owns(account, payload))
       return PlatformAuthState.signedOut;
     final session = CasLogin.newSession();
     try {
@@ -542,8 +544,17 @@ class UnifiedAuthService {
       }
       final probe = await JwLogin.probeSession(session);
       if (probe == JwLogin.probeOk) return PlatformAuthState.authenticated;
-      if (probe == JwLogin.probeExpired)
-        return PlatformAuthState.sessionExpired;
+      if (probe == JwLogin.probeExpired) {
+        if (!CasLogin.hasCastgc(session)) return PlatformAuthState.sessionExpired;
+        try {
+          await TeachingAuth.renewAfterProbe(account, version);
+          return PlatformAuthState.authenticated;
+        } on LoginError catch (error) {
+          if (error.kind == kindCaptchaRequired) return PlatformAuthState.sessionExpired;
+          if (error.kind == kindNetwork) return PlatformAuthState.networkUnavailable;
+          return PlatformAuthState.serverUnavailable;
+        }
+      }
       return PlatformAuthState.networkUnavailable;
     } on TimeoutException {
       return PlatformAuthState.networkUnavailable;

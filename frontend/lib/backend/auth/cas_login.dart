@@ -385,7 +385,7 @@ class CasLogin {
       return true;
     }
 
-    _logger.info('静默续期未成功（缺少 $missing，停留在 ${resp.url}）');
+    _logger.info('静默续期未成功（缺少 $missing）');
     return false;
   }
 

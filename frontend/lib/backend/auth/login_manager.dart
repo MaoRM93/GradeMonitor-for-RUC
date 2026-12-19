@@ -12,6 +12,7 @@
 library;
 
 import 'dart:async';
+import 'unified_auth_models.dart';
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import '../storage/settings_storage.dart';
 import 'dart:io';
@@ -110,7 +111,21 @@ class LoginError implements Exception {
 
 /// RUC 登录多入口管理、传统 v.ruc OAuth 登录与会话恢复。
 class LoginManager {
+  // 密码重登和职业平台重新授权保持关闭。CAS 仅复用已有票据。
   static const automaticRenewal = false;
+
+  static bool canRenewCas(String user, UnifiedAuthRecord record, {DateTime? nowUtc}) =>
+      user.isNotEmpty &&
+      record.account == user &&
+      record.myLoginMode == modeCas &&
+      !AuthPolicy.isReauthDue(record.lastActiveAuthUtc, nowUtc: nowUtc);
+
+  static bool _withinCasCycle(String user) {
+    final settings = SettingsStorage.publicSettings();
+    return settings['username'] == user &&
+        canRenewCas(user, UnifiedAuthRecord.fromJsonString(settings['unified_auth']));
+  }
+
   LoginManager._();
 
   static const String modeJw = 'jw';
@@ -528,7 +543,9 @@ class LoginManager {
       _logger.info('教务 token 已过期');
     }
 
-    if (automaticRenewal && await CasLogin.silentRenew(session)) {
+    if (CasLogin.hasCastgc(session) &&
+        _withinCasCycle(user) &&
+        await CasLogin.silentRenew(session)) {
       final state = await JwLogin.probeSession(session);
       if (state == JwLogin.probeExpired) {
         _logger.info('静默续期后探活仍判定失效，需要重新登录');
@@ -536,7 +553,7 @@ class LoginManager {
       }
       if (state == JwLogin.probeError)
         throw LoginError(kindNetwork, '教务续期验证暂不可用');
-      return true;
+      return _withinCasCycle(user);
     }
     return false;
   }
@@ -743,6 +760,20 @@ class TeachingAuth {
     } finally {
       session.close();
     }
+  }
+
+  static int get sessionVersion => _flight.version;
+
+  /// 状态探测和业务请求共用同一轮恢复，避免旧探测触发重复续期。
+  static Future<void> renewAfterProbe(String user, int version) async {
+    if (_interactive || (_account != null && _account != user) ||
+        !LoginManager._withinCasCycle(user)) {
+      throw StateError('认证周期或账号已变化');
+    }
+    _account = user;
+    final expected = epoch;
+    await _flight.run(() => _restore(user, '', expected, true), rejected: version);
+    _flight.check(expected);
   }
 
   static Future<void> restoreStatus(String user, String password) async {

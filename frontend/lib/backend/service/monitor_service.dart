@@ -208,7 +208,7 @@ class MonitorService {
     }
 
     // 已到 6 天统一重新认证周期：暂停依赖数智人大认证的自动联网任务，
-    // 等用户主动重新认证后恢复。后台任务绝不自行续期。
+    // 等用户主动重新认证后恢复。周期内允许复用 CAS 票据，后台不延长主动认证周期。
     if (UnifiedAuthService.reauthRequired()) {
       _logger.info('[后台任务] 数智需要重新认证，暂停自动检测');
       return true;

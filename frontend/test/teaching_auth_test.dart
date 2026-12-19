@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:grademonitor/backend/auth/unified_auth_models.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,6 +29,19 @@ class _MockCasSession extends HttpSession {
 }
 
 void main() {
+  test('仅同账号 CAS 在主动认证后 144 小时内可续期，不开启密码重登', () {
+    final start = DateTime.utc(2026, 1, 1);
+    final record = UnifiedAuthRecord(account: 'a', lastActiveAuthUtc: start);
+    final end = start.add(const Duration(hours: 144));
+    final before = end.subtract(const Duration(seconds: 1));
+    expect(LoginManager.canRenewCas('a', record, nowUtc: before), isTrue);
+    expect(LoginManager.canRenewCas('a', record, nowUtc: end), isFalse);
+    expect(LoginManager.canRenewCas('b', record, nowUtc: before), isFalse);
+    expect(LoginManager.canRenewCas('a', const UnifiedAuthRecord(account: 'a')), isFalse);
+    expect(LoginManager.canRenewCas('a', record.copyWith(myLoginMode: 'jw'), nowUtc: before), isFalse);
+    expect(LoginManager.automaticRenewal, isFalse);
+  });
+
   test('相同版本的多个401仅续期一次，迟到的401复用新版本', () async {
     final gate = SessionFlight<int>();
     await gate.run(() async => 1);

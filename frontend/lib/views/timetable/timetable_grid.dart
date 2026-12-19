@@ -11,7 +11,6 @@ import '../../core/theme/app_theme.dart';
 import '../../providers/timetable_provider.dart';
 import 'course_block.dart';
 import 'course_detail_sheet.dart';
-import 'timetable_palette.dart';
 
 const double kWeekGridColumnHeaderHeight = 46;
 const double kWeekGridTimeColumnWidth = 54;
@@ -245,7 +244,7 @@ class TimetableGrid extends StatelessWidget {
             final endMin = o.end.day != o.start.day ? 24 * 60 : o.end.hour * 60 + o.end.minute;
             final top = ((startMin - axis.startMinute) * pxPerMinute).clamp(0.0, axisHeight - 28);
             final height = ((endMin - startMin).abs() * pxPerMinute).clamp(28.0, 90.0);
-            final bg = scheme.primaryContainer;
+            final bg = scheme.secondaryContainer;
             final fg = scheme.onPrimaryContainer;
             final inset = (colWidth * 0.14).clamp(4.0, 20.0) + (oy % 2) * 3.0;
             final overlayW = (colWidth - inset - 4).clamp(24.0, colWidth - 4);
@@ -255,7 +254,7 @@ class TimetableGrid extends StatelessWidget {
               width: overlayW,
               height: height,
               child: Material(
-                color: bg.withValues(alpha: 0.92),
+                color: bg,
                 borderRadius: BorderRadius.circular(9),
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(
@@ -532,7 +531,7 @@ class _GridHeader extends StatelessWidget {
                 child: Container(
                   decoration: BoxDecoration(
                     color: selectedDate != null && sameWallDate(day, selectedDate!)
-                        ? scheme.secondaryContainer.withValues(alpha: 0.65)
+                        ? scheme.secondaryContainer
                         : Colors.transparent,
                     borderRadius: BorderRadius.circular(AppShape.cornerSmall),
                   ),
@@ -676,8 +675,6 @@ class _CompactLayout {
     required this.endMinute,
   });
 
-  static const int foldThresholdMinutes = 120;
-
   int get visibleMinutes {
     var sum = 0;
     for (final s in slots) {
@@ -726,7 +723,7 @@ class _CompactLayout {
   }
 }
 
-/// 紧凑网格画布：列底色 + 缝隙 + 课块 + 折叠条 + 当前时间线。
+/// 紧凑网格画布：分节底色 + 缝隙 + 课块 + 折叠条 + 当前时间线。
 class _CompactCanvas extends StatelessWidget {
   final _CompactLayout layout;
   final List<DateTime> days;
@@ -784,28 +781,10 @@ class _CompactCanvas extends StatelessWidget {
         final colWidth = (width - kCompactTimeColumnWidth) / days.length;
         final children = <Widget>[];
 
-        // 列底色与缝隙：列之间 2px 露出卡片底色。
-        for (var i = 0; i < days.length; i++) {
-          children.add(Positioned(
-            left: kCompactTimeColumnWidth + i * colWidth,
-            top: 0,
-            width: (colWidth - AppShape.gapInner).clamp(0.0, colWidth),
-            height: axisHeight,
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.only(
-                    topLeft: i == 0 ? AppShape.largeRadius : AppShape.smallRadius,
-                    bottomLeft: i == 0 ? AppShape.largeRadius : AppShape.smallRadius,
-                    topRight: i == days.length - 1 ? AppShape.largeRadius : AppShape.smallRadius,
-                    bottomRight: i == days.length - 1 ? AppShape.largeRadius : AppShape.smallRadius,
-                  ),
-                ),
-              ),
-            ),
-          ));
-        }
+        const gap = AppShape.gapInner;
+        final cellWidth = (colWidth - gap).clamp(0.0, double.infinity);
+        double cellLeft(int day) => kCompactTimeColumnWidth + day * colWidth + gap / 2;
+        final cellColor = scheme.surfaceContainer;
 
         // 折叠条：连续 2 小时以上无课时压缩成一条细线。
         var y = 0.0;
@@ -847,6 +826,24 @@ class _CompactCanvas extends StatelessWidget {
                 ),
               ),
             ));
+          } else {
+            for (var day = 0; day < days.length; day++) {
+              children.add(Positioned(
+                left: cellLeft(day),
+                top: y + gap / 2,
+                width: cellWidth,
+                height: slotHeight - gap,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    key: ValueKey('slot-$day-${slot.startMinute}'),
+                    decoration: BoxDecoration(
+                      color: cellColor,
+                      borderRadius: BorderRadius.circular(AppShape.cornerSmall),
+                    ),
+                  ),
+                ),
+              ));
+            }
           }
           y += slotHeight;
         }
@@ -904,13 +901,10 @@ class _CompactCanvas extends StatelessWidget {
             final top = _top(topMinute);
             final height = (_top(bottomMinute) - top).clamp(22.0, axisHeight);
             if (top >= axisHeight) return;
-            const gap = AppShape.gapInner;
-            final available = colWidth - gap * 2;
-            final left = kCompactTimeColumnWidth + i * colWidth + gap;
             children.add(Positioned(
-              left: left,
-              top: top + 1,
-              width: (available - gap).clamp(20.0, double.infinity),
+              left: cellLeft(i),
+              top: top + gap / 2,
+              width: cellWidth,
               height: (height - gap).clamp(20.0, double.infinity),
               child: CourseBlock(
                 course: c,
@@ -957,15 +951,15 @@ class _CompactCanvas extends StatelessWidget {
             final endMin = o.end.day != o.start.day ? 24 * 60 : o.end.hour * 60 + o.end.minute;
             final top = _top(startMin);
             final height = (_top(endMin) - top).clamp(24.0, 90.0);
-            final bg = scheme.primaryContainer;
+            final bg = scheme.secondaryContainer;
             final fg = scheme.onPrimaryContainer;
             children.add(Positioned(
-              left: kCompactTimeColumnWidth + i * colWidth + AppShape.gapInner,
-              top: top + 1,
-              width: (colWidth - AppShape.gapInner * 2).clamp(20.0, colWidth),
-              height: height,
+              left: cellLeft(i),
+              top: top + gap / 2,
+              width: cellWidth,
+              height: height - gap,
               child: Material(
-                color: bg.withValues(alpha: 0.94),
+                color: bg,
                 borderRadius: BorderRadius.circular(AppShape.cornerSmall),
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(

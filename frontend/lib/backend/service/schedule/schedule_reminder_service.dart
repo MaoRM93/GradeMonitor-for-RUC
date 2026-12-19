@@ -2,7 +2,7 @@
 /// - 基于可注入时钟与北京时间墙上/UTC 时刻调度
 /// - 按账号哈希持久化至 `schedule_reminders_<accountHash>.json`
 /// - 按渠道（local / notificationCenter / bark / meow / ntfy）独立追踪投递与重试
-/// - 支持隐私简洁模式、仅查看模式、近开始一次性补发、已开始不补发、账号切换/登出即刻撤回
+/// - 支持仅查看模式、近开始一次性补发、已开始不补发、账号切换/登出即刻撤回
 library;
 
 import 'dart:convert';
@@ -221,10 +221,9 @@ class ScheduleReminderService {
     final records = Map<String, ScheduleReminderRecord>.from(state.records);
     final settings = _settingsLoader();
 
-    final enabled = settings['schedule_reminder_enabled'] == true;
+    final enabled = settings['schedule_reminder_enabled'] != false;
     final leadMinutes =
         _parseLeadMinutes(settings['schedule_reminder_lead_minutes']);
-    final concise = (settings['notify_mode'] ?? '详细').toString() == '简洁';
     final viewOnly = (settings['work_mode'] ?? 'full').toString() == 'view';
 
     if (!enabled) {
@@ -245,6 +244,7 @@ class ScheduleReminderService {
     }
 
     final activeInstanceIds = <String>{};
+    final nativeIds = {...state.nativeIds};
 
     for (final item in items) {
       if (!_isKindEnabled(item.kind, settings)) continue;
@@ -284,13 +284,13 @@ class ScheduleReminderService {
           channels: ScheduleReminderRecord.emptyChannels(),
         );
       } else {
-        final rescheduledToFuture =
+        final timingChanged =
             (remindAtUtcMs != existing.scheduledAtUtcMs ||
                     leadMinutes != existing.leadMinutes) &&
-                remindAtUtcMs > nowUtcMs &&
                 item.startUtcMs > nowUtcMs;
 
-        if (rescheduledToFuture) {
+        if (timingChanged) {
+          nativeIds.remove(instanceId);
           records[instanceId] = existing.copyWith(
             title: item.title,
             location: item.location,
@@ -302,7 +302,9 @@ class ScheduleReminderService {
             leadMinutes: leadMinutes,
             cancelled: false,
             expired: false,
-            channels: ScheduleReminderRecord.emptyChannels(),
+            channels: remindAtUtcMs > nowUtcMs
+                ? ScheduleReminderRecord.emptyChannels()
+                : existing.channels,
           );
         } else {
           // 仅更新元数据；保留既有渠道投递状态，不重发已发送渠道
@@ -336,7 +338,7 @@ class ScheduleReminderService {
     // 逐条检查过期与到期投递
     for (final entry in records.entries.toList()) {
       var rec = entry.value;
-      if (rec.cancelled || rec.expired) continue;
+      if (rec.cancelled || rec.expired || !_isKindEnabled(rec.kind, settings)) continue;
 
       if (nowUtcMs >= rec.startUtcMs) {
         records[entry.key] = rec.copyWith(expired: true);
@@ -350,7 +352,7 @@ class ScheduleReminderService {
         rec = await _dispatchRecord(
           rec,
           nowUtcMs: nowUtcMs,
-          concise: concise,
+          nativeScheduled: nativeIds.contains(rec.instanceId),
         );
         records[entry.key] = rec;
       }
@@ -365,17 +367,12 @@ class ScheduleReminderService {
     final pendingNative = <Map<String, dynamic>>[];
     if (!viewOnly) {
       for (final rec in records.values) {
-        if (rec.cancelled || rec.expired) continue;
+        if (rec.cancelled || rec.expired || !_isKindEnabled(rec.kind, settings)) continue;
         if (rec.scheduledAtUtcMs > nowUtcMs &&
             !rec.isChannelSent(ScheduleReminderChannel.local)) {
           final copy = ScheduleReminderCopy.build(
-            kind: rec.kind,
             itemTitle: rec.title,
             location: rec.location,
-            startUtcMs: rec.startUtcMs,
-            remindAtUtcMs: rec.scheduledAtUtcMs,
-            leadMinutes: rec.leadMinutes,
-            concise: concise,
           );
           pendingNative.add(<String, dynamic>{
             'id': rec.instanceId,
@@ -394,9 +391,14 @@ class ScheduleReminderService {
         }
       }
     }
-    await _bridge.scheduleNativeReminders(pendingNative);
+    pendingNative.sort((a, b) {
+      final byTime = (a['scheduledAtUtcMs'] as int).compareTo(b['scheduledAtUtcMs'] as int);
+      return byTime != 0 ? byTime : (a['id'] as String).compareTo(b['id'] as String);
+    });
+    final accepted = await _bridge.scheduleNativeReminders(pendingNative);
 
     final nextState = ScheduleReminderState(
+      nativeIds: accepted ?? nativeIds.intersection(pendingNative.map((e) => e['id'] as String).toSet()),
       accountHash: accountHash,
       updatedAtUtcMs: nowUtcMs,
       records: records,
@@ -408,17 +410,12 @@ class ScheduleReminderService {
   Future<ScheduleReminderRecord> _dispatchRecord(
     ScheduleReminderRecord rec, {
     required int nowUtcMs,
-    required bool concise,
+    required bool nativeScheduled,
   }) async {
     final copy = ScheduleReminderCopy.build(
-      kind: rec.kind,
-      itemTitle: rec.title,
-      location: rec.location,
-      startUtcMs: rec.startUtcMs,
-      remindAtUtcMs: rec.scheduledAtUtcMs,
-      leadMinutes: rec.leadMinutes,
-      concise: concise,
-    );
+            itemTitle: rec.title,
+            location: rec.location,
+          );
 
     final nextChannels = Map<String, ChannelDeliveryState>.from(rec.channels);
     final payloadMap = <String, dynamic>{
@@ -434,7 +431,10 @@ class ScheduleReminderService {
     // 1. 本机系统通知
     if (!rec.isChannelSent(ScheduleReminderChannel.local)) {
       try {
-        final ok = await _localSender(
+        // 已排入系统队列的事件到点由原生端负责，轮询只补发没有排入的事件。
+        final handledBySystem = nativeScheduled &&
+            (!Platform.isAndroid || !await _bridge.claimPendingReminder(rec.instanceId, rec.scheduledAtUtcMs));
+        final ok = handledBySystem || await _localSender(
           title: copy.title,
           message: copy.body,
           notificationId: rec.notificationId,
@@ -490,7 +490,7 @@ class ScheduleReminderService {
         final results = await _forwarderSender(
           title: copy.title,
           message: copy.body,
-          ntfyMessage: copy.compactBody,
+          ntfyMessage: copy.body,
           channels: pendingForwarders,
         );
         for (final ch in pendingForwarders) {

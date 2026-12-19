@@ -104,7 +104,7 @@ void main() {
       onPost: (_, __) async => careerListOk([], total: 0),
       onGet: (_) async => throw const SocketException('offline'),
     );
-    final controller = CareerLectureController(service: CareerLectureService(client: client));
+    final controller = CareerLectureController(service: CareerLectureService(client: client, posterCache: null));
     addTearDown(controller.dispose);
     var tapped = false;
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: Row(children: [
@@ -149,7 +149,7 @@ void main() {
       ),
       onBytes: (_) async => Uint8List.fromList(transparentPng),
     );
-    final service = CareerLectureService(client: fake);
+    final service = CareerLectureService(client: fake, posterCache: null);
     final opened = <String>[];
     final practiceApi = _withStubAdapter((options) async {
       final id = options.queryParameters['id']?.toString() ?? '';
@@ -350,7 +350,7 @@ void main() {
         onPost: (_, __) async => careerListOk([careerRow(bigId)], total: 1),
         onGet: (uri) async => careerDetailOk(careerRow(bigId)),
       );
-      final service = CareerLectureService(client: fake);
+      final service = CareerLectureService(client: fake, posterCache: null);
       addTearDown(service.close);
       await tester.pumpWidget(host(service, onScan: (_) {}, onCareer: (_) {}));
       await tester.pumpAndSettle();
@@ -416,7 +416,7 @@ void main() {
       onPost: (u, b) => outcome(u, b),
       onGet: (_) async => throw const SocketException('offline'),
     );
-    final service = CareerLectureService(client: fake);
+    final service = CareerLectureService(client: fake, posterCache: null);
     final opened = <String>[];
     addTearDown(service.close);
     await tester.pumpWidget(host(service, initialTab: 1, onCareer: opened.add));
@@ -460,7 +460,7 @@ void main() {
           careerResponse({'code': 401, 'msg': 'unauthorized'}),
       onGet: (_) async => careerResponse('', status: 401),
     );
-    final service = CareerLectureService(client: fake);
+    final service = CareerLectureService(client: fake, posterCache: null);
     final opened = <String>[];
     addTearDown(service.close);
     await tester.pumpWidget(host(service, initialTab: 1, onCareer: opened.add));
@@ -476,7 +476,7 @@ void main() {
       onPost: (_, __) async => careerResponse('', status: 502),
       onGet: (_) async => careerResponse('', status: 502),
     );
-    final failingService = CareerLectureService(client: failing);
+    final failingService = CareerLectureService(client: failing, posterCache: null);
     addTearDown(failingService.close);
     await tester.pumpWidget(
       host(failingService, initialTab: 1, onCareer: opened.add),
@@ -509,7 +509,7 @@ void main() {
       onGet: (_) async => throw const SocketException('offline'),
     );
     final practiceApi = _withStubAdapter((_) => pending.future);
-    final service = CareerLectureService(client: fake);
+    final service = CareerLectureService(client: fake, posterCache: null);
     final opened = <String>[];
     addTearDown(service.close);
     await tester.pumpWidget(
@@ -687,7 +687,7 @@ void main() {
           careerListOk([careerRow(bigId, title: '职业规划成长营')], total: 1),
       onGet: (_) async => careerDetailOk(careerRow(bigId)),
     );
-    final service = CareerLectureService(client: fake);
+    final service = CareerLectureService(client: fake, posterCache: null);
     final opened = <String>[];
     addTearDown(service.close);
     await tester.pumpWidget(

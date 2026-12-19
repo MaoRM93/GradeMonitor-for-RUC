@@ -83,6 +83,8 @@ Future<void> androidBackgroundMain() async {
       log.warning('后台新业务任务执行失败: ${e.runtimeType}');
     }
     try {
+      // 无头引擎可能没有运行检测任务，先恢复账号，避免误清空系统队列。
+      CacheStorage.setActiveAccount(SettingsStorage.publicSettings()['username']?.toString());
       await ScheduleCoordinator.instance.syncAll(syncSucceeded: true);
     } catch (e) {
       log.warning('后台同步日程快照与提醒失败: ${e.runtimeType}');

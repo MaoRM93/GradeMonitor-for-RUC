@@ -153,7 +153,7 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
     );
   }
 
-  /// 浅色虚线边框摘要卡：正在修读课程汇总。
+  /// 摘要卡：正在修读课程汇总。
   Widget _summaryCard(
     BuildContext context,
     ColorScheme cs,
@@ -161,8 +161,8 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
     List<InProgressCourse> courses,
   ) {
     final compact = isCompactLayout(context);
-    return CustomPaint(
-      painter: _DashedBorderPainter(color: cs.primary.withValues(alpha: .35)),
+    return DecoratedBox(
+      decoration: BoxDecoration(color: cs.surfaceContainerHigh, borderRadius: AppShape.outer),
       child: Container(
         padding: EdgeInsets.all(compact ? 14 : 16),
         child: Column(
@@ -443,9 +443,7 @@ class _RequirementCategoryField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final selected = _selectedOption;
-    final fillColor = cs.brightness == Brightness.dark
-        ? cs.surfaceContainerHigh
-        : cs.surface;
+    final fillColor = cs.surfaceContainer;
     final borderSide = BorderSide(
       color: cs.outlineVariant.withValues(alpha: .75),
     );
@@ -760,9 +758,7 @@ class _RequirementCategoryDialogState extends State<_RequirementCategoryDialog> 
     required bool selected,
     required VoidCallback onTap,
   }) {
-    final selectedBg = cs.primary.withValues(
-      alpha: cs.brightness == Brightness.dark ? .18 : .10,
-    );
+    final selectedBg = cs.secondaryContainer;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 1.5),
       child: Material(
@@ -946,37 +942,4 @@ String _fmt(double value) {
   if (!value.isFinite) return '0';
   if ((value - value.roundToDouble()).abs() < 1e-6) return value.round().toString();
   return value.toStringAsFixed(1);
-}
-
-/// 浅色虚线边框：绘制圆角虚线轮廓。
-class _DashedBorderPainter extends CustomPainter {
-  _DashedBorderPainter({required this.color});
-
-  final Color color;
-  static const double radius = AppShape.cornerLarge;
-  static const double strokeWidth = 1.2;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth;
-    final rrect = RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius));
-    final path = Path()..addRRect(rrect);
-    const dash = 6.0;
-    const gap = 4.0;
-    for (final metric in path.computeMetrics()) {
-      var distance = 0.0;
-      while (distance < metric.length) {
-        final next = distance + dash;
-        canvas.drawPath(metric.extractPath(distance, next.clamp(0.0, metric.length)), paint);
-        distance = next + gap;
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _DashedBorderPainter oldDelegate) =>
-      oldDelegate.color != color;
 }

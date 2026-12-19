@@ -1,4 +1,4 @@
-/// 课程块：圆角、固定柔和配色、状态标记与自适应内容密度。
+/// 课程块：圆角、主题表面色、状态标记与自适应内容密度。
 library;
 
 import 'package:flutter/material.dart';
@@ -30,13 +30,10 @@ class CourseBlock extends StatelessWidget {
     final brightness = theme.brightness;
     final seed = course.colorSeed;
     final entry = coursePaletteFor(seed);
-    final toneIndex = (course.weekday + (course.startMinutes ~/ 90)) % 4;
-    const lightAlphas = [0.11, 0.18, 0.25, 0.32];
-    const darkAlphas = [0.18, 0.25, 0.32, 0.39];
-    final alpha = brightness == Brightness.dark ? darkAlphas[toneIndex] : lightAlphas[toneIndex];
-    final bg = Color.lerp(scheme.surface, scheme.primary, alpha) ?? scheme.primaryContainer;
-    final fg = scheme.onSurface;
-    final accent = scheme.primary;
+    final isDark = brightness == Brightness.dark;
+    final bg = scheme.surfaceContainerHigh;
+    final fg = isDark ? entry.darkForeground : scheme.onSurface;
+    final accent = isDark ? entry.darkAccent : scheme.primary;
     final cancelled = course.isCancelled;
     final makeup = course.isMakeup;
 
@@ -182,7 +179,6 @@ class CourseBlock extends StatelessWidget {
       content = Opacity(opacity: 0.5, child: content);
     }
 
-    final isDark = brightness == Brightness.dark;
     return Semantics(
       button: onTap != null,
       label: joinMeta([
@@ -199,22 +195,7 @@ class CourseBlock extends StatelessWidget {
           onTap: onTap,
           borderRadius: BorderRadius.circular(radius),
           splashFactory: InkSparkle.splashFactory,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(radius),
-              gradient: cancelled
-                  ? null
-                  : LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        accent.withValues(alpha: isDark ? 0.16 : 0.08),
-                        Colors.transparent,
-                      ],
-                    ),
-            ),
-            child: content,
-          ),
+          child: content,
         ),
       ),
     );

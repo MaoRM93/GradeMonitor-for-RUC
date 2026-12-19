@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../../storage/poster_cache.dart';
 import 'activity_demo_data.dart';
 import 'activity_filter.dart';
 import 'activity_monitor.dart';
@@ -291,7 +292,7 @@ class ActivityService {
     return parseActivityScores(decoded);
   }
 
-  // ---------------- 海报内存缓存
+  // ---------------- 海报内存与磁盘缓存
 
   final Map<String, Uint8List> _posterCache = <String, Uint8List>{};
   final Map<String, Future<Uint8List?>> _posterInFlight = <String, Future<Uint8List?>>{};
@@ -328,7 +329,7 @@ class ActivityService {
     await Future.wait([download(), download(), download()]);
   }
 
-  /// 下载海报到内存缓存。仅官方 https 域名；测试不调用。
+  /// 校验官方地址后，先读账号隔离的本地海报，再按需下载。
   Future<Uint8List?> fetchPoster(String url) async {
     if (_closed) return null;
     final key = _normalizePosterUrl(url);
@@ -344,8 +345,14 @@ class ActivityService {
         final uri = Uri.parse(sanitizeImageUrl(url)!);
         if (uri.scheme != 'https' || uri.host != activityOfficialHost || uri.hasPort && uri.port != 443) return null;
         // Poster loading is independent of the per-refresh API budget.
-        final bytes = await t.getBytes(key, maxBytes: maxPosterBytes);
-        if (bytes.isEmpty || _closed) return null;
+        final disk = store.inMemory ? null : PosterCache(baseDir: store.baseDir);
+        final diskKey = 'xwzx:${store.accountKey}:$key';
+        final cached = await disk?.read(diskKey, maxPosterBytes);
+        if (_closed) return null;
+        final bytes = cached ?? await t.getBytes(key, maxBytes: maxPosterBytes);
+        if (bytes.isEmpty || bytes.length > maxPosterBytes || _closed) return null;
+        if (cached == null) await disk?.write(diskKey, bytes);
+        if (_closed) return null;
         if (_posterCache.length >= maxPosterEntries) {
           _posterCache.remove(_posterCache.keys.first);
         }
@@ -476,7 +483,8 @@ class ActivityService {
     }
 
     // 3. 我的活动与积分：独立失败不影响列表；超出预算则跳过。
-    var my = const <MyActivityItem>[];
+    // 个人列表失败或预算不足时保留已有报名，不能将失败当成全部退报。
+    var my = readCache().myActivities;
     if (includeMy && _budgetUsed < _budgetLimit) {
       try {
         my = await fetchMyActivities();

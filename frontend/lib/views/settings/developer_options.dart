@@ -372,6 +372,9 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
         false,
       );
       developerOptionsEnabled.value = false;
+      if (mounted && ModalRoute.isCurrentOf(context) == true) {
+        Navigator.of(context).pop();
+      }
     } catch (e) {
       if (mounted) ToastHost().show('退出失败: $e');
     }
@@ -651,13 +654,13 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
                   value: _gateTarget,
                   onChanged: (v) => setState(() => _gateTarget = v),
                 ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   _actionButton('Sign', () => _publishGates(push: false)),
-                  const SizedBox(width: 8),
                   _actionButton('Reload', _loadGates),
-                  const SizedBox(width: 8),
                   _actionButton(
                     'Apply',
                     () => _publishGates(push: true),
@@ -739,39 +742,31 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Row(
-        children: [
-          const Icon(Icons.code_rounded, size: 23),
-          const SizedBox(width: 10),
-          const Text(
-            '开发者选项',
-            style: TextStyle(
-              fontSize: 21,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const Spacer(),
-          if (_mirrorChannelEnabled) ...[
-            TextButton.icon(
-              onPressed: _configureMirrorToken,
-              icon: Icon(
-                _mirrorTokenConfigured
-                    ? Icons.cloud_done_outlined
-                    : Icons.vpn_key_outlined,
-                size: 17,
+      Align(
+        alignment: Alignment.centerRight,
+        child: Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 4,
+          children: [
+            if (_mirrorChannelEnabled)
+              TextButton.icon(
+                onPressed: _configureMirrorToken,
+                icon: Icon(
+                  _mirrorTokenConfigured
+                      ? Icons.cloud_done_outlined
+                      : Icons.vpn_key_outlined,
+                  size: 17,
+                ),
+                label: Text(_mirrorTokenConfigured ? '扩展令牌已配置' : '配置扩展令牌'),
               ),
-              label: Text(_mirrorTokenConfigured ? '扩展令牌已配置' : '配置扩展令牌'),
+            TextButton.icon(
+              onPressed: _disableDeveloper,
+              icon: const Icon(Icons.visibility_off_outlined, size: 17),
+              label: const Text('关闭开发者选项'),
             ),
-            const SizedBox(width: 4),
           ],
-          TextButton.icon(
-            onPressed: _disableDeveloper,
-            icon: const Icon(Icons.visibility_off_outlined, size: 17),
-            label: const Text('关闭开发者选项'),
-          ),
-        ],
+        ),
       ),
-      // 标题与首个功能组之间留白稍大，让“开发者选项”作为独立末段成立。
       const SizedBox(height: 20),
       _DeveloperSectionTitle(title: '功能遥测', icon: Icons.hub_rounded),
       const SizedBox(height: 12),
@@ -831,8 +826,10 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
                       value: _noticeTarget,
                       onChanged: (v) => setState(() => _noticeTarget = v),
                     ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
                       OutlinedButton(
                         onPressed: _noticeReady && !_sendingNotice
@@ -840,7 +837,6 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
                             : null,
                         child: const Text('Preview'),
                       ),
-                      const SizedBox(width: 8),
                       FilledButton.icon(
                         onPressed: _noticeReady && !_sendingNotice
                             ? _sendNotice

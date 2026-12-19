@@ -305,7 +305,7 @@ import WidgetKit
     removePendingScheduleNotifications(center: center) {
       let calendar = Calendar.current
       let group = DispatchGroup()
-      var scheduledCount = 0
+      var scheduledIDs: [String] = []
       let lock = NSLock()
 
       for spec in nearest {
@@ -326,7 +326,7 @@ import WidgetKit
         center.add(request) { error in
           if error == nil {
             lock.lock()
-            scheduledCount += 1
+            scheduledIDs.append(spec.instanceId)
             lock.unlock()
           }
           group.leave()
@@ -334,7 +334,7 @@ import WidgetKit
       }
 
       group.notify(queue: .main) {
-        result(scheduledCount)
+        result(scheduledIDs)
       }
     }
   }

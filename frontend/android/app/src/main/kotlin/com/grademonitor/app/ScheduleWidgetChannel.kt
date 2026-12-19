@@ -17,10 +17,10 @@ object ScheduleWidgetChannel {
     private var activeChannel: MethodChannel? = null
     private var pendingDeepLink: Map<String, Any?>? = null
 
-    fun attach(context: Context, engine: FlutterEngine, initialIntent: Intent? = null) {
+    fun attach(context: Context, engine: FlutterEngine, initialIntent: Intent? = null, background: Boolean = false) {
         val appContext = context.applicationContext
         val channel = MethodChannel(engine.dartExecutor.binaryMessenger, CHANNEL_NAME)
-        activeChannel = channel
+        if (!background) activeChannel = channel
 
         if (initialIntent != null) {
             extractDeepLink(initialIntent)?.let { pendingDeepLink = it }
@@ -59,10 +59,14 @@ object ScheduleWidgetChannel {
                     result.success(true)
                 }
 
+                "claimPendingReminder" -> {
+                    val id = call.argument<String>("id").orEmpty()
+                    val trigger = call.argument<Number>("trigger")?.toLong() ?: 0L
+                    result.success(ScheduleReminderReceiver.claimPending(appContext, id, trigger))
+                }
                 "scheduleNativeReminders" -> {
                     val reminders = extractReminders(call)
-                    ScheduleReminderReceiver.scheduleReminders(appContext, reminders)
-                    result.success(true)
+                    result.success(ScheduleReminderReceiver.scheduleReminders(appContext, reminders))
                 }
 
                 "cancelAllScheduleReminders" -> {

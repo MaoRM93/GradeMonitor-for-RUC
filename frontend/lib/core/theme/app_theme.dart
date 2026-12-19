@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:material_color_utilities/hct/hct.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -103,25 +104,102 @@ class DynamicColorPalette {
   );
 }
 
+/// Material 表面角色与自绘组件共享同一组不透明色。主题动画逐项插值。
+class AppBackgrounds extends ThemeExtension<AppBackgrounds> {
+  const AppBackgrounds({
+    required this.background,
+    required this.surface,
+    required this.surfaceElevated,
+    required this.surfaceContainer,
+    required this.navigationSurface,
+    required this.selectedSurface,
+  });
+  final Color background;
+  final Color surface;
+  final Color surfaceElevated;
+  final Color surfaceContainer;
+  final Color navigationSurface;
+  final Color selectedSurface;
+  @override
+  AppBackgrounds copyWith({
+    Color? background,
+    Color? surface,
+    Color? surfaceElevated,
+    Color? surfaceContainer,
+    Color? navigationSurface,
+    Color? selectedSurface,
+  }) => AppBackgrounds(
+    background: background ?? this.background,
+    surface: surface ?? this.surface,
+    surfaceElevated: surfaceElevated ?? this.surfaceElevated,
+    surfaceContainer: surfaceContainer ?? this.surfaceContainer,
+    navigationSurface: navigationSurface ?? this.navigationSurface,
+    selectedSurface: selectedSurface ?? this.selectedSurface,
+  );
+  @override
+  AppBackgrounds lerp(AppBackgrounds? other, double t) => other == null
+      ? this
+      : AppBackgrounds(
+          background: Color.lerp(background, other.background, t)!,
+          surface: Color.lerp(surface, other.surface, t)!,
+          surfaceElevated: Color.lerp(
+            surfaceElevated,
+            other.surfaceElevated,
+            t,
+          )!,
+          surfaceContainer: Color.lerp(
+            surfaceContainer,
+            other.surfaceContainer,
+            t,
+          )!,
+          navigationSurface: Color.lerp(
+            navigationSurface,
+            other.navigationSurface,
+            t,
+          )!,
+          selectedSurface: Color.lerp(
+            selectedSurface,
+            other.selectedSurface,
+            t,
+          )!,
+        );
+}
+
+extension AppBackgroundTheme on ThemeData {
+  AppBackgrounds get backgrounds => extension<AppBackgrounds>()!;
+}
+
+// HCT tone 是 CIE L*，与 OKLCH L 的数值刻度不同。低彩度种子保持中性。
+AppBackgrounds _backgroundTones(Color seed, bool dark) {
+  final source = Hct.fromInt(seed.toARGB32());
+  Color tone(double light, double night, double chroma) => Color(
+    Hct.from(
+      source.hue,
+      source.chroma.clamp(0.0, chroma),
+      dark ? night : light,
+    ).toInt(),
+  );
+  return AppBackgrounds(
+    background: tone(98, 7, 3),
+    surface: tone(94, 14, 5),
+    surfaceElevated: tone(90, 23, 9),
+    surfaceContainer: tone(92, 18, 7),
+    navigationSurface: tone(87, 28, 10),
+    selectedSurface: tone(79, 39, 21),
+  );
+}
+
 class _Palette {
   const _Palette(
     this.seed,
     this.primary,
-    this.lightBg,
-    this.lightSurface,
     this.lightOutline,
-    this.darkBg,
-    this.darkSurface,
     this.darkOutline,
     this.darkPrimary,
   );
   final Color seed;
   final Color primary;
-  final Color lightBg;
-  final Color lightSurface;
   final Color lightOutline;
-  final Color darkBg;
-  final Color darkSurface;
   final Color darkOutline;
   final Color darkPrimary;
 }
@@ -133,7 +211,8 @@ class AppTheme {
   @visibleForTesting
   static bool? testIsAndroid;
 
-  static bool get isAndroidThemeSupported => testIsAndroid ?? Platform.isAndroid;
+  static bool get isAndroidThemeSupported =>
+      testIsAndroid ?? Platform.isAndroid;
 
   static const ThemePreset fallbackPreset = ThemePreset.rucRed;
   static ThemePreset get defaultPreset =>
@@ -154,15 +233,12 @@ class AppTheme {
     _dynamicPalette = palette;
     return true;
   }
+
   static const Color seedColor = Color(0xFF1E88E5);
   static const Color primaryDeep = Color(0xFF1565C0);
   static const Color primarySky = Color(0xFF0288D1);
   static const Color accentBright = Color(0xFF60A5FA);
-  static const Color lightBg = Color(0xFFF8FAFC);
-  static const Color lightSurface = Color(0xFFFFFFFF);
   static const Color lightBorder = Color(0xFFE2E8F0);
-  static const Color darkBg = Color(0xFF0F172A);
-  static const Color darkSurface = Color(0xFF1E293B);
   static const Color darkBorder = Color(0xFF334155);
   static const Color success = Color(0xFF10B981);
   static const Color warning = Color(0xFFF59E0B);
@@ -178,66 +254,42 @@ class AppTheme {
     ThemePreset.classicBlue: _Palette(
       seedColor,
       primaryDeep,
-      lightBg,
-      lightSurface,
       lightBorder,
-      darkBg,
-      darkSurface,
       darkBorder,
       accentBright,
     ),
     ThemePreset.rucRed: _Palette(
       Color(0xFFAE0B2A),
       Color(0xFFAE0B2A),
-      Color(0xFFFFF8F7),
-      Colors.white,
       Color(0xFFF0D9DE),
-      Color(0xFF1B1114),
-      Color(0xFF2B1A1F),
       Color(0xFF52353D),
       Color(0xFFFFB2BE),
     ),
     ThemePreset.glacierBlue: _Palette(
       Color(0xFF34618A),
       Color(0xFF34618A),
-      Color(0xFFF6F9FC),
-      Colors.white,
       Color(0xFFD7E3EF),
-      Color(0xFF101820),
-      Color(0xFF1B2A36),
       Color(0xFF3A5265),
       Color(0xFFA9CDEA),
     ),
     ThemePreset.sageGreen: _Palette(
       Color(0xFF486548),
       Color(0xFF486548),
-      Color(0xFFF7FAF5),
-      Colors.white,
       Color(0xFFD8E3D4),
-      Color(0xFF121A14),
-      Color(0xFF202C22),
       Color(0xFF405341),
       Color(0xFFB3CFA9),
     ),
     ThemePreset.snowWhite: _Palette(
       Color(0xFF505B64),
       Color(0xFF505B64),
-      Color(0xFFFAFAF7),
-      Colors.white,
       Color(0xFFDEE2E4),
-      Color(0xFF16191C),
-      Color(0xFF252A2E),
       Color(0xFF454D53),
       Color(0xFFD5DFE7),
     ),
     ThemePreset.obsidianGold: _Palette(
       Color(0xFF78602F),
       Color(0xFF78602F),
-      Color(0xFFFAF7F0),
-      Color(0xFFFFFDF8),
       Color(0xFFE6DDCA),
-      Color(0xFF171510),
-      Color(0xFF27231C),
       Color(0xFF514938),
       Color(0xFFE2C58C),
     ),
@@ -257,7 +309,8 @@ class AppTheme {
 
   static Color previewColor(ThemePreset preset) {
     if (preset == ThemePreset.dynamic) {
-      return _dynamicPalette?.previewColor ?? _palettes[fallbackPreset]!.primary;
+      return _dynamicPalette?.previewColor ??
+          _palettes[fallbackPreset]!.primary;
     }
     return _palettes[preset]!.primary;
   }
@@ -287,6 +340,9 @@ class AppTheme {
     final dark = brightness == Brightness.dark;
     final baseScheme = ColorScheme.fromSeed(
       seedColor: dyn.seed,
+      dynamicSchemeVariant: Hct.fromInt(dyn.seed.toARGB32()).chroma < 2
+          ? DynamicSchemeVariant.monochrome
+          : DynamicSchemeVariant.tonalSpot,
       secondary: dyn.color('secondarySeed'),
       tertiary: dyn.color('tertiarySeed'),
       brightness: brightness,
@@ -296,45 +352,9 @@ class AppTheme {
       final primary = dark
           ? (dyn.color('darkPrimary') ?? baseScheme.primary)
           : (dyn.color('lightPrimary') ?? baseScheme.primary);
-      final rawSurface = dark
-          ? Color.lerp(
-              dyn.color('darkNeutral900') ?? baseScheme.surfaceContainerLow,
-              dyn.color('darkNeutral800') ?? baseScheme.surfaceContainer,
-              .22,
-            )!
-          : (dyn.color('lightNeutral0') ?? Colors.white);
-      final surface = dark
-          ? rawSurface
-          : Color.alphaBlend(primary.withValues(alpha: .022), rawSurface);
-      final rawBg = dark
-          ? Color.lerp(
-              dyn.color('darkNeutral900') ?? baseScheme.surface,
-              dyn.color('darkNeutral1000') ?? Colors.black,
-              .45,
-            )!
-          : (dyn.color('lightNeutral10') ?? baseScheme.surface);
-      final bg = dark
-          ? rawBg
-          : Color.alphaBlend(primary.withValues(alpha: .035), rawBg);
       final outline = dark
           ? (dyn.color('darkNeutralVariant700') ?? baseScheme.outlineVariant)
           : (dyn.color('lightNeutralVariant200') ?? baseScheme.outlineVariant);
-      final surfaceContainerLow = Color.alphaBlend(
-        (dark ? Colors.white : primary).withValues(alpha: dark ? .04 : .035),
-        surface,
-      );
-      final surfaceContainer = Color.alphaBlend(
-        (dark ? Colors.white : primary).withValues(alpha: dark ? .07 : .055),
-        surface,
-      );
-      final surfaceContainerHigh = Color.alphaBlend(
-        (dark ? Colors.white : primary).withValues(alpha: dark ? .095 : .07),
-        surface,
-      );
-      final surfaceContainerHighest = Color.alphaBlend(
-        (dark ? Colors.white : primary).withValues(alpha: dark ? .12 : .085),
-        surface,
-      );
       final scheme = baseScheme.copyWith(
         primary: primary,
         onPrimary: dark
@@ -381,11 +401,6 @@ class AppTheme {
                   baseScheme.onTertiaryContainer)
             : (dyn.color('lightOnTertiaryContainer') ??
                   baseScheme.onTertiaryContainer),
-        surface: surface,
-        surfaceContainerLow: surfaceContainerLow,
-        surfaceContainer: surfaceContainer,
-        surfaceContainerHigh: surfaceContainerHigh,
-        surfaceContainerHighest: surfaceContainerHighest,
         outline: outline,
         outlineVariant: outline,
         onSurface: dark
@@ -409,56 +424,27 @@ class AppTheme {
       );
       return _buildThemeData(
         scheme: scheme,
-        bg: bg,
-        surface: surface,
+        seed: dyn.seed,
         outline: outline,
         brightness: brightness,
       );
     }
 
     final primary = baseScheme.primary;
-    final surface = dark
-        ? baseScheme.surfaceContainerLow
-        : Color.alphaBlend(primary.withValues(alpha: .022), Colors.white);
-    final bg = dark
-        ? Color.lerp(baseScheme.surfaceContainerLowest, Colors.black, .42)!
-        : Color.alphaBlend(primary.withValues(alpha: .04), baseScheme.surface);
     final outline = dark
         ? baseScheme.outlineVariant
         : Color.alphaBlend(
             primary.withValues(alpha: .16),
             baseScheme.outlineVariant,
           );
-    final surfaceContainerLow = Color.alphaBlend(
-      (dark ? Colors.white : primary).withValues(alpha: dark ? .04 : .035),
-      surface,
-    );
-    final surfaceContainer = Color.alphaBlend(
-      (dark ? Colors.white : primary).withValues(alpha: dark ? .07 : .055),
-      surface,
-    );
-    final surfaceContainerHigh = Color.alphaBlend(
-      (dark ? Colors.white : primary).withValues(alpha: dark ? .095 : .07),
-      surface,
-    );
-    final surfaceContainerHighest = Color.alphaBlend(
-      (dark ? Colors.white : primary).withValues(alpha: dark ? .12 : .085),
-      surface,
-    );
     final scheme = baseScheme.copyWith(
-      surface: surface,
-      surfaceContainerLow: surfaceContainerLow,
-      surfaceContainer: surfaceContainer,
-      surfaceContainerHigh: surfaceContainerHigh,
-      surfaceContainerHighest: surfaceContainerHighest,
       outline: outline,
       outlineVariant: outline,
       error: error,
     );
     return _buildThemeData(
       scheme: scheme,
-      bg: bg,
-      surface: surface,
+      seed: dyn.seed,
       outline: outline,
       brightness: brightness,
     );
@@ -466,31 +452,19 @@ class AppTheme {
 
   static ThemeData _themeForPalette(_Palette p, Brightness brightness) {
     final dark = brightness == Brightness.dark;
-    final bg = dark ? p.darkBg : p.lightBg;
-    final surface = dark ? p.darkSurface : p.lightSurface;
     final outline = dark ? p.darkOutline : p.lightOutline;
     final primary = dark ? p.darkPrimary : p.primary;
-    // `surface` is the page's neutral base.  Expressive groups must sit on a
-    // visibly different container tone; using the scaffold background here
-    // makes every group disappear in both brightness modes.
-    final surfaceContainerHighest = Color.alphaBlend(
-      (dark ? Colors.white : primary).withValues(alpha: dark ? .12 : .085),
-      surface,
-    );
     final scheme = ColorScheme.fromSeed(
       seedColor: p.seed,
       brightness: brightness,
       primary: primary,
       onPrimary: dark ? Colors.black : Colors.white,
-      surface: surface,
-      surfaceContainerHighest: surfaceContainerHighest,
       outline: outline,
       error: error,
     );
     return _buildThemeData(
       scheme: scheme,
-      bg: bg,
-      surface: surface,
+      seed: p.seed,
       outline: outline,
       brightness: brightness,
     );
@@ -498,13 +472,24 @@ class AppTheme {
 
   static ThemeData _buildThemeData({
     required ColorScheme scheme,
-    required Color bg,
-    required Color surface,
+    required Color seed,
     required Color outline,
     required Brightness brightness,
   }) {
     final dark = brightness == Brightness.dark;
-    final surfaceContainerHighest = scheme.surfaceContainerHighest;
+    final tones = _backgroundTones(seed, dark);
+    final bg = tones.background;
+    final surface = tones.surface;
+    // Material 内置组件和自绘组件共享同一组角色，避免各页面额外混色。
+    scheme = scheme.copyWith(
+      surface: surface,
+      surfaceContainerLowest: bg,
+      surfaceContainerLow: surface,
+      surfaceContainer: tones.surfaceContainer,
+      surfaceContainerHigh: tones.surfaceElevated,
+      surfaceContainerHighest: tones.surfaceElevated,
+      secondaryContainer: tones.selectedSurface,
+    );
     final type = Typography.material2021();
     final basicText = (dark ? type.white : type.black)
         .merge(type.englishLike)
@@ -535,22 +520,36 @@ class AppTheme {
       headlineSmall: basicText.headlineSmall?.copyWith(
         fontWeight: FontWeight.w900,
       ),
-      titleLarge: basicText.titleLarge?.copyWith(
-        fontWeight: FontWeight.w900,
-      ),
-      titleMedium: basicText.titleMedium?.copyWith(
-        fontWeight: FontWeight.w900,
-      ),
+      titleLarge: basicText.titleLarge?.copyWith(fontWeight: FontWeight.w900),
+      titleMedium: basicText.titleMedium?.copyWith(fontWeight: FontWeight.w900),
     );
     final base = ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
       brightness: brightness,
       scaffoldBackgroundColor: bg,
+      extensions: [tones],
+      cardColor: surface,
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: tones.navigationSurface,
+        indicatorColor: tones.selectedSurface,
+        elevation: 0,
+        surfaceTintColor: Colors.transparent,
+      ),
+      searchBarTheme: SearchBarThemeData(
+        backgroundColor: WidgetStatePropertyAll(tones.surfaceContainer),
+        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+      ),
+      menuTheme: MenuThemeData(
+        style: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(tones.surfaceElevated),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+        ),
+      ),
       fontFamily: sansFontFamily,
       textTheme: text,
       appBarTheme: AppBarTheme(
-        backgroundColor: surface,
+        backgroundColor: bg,
         foregroundColor: scheme.onSurface,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
@@ -562,15 +561,15 @@ class AppTheme {
         ),
       ),
       cardTheme: CardThemeData(
-        color: surfaceContainerHighest,
+        color: surface,
         margin: EdgeInsets.zero,
         elevation: 0,
         shape: RoundedRectangleBorder(borderRadius: AppShape.outer),
       ),
       navigationRailTheme: NavigationRailThemeData(
-        backgroundColor: surface,
+        backgroundColor: tones.navigationSurface,
         elevation: 0,
-        indicatorColor: scheme.primaryContainer,
+        indicatorColor: tones.selectedSurface,
         indicatorShape: RoundedRectangleBorder(borderRadius: AppShape.inner),
         selectedIconTheme: IconThemeData(
           color: scheme.onPrimaryContainer,
@@ -589,7 +588,7 @@ class AppTheme {
         groupAlignment: -.35,
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: surface,
+        backgroundColor: tones.surfaceElevated,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         insetPadding: isAndroidThemeSupported
@@ -598,6 +597,8 @@ class AppTheme {
         shape: RoundedRectangleBorder(borderRadius: AppShape.outer),
       ),
       inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: tones.surfaceContainer,
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 16,
           vertical: 14,
@@ -659,6 +660,8 @@ class AppTheme {
         ),
       ),
       chipTheme: ChipThemeData(
+        backgroundColor: tones.surfaceContainer,
+        selectedColor: tones.selectedSurface,
         shape: const StadiumBorder(),
         side: BorderSide.none,
       ),
@@ -775,24 +778,9 @@ class AppShape {
     );
   }
 
-  /// 内容组底色：比页面底色高一阶。
-  static Color groupFill(ColorScheme scheme) => scheme.surfaceContainerHighest;
-
-  /// 组内嵌块底色：在组底色上再叠一阶，用来替代内部分割线。
-  static Color insetFill(ColorScheme scheme) {
-    final dark = scheme.brightness == Brightness.dark;
-    return Color.alphaBlend(
-      scheme.onSurface.withValues(alpha: dark ? .06 : .04),
-      scheme.surfaceContainerHighest,
-    );
-  }
-
-  /// 浮层使用浅底色，层级由阴影区分。
-  static Color overlayFill(ColorScheme scheme) {
-    return scheme.brightness == Brightness.dark
-        ? scheme.surfaceContainerHigh
-        : scheme.surface;
-  }
+  static Color groupFill(ColorScheme scheme) => scheme.surface;
+  static Color insetFill(ColorScheme scheme) => scheme.surfaceContainer;
+  static Color overlayFill(ColorScheme scheme) => scheme.surfaceContainerHigh;
 }
 
 /// 监听该控制器即可让 MaterialApp 在运行时应用并保存主题选择。

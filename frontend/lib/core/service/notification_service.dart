@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'dart:io';
 import 'package:timezone/timezone.dart' as tz;
 import 'dart:ui' show Color;
@@ -212,6 +213,22 @@ class NotificationService {
     return AndroidPlatformService.instance.areNotificationsEnabled();
   }
 
+  /// 仅响应通知设置中的主动点击，不在启动时强制打开系统设置。
+  Future<String> requestSchedulePermissions() async {
+    if (!await requestAndroidPermission()) return '请在系统设置中允许发送通知';
+    final android = _plugin?.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
+    try {
+      if (await android?.canScheduleExactNotifications() == true ||
+          await android?.requestExactAlarmsPermission() == true) {
+        return '已允许发送通知和精确提醒';
+      }
+    } on PlatformException catch (error) {
+      _log.warning('无法打开精确闹钟授权: ${error.code}');
+    }
+    return '已开启系统通知，未授权精确闹钟时提醒可能延迟';
+  }
+
   /// 检查 Android 系统通知权限是否已开启；非 Android 返回 true。
   Future<bool> areAndroidNotificationsEnabled() async {
     if (!Platform.isAndroid) return true;
@@ -358,7 +375,7 @@ class NotificationService {
                 ? BigTextStyleInformation(
                     bodyText,
                     contentTitle: title,
-                    summaryText: channelName,
+                    summaryText: isSchedule ? null : channelName,
                   )
                 : null,
           );

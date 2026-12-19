@@ -1678,7 +1678,7 @@ class _StatCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       // 五张卡共用同一个主题 Token（与重构前的统计卡一致）
-      color: AppShape.groupFill(Theme.of(context).colorScheme),
+      color: Theme.of(context).backgrounds.surfaceElevated,
       borderRadius: radius,
       clipBehavior: Clip.antiAlias,
       child: child,

@@ -37,8 +37,8 @@ class ActivityCardLayout extends StatelessWidget {
     );
     return Material(
       color: selected
-          ? scheme.primaryContainer.withValues(alpha: 0.55)
-          : scheme.surfaceContainerLow,
+          ? scheme.secondaryContainer
+          : scheme.surface,
       borderRadius: BorderRadius.circular(16),
       clipBehavior: Clip.antiAlias,
       child: InkWell(

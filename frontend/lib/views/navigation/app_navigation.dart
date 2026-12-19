@@ -608,21 +608,11 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     final colorScheme = Theme.of(context).colorScheme;
     final viewOnly = ref.watch(settingsProvider).workMode == 'view';
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final isRucRed = ThemeController.instance.preset == ThemePreset.rucRed;
     final compact = isCompactLayout(context);
-    final navigationSurface = Color.alphaBlend(
-      colorScheme.primary.withValues(alpha: isDark ? .14 : .08),
-      colorScheme.surfaceContainerHighest,
-    );
-    final railSurface = isRucRed
-        ? (isDark ? const Color(0xFF681915) : const Color(0xFF941E17))
-        : navigationSurface;
-    final railOnSurface = isRucRed
-        ? const Color(0xFFFFF7F0)
-        : colorScheme.onSurface;
-    final selectedSurface = isRucRed
-        ? const Color(0xFFB34C44)
-        : colorScheme.primary.withValues(alpha: isDark ? .24 : .15);
+    final tones = Theme.of(context).backgrounds;
+    final railSurface = tones.navigationSurface;
+    final railOnSurface = colorScheme.onSurface;
+    final selectedSurface = tones.selectedSurface;
 
     final mobileDests = _mobileDestinations();
     final destFlagDisabled = !_isDestEnabled(_currentDest);
@@ -642,6 +632,8 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
         (isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
             .copyWith(
               statusBarColor: Colors.transparent,
+              systemNavigationBarColor: railSurface,
+              systemNavigationBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
               statusBarIconBrightness: isDark
                   ? Brightness.light
                   : Brightness.dark,
@@ -669,7 +661,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
             Positioned.fill(
               child: _welcomePhase == 'checking'
                   ? ColoredBox(
-                      color: colorScheme.surface,
+                      color: tones.background,
                       child: const Center(
                         child: CircularProgressIndicator(
                           semanticsLabel: '正在启动',
@@ -722,12 +714,8 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                                           child: SvgPicture.asset(
                                             'assets/grade_monitor_logo.svg',
                                             colorMapper: _LogoColorMapper(
-                                              ink: isDark || isRucRed
-                                                  ? Colors.white
-                                                  : colorScheme.onSurface,
-                                              accent: isRucRed
-                                                  ? const Color(0xFFE9C680)
-                                                  : colorScheme.primary,
+                                              ink: colorScheme.onSurface,
+                                              accent: colorScheme.primary,
                                             ),
                                           ),
                                         ),
@@ -758,15 +746,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                                                     destinations: group,
                                                     current: effectiveDest,
                                                     onColor: railOnSurface,
-                                                    groupColor: isRucRed
-                                                        ? Colors.white
-                                                              .withValues(
-                                                                alpha: .08,
-                                                              )
-                                                        : colorScheme.surface
-                                                              .withValues(
-                                                                alpha: .62,
-                                                              ),
+                                                    groupColor: colorScheme.surface,
                                                     selectedColor:
                                                         selectedSurface,
                                                     onSelect:
@@ -790,14 +770,29 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                                       child: Center(
                                         child: GestureDetector(
                                           onTap: _onVersionTap,
-                                          child: Text(
-                                            UpdateService.VerStatus.isEmpty
-                                                ? '…'
-                                                : UpdateService.VerStatus,
+                                          behavior: HitTestBehavior.opaque,
+                                          child: DefaultTextStyle.merge(
                                             style: TextStyle(
                                               fontSize: 10,
                                               color: colorScheme.onSurface
                                                   .withValues(alpha: .48),
+                                            ),
+                                            child: ValueListenableBuilder<bool>(
+                                              valueListenable: UpdateService.isBetaBuild,
+                                              builder: (_, beta, _) => Stack(
+                                                alignment: Alignment.center,
+                                                children: [
+                                                  // 两种状态都保留 Release 的点击宽度。
+                                                  Visibility(
+                                                    visible: !beta,
+                                                    maintainSize: true,
+                                                    maintainAnimation: true,
+                                                    maintainState: true,
+                                                    child: const Text('Release'),
+                                                  ),
+                                                  if (beta) const Text('Beta'),
+                                                ],
+                                              ),
                                             ),
                                           ),
                                         ),

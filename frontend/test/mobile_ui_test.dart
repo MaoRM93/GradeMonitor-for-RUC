@@ -15,6 +15,7 @@ import 'package:grademonitor/backend/storage/settings_storage.dart';
 import 'package:grademonitor/core/network/api_client.dart';
 import 'package:grademonitor/core/network/websocket_service.dart';
 import 'package:grademonitor/core/service/ui_prefs_service.dart';
+import 'package:grademonitor/core/service/nav_signal.dart';
 import 'package:grademonitor/core/service/update_service.dart';
 import 'package:grademonitor/core/theme/app_theme.dart';
 import 'package:grademonitor/providers/grades_provider.dart';
@@ -50,6 +51,13 @@ class _AuthedAdapter implements dio.HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) {
+    if (options.path.startsWith('/api/developer/')) {
+      return Future.value(dio.ResponseBody.fromString(
+        '{"success":true,"flags":{},"records":[]}',
+        200,
+        headers: {dio.Headers.contentTypeHeader: [dio.Headers.jsonContentType]},
+      ));
+    }
     if (options.path.endsWith('/session/status')) {
       return Future.value(
         dio.ResponseBody.fromString(
@@ -106,6 +114,14 @@ class _StubSettingsNotifier extends SettingsNotifier {
     return true;
   }
 }
+
+// 静态布局测试关闭持续循环的横幅动效，保留页面转场和滚动。
+Widget _settingsWithoutMotion() => Builder(
+  builder: (context) => MediaQuery(
+    data: MediaQuery.of(context).copyWith(disableAnimations: true),
+    child: const SettingsPage(),
+  ),
+);
 
 void main() {
   late Directory tempDir;
@@ -212,6 +228,78 @@ void main() {
     expect(find.text('设置'), findsOneWidget);
     expect(find.text('通知转发'), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('版本标识切换后保留原点击区域与五击开发者入口', (tester) async {
+    tester.view.physicalSize = const Size(1320, 860);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final oldBuild = AppPrefsStorage.readInt(
+      AppPrefsStorage.authMigrationCompletedBuild, fallback: 0,
+    );
+    AppPrefsStorage.write(AppPrefsStorage.authMigrationCompletedBuild,
+        AuthPolicy.requiredAuthMigrationBuild);
+    addTearDown(() {
+      UpdateService.isBetaBuild.value = false;
+      AppPrefsStorage.write(AppPrefsStorage.authMigrationCompletedBuild,
+          oldBuild == 0 ? null : oldBuild);
+    });
+    await tester.pumpWidget(wrapPhone(const AppNavigation()));
+    await tester.pumpAndSettle();
+    final hit = tester.getRect(find.text('Release'));
+    UpdateService.isBetaBuild.value = true;
+    await tester.pump();
+    expect(find.text('Beta'), findsOneWidget);
+    for (var i = 0; i < 5; i++) {
+      await tester.tapAt(hit.centerLeft + const Offset(1, 0));
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('Login'), findsOneWidget);
+  });
+
+  testWidgets('开发者入口默认隐藏，解锁后位于通用与高级之间', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final api = ApiClient().dio;
+    final adapter = api.httpClientAdapter;
+    api.httpClientAdapter = _AuthedAdapter(adapter);
+    addTearDown(() {
+      api.httpClientAdapter = adapter;
+      developerOptionsEnabled.value = false;
+    });
+    await tester.pumpWidget(wrapPhone(_settingsWithoutMotion()));
+    await tester.pumpAndSettle();
+    final dev = find.byKey(const ValueKey('settings_category_developer'));
+    expect(dev, findsNothing);
+    developerOptionsEnabled.value = true;
+    await tester.pumpAndSettle();
+    expect(dev, findsOneWidget);
+    expect(tester.getTopLeft(dev).dy, greaterThan(tester.getTopLeft(find.text('通用')).dy));
+    expect(tester.getBottomLeft(dev).dy, lessThan(tester.getTopLeft(find.text('高级')).dy));
+    expect(find.text('关闭开发者选项'), findsNothing);
+    await tester.ensureVisible(dev);
+    await tester.tap(dev);
+    await tester.pumpAndSettle();
+    expect(find.text('开发者选项'), findsOneWidget);
+    expect(find.text('关闭开发者选项'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(dev, findsOneWidget);
+    await tester.ensureVisible(dev);
+    await tester.tap(dev);
+    await tester.pumpAndSettle();
+    // 关闭操作等待 UiPrefsService 将可见状态写回临时目录。
+    await tester.runAsync(() async {
+      await tester.tap(find.text('关闭开发者选项'));
+      for (var i = 0; i < 100 && developerOptionsEnabled.value; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(developerOptionsEnabled.value, isFalse);
+    expect(find.text('通用'), findsOneWidget);
+    expect(dev, findsNothing);
   });
 
   testWidgets('手机窄屏 DashboardPage 1-2-2 Bento Grid 无溢出渲染', (tester) async {
@@ -371,7 +459,7 @@ void main() {
         ],
         child: MaterialApp(
           theme: AppTheme.lightTheme,
-          home: const SettingsPage(),
+          home: _settingsWithoutMotion(),
         ),
       ),
     );
@@ -495,7 +583,7 @@ void main() {
         ],
         child: MaterialApp(
           theme: AppTheme.lightTheme,
-          home: const SettingsPage(),
+          home: _settingsWithoutMotion(),
         ),
       ),
     );
@@ -637,7 +725,7 @@ void main() {
         ],
         child: MaterialApp(
           theme: AppTheme.lightTheme,
-          home: const SettingsPage(),
+          home: _settingsWithoutMotion(),
         ),
       ),
     );
@@ -680,7 +768,7 @@ void main() {
     expect(find.text('显示设置'), findsOneWidget);
     expect(find.text('主题色、深色模式'), findsOneWidget);
     expect(find.text('通用'), findsOneWidget);
-    expect(find.text('模式、通知、权限'), findsOneWidget);
+    expect(find.text('工作模式、权限'), findsOneWidget);
     expect(find.text('高级'), findsOneWidget);
     expect(find.text('功能开关、检测匹配'), findsOneWidget);
     expect(find.textContaining('·'), findsNothing);
@@ -732,6 +820,17 @@ void main() {
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
 
+    await tester.tap(find.byKey(const ValueKey('settings_category_notifications')));
+    await tester.pumpAndSettle();
+    expect(find.text('日程提醒'), findsOneWidget);
+    expect(find.text('20分钟'), findsOneWidget);
+    expect(find.text('课程提醒'), findsOneWidget);
+    expect(find.text('职业讲座提醒'), findsOneWidget);
+    expect(find.text('学务活动提醒'), findsOneWidget);
+    expect(find.text('自定义日程提醒'), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+
     // 进入通用子页面，检查更新与“检查 Beta 版更新”开关存在且可持久化
     await tester.scrollUntilVisible(genKey, 200);
     await tester.tap(genKey);
@@ -778,9 +877,8 @@ void main() {
     await tester.tap(preview);
     await tester.pumpAndSettle();
     expect(find.text('选择预览内容'), findsOneWidget);
-    await tester.tap(find.text('新版本介绍'));
-    await tester.pumpAndSettle();
-    expect(find.text('新功能一览'), findsOneWidget);
+    expect(find.text('新版本介绍'), findsNothing);
+    expect(find.text('首次使用'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(preview, findsOneWidget);
@@ -808,7 +906,7 @@ void main() {
         ],
         child: MaterialApp(
           theme: AppTheme.lightTheme,
-          home: const SettingsPage(),
+          home: _settingsWithoutMotion(),
         ),
       ),
     );

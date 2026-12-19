@@ -193,7 +193,7 @@ class DataCleanupService {
     cleanDir(
       Directory(dataDir),
       RegExp(
-        r'^(activity_[a-z0-9_]+_(cache|subscription|monitor|goal)|planning_overlay_[a-z0-9_]+)\.json$',
+        r'^(activity_[a-z0-9_]+_(cache|subscription|monitor|goal|lectures)|planning_overlay_[a-z0-9_]+)\.json$',
       ),
     );
 

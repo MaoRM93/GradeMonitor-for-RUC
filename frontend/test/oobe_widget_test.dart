@@ -130,45 +130,12 @@ void main() {
       expect(find.text('选择预览内容'), findsOneWidget);
       expect(controller.immediatePreview, isFalse);
 
-      // 选择“新版本介绍”进入独立全屏预览；“全部功能”已临时隐藏
+      expect(find.byKey(const ValueKey('oobe_mode_release')), findsNothing);
       expect(find.byKey(const ValueKey('oobe_mode_allFeatures')), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('oobe_mode_release')));
+      await tester.tap(find.byKey(const ValueKey('oobe_mode_onboarding')));
       await tester.pumpAndSettle();
-      expect(find.text('新功能一览'), findsOneWidget);
-      expect(find.byKey(const ValueKey('oobe_previous_action')), findsNothing);
-
-      // 切换步进并测试模拟添加到桌面与“继续”
-      await tester.tap(find.byKey(const ValueKey('oobe_primary_action')));
-      await tester.pumpAndSettle();
-      expect(find.text('下一节课，抬眼就见。'), findsOneWidget);
-
-      await tester.tap(find.byKey(const ValueKey('oobe_primary_action')));
-      await tester.pumpAndSettle();
-      expect(find.text('已模拟添加到桌面'), findsOneWidget);
-
-      await tester.tap(find.byKey(const ValueKey('oobe_secondary_next')));
-      await tester.pumpAndSettle();
-      expect(find.text('上课前，提前知道。'), findsOneWidget);
-
-      expect(find.text('开始时'), findsOneWidget);
-      expect(find.text('45 分钟'), findsOneWidget);
-      await tester.ensureVisible(find.text('45 分钟'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('45 分钟'));
-      await tester.pump();
-      expect(controller.session.values['lead_minutes'], 45);
-      // 前进到汇总页并点击“查看更新日志”
-      await tester.tap(find.byKey(const ValueKey('oobe_primary_action')));
-      await tester.pumpAndSettle();
-      expect(find.text('更多改进'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('oobe_secondary_openReleaseNotes')));
-      await tester.pumpAndSettle();
-      expect(find.text('更新日志'), findsOneWidget);
-      await tester.tap(find.text('关闭预览').last);
-      await tester.pumpAndSettle();
-
-      // 点击“完成”退出预览
-      await tester.tap(find.byKey(const ValueKey('oobe_primary_action')));
+      expect(find.byType(OobeScreen), findsOneWidget);
+      controller.setEnabled(false);
       await tester.pumpAndSettle();
       expect(find.byType(OobeScreen), findsNothing);
       expect(controller.previewRunning, isFalse);
@@ -355,84 +322,6 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('窄屏新版本介绍：无顶栏、首屏圆按钮、双药丸同行且日程提醒开关与时间设置同屏可见', (tester) async {
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
 
-      await tester.pumpWidget(
-        _wrapApp(
-          size: const Size(390, 844),
-          Builder(
-            builder: (context) => Scaffold(
-              body: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ElevatedButton(
-                    onPressed: () =>
-                        launchReleaseIntro(context: context, bundle: bundle),
-                    child: const Text('非手机端拦截'),
-                  ),
-                  ElevatedButton(
-                    onPressed: () => launchReleaseIntro(
-                      context: context,
-                      bundle: bundle,
-                      forceForTesting: true,
-                    ),
-                    child: const Text('启动新版本介绍'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-
-      await tester.tap(find.text('非手机端拦截'));
-      await tester.pumpAndSettle();
-      expect(find.byType(OobeScreen), findsNothing);
-
-      await tester.tap(find.text('启动新版本介绍'));
-      await tester.pumpAndSettle();
-
-      // 欢迎页：无返回按键与跳过文案，标题为“新功能一览”，无底部小号版本号行
-      expect(find.text('新功能一览'), findsOneWidget);
-      expect(find.text('跳过'), findsNothing);
-      expect(find.byKey(const ValueKey('oobe_previous_action')), findsNothing);
-      expect(find.byIcon(Icons.arrow_forward_rounded), findsOneWidget);
-
-      // 进入桌面课表页：左上角显示返回按键，两个药丸按钮在同一水平行
-      await tester.tap(find.byKey(const ValueKey('oobe_primary_action')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('oobe_previous_action')), findsOneWidget);
-      final leftBtn = tester.getRect(
-        find.byKey(const ValueKey('oobe_secondary_next')),
-      );
-      final rightBtn = tester.getRect(
-        find.byKey(const ValueKey('oobe_primary_action')),
-      );
-      expect((leftBtn.center.dy - rightBtn.center.dy).abs(), lessThan(2));
-      expect(leftBtn.right, lessThanOrEqualTo(rightBtn.left));
-
-      // 进入日程提醒页：开关与时间设置默认同时处于可见视口内
-      await tester.tap(find.byKey(const ValueKey('oobe_secondary_next')));
-      await tester.pumpAndSettle();
-      final switchRect = tester.getRect(find.text('日程提醒'));
-      final leadLabelRect = tester.getRect(find.text('提前时间'));
-      final footerTop = tester
-          .getRect(find.byKey(const ValueKey('oobe_primary_action')))
-          .top;
-      expect(switchRect.bottom, lessThan(footerTop));
-      expect(leadLabelRect.bottom, lessThan(footerTop));
-
-      // 前进至汇总页并完成退出
-      await tester.tap(find.byKey(const ValueKey('oobe_secondary_next')));
-      await tester.pumpAndSettle();
-      expect(find.text('更多改进'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('oobe_primary_action')));
-      await tester.pumpAndSettle();
-      expect(find.byType(OobeScreen), findsNothing);
-      expect(tester.takeException(), isNull);
-    });
   });
 }

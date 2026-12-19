@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:grademonitor/backend/storage/cache_storage.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grademonitor/backend/service/activities/activity_time.dart';
@@ -12,6 +13,14 @@ import 'package:grademonitor/providers/career_lectures_provider.dart';
 import 'support/career_lecture_test_client.dart';
 
 void main() {
+  setUp(() {
+    final dir = Directory.systemTemp.createTempSync('career-posters-');
+    CacheStorage.testDataDirOverride = dir.path;
+    addTearDown(() {
+      CacheStorage.testDataDirOverride = null;
+      dir.deleteSync(recursive: true);
+    });
+  });
   group('职业讲座数据源', () {
     const id = '2132745189015465985';
     test('列表保留字符串 ID、筛选字段和原响应分页，时间按北京时间解析', () async {
@@ -274,6 +283,10 @@ void main() {
       expect(calls, 1);
       expect(await service.fetchPoster('https://example.com/p.jpg'), isNull);
       expect(client.byteRequests.length, 1);
+      final reopened = CareerLectureService(client: client);
+      addTearDown(reopened.close);
+      expect(await reopened.fetchPoster('/p.jpg'), orderedEquals([1, 2, 3]));
+      expect(calls, 1);
       client.onBytes = (_) async => throw const SocketException('offline');
       expect(await service.fetchPoster('/fail.jpg'), isNull);
       expect(await service.fetchPoster('/fail.jpg'), isNull);

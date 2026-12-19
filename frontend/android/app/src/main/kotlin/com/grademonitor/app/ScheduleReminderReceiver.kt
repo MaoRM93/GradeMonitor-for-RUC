@@ -54,7 +54,8 @@ class ScheduleReminderReceiver : BroadcastReceiver() {
         val dateIso = intent.getStringExtra(EXTRA_DATE_ISO).orEmpty()
         val teachingWeek = intent.getIntExtra(EXTRA_TEACHING_WEEK, 0)
 
-        removeStoredReminder(context, id)
+        // 若前台已经补发、用户取消或闹钟改期，丢弃旧广播。
+        if (!claimPending(context, id, intent.getLongExtra(EXTRA_TRIGGER, 0L))) return
         ensureChannel(context)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -107,6 +108,7 @@ class ScheduleReminderReceiver : BroadcastReceiver() {
         private const val NOTIFICATION_ID_MIN = 30000
         private const val NOTIFICATION_ID_SPAN = 20000 // 30000..49999
 
+        private const val EXTRA_TRIGGER = "reminder_trigger"
         private const val EXTRA_ID = "reminder_id"
         private const val EXTRA_NOTIFICATION_ID = "reminder_notification_id"
         private const val EXTRA_TITLE = "reminder_title"
@@ -145,20 +147,37 @@ class ScheduleReminderReceiver : BroadcastReceiver() {
             manager.createNotificationChannel(channel)
         }
 
-        fun scheduleReminders(context: Context, reminders: List<ScheduleReminderPayload>): Int {
+        fun scheduleReminders(context: Context, reminders: List<ScheduleReminderPayload>): List<String> {
             val appContext = context.applicationContext
             cancelAllReminders(appContext)
 
             val now = System.currentTimeMillis()
-            val future = reminders.filter { it.triggerAtUtcMs > now && it.id.isNotBlank() }
-            saveStoredReminders(appContext, future)
+            // 避免两个日程的哈希落入同一通知 ID，导致 PendingIntent 被覆盖。
+            val used = mutableSetOf<Int>()
+            val future = reminders.asSequence()
+                .filter { it.triggerAtUtcMs > now && it.id.isNotBlank() }
+                .take(NOTIFICATION_ID_SPAN)
+                .map { item ->
+                    var value = item.notificationId
+                    while (!used.add(value)) {
+                        value = NOTIFICATION_ID_MIN + (value - NOTIFICATION_ID_MIN + 1) % NOTIFICATION_ID_SPAN
+                    }
+                    item.copy(notificationId = value)
+                }.toList()
             ensureChannel(appContext)
 
-            val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return 0
+            val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return emptyList()
+            val accepted = mutableListOf<ScheduleReminderPayload>()
             for (item in future) {
-                scheduleSingleAlarm(appContext, alarmManager, item)
+                try {
+                    if (scheduleSingleAlarm(appContext, alarmManager, item)) accepted.add(item)
+                } catch (_: IllegalStateException) {
+                    // 系统闹钟配额已满，保留已注册的近期日程，下一轮同步再补齐。
+                    break
+                }
             }
-            return future.size
+            saveStoredReminders(appContext, accepted)
+            return accepted.map { it.id }
         }
 
         fun cancelAllReminders(context: Context) {
@@ -184,32 +203,30 @@ class ScheduleReminderReceiver : BroadcastReceiver() {
             val appContext = context.applicationContext
             val now = System.currentTimeMillis()
             val future = loadStoredReminders(appContext).filter { it.triggerAtUtcMs > now }
-            saveStoredReminders(appContext, future)
-            if (future.isEmpty()) return
-
-            ensureChannel(appContext)
-            val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-            for (item in future) {
-                scheduleSingleAlarm(appContext, alarmManager, item)
-            }
+            scheduleReminders(appContext, future)
         }
 
         private fun scheduleSingleAlarm(
             context: Context,
             alarmManager: AlarmManager,
             item: ScheduleReminderPayload
-        ) {
+        ): Boolean {
             val pi = createPendingIntent(
                 context,
                 item,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            ) ?: return
+            ) ?: return false
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alarmManager.canScheduleExactAlarms()) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, item.triggerAtUtcMs, pi)
-            } else {
-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, item.triggerAtUtcMs, pi)
+            try {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()) {
+                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, item.triggerAtUtcMs, pi)
+                    return true
+                }
+            } catch (_: SecurityException) {
+                // 精确闹钟授权可能在判断后被收回。
             }
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, item.triggerAtUtcMs, pi)
+            return true
         }
 
         private fun createPendingIntent(
@@ -220,6 +237,7 @@ class ScheduleReminderReceiver : BroadcastReceiver() {
             val intent = Intent(context, ScheduleReminderReceiver::class.java).apply {
                 action = ACTION_SHOW_REMINDER
                 putExtra(EXTRA_ID, item.id)
+                putExtra(EXTRA_TRIGGER, item.triggerAtUtcMs)
                 putExtra(EXTRA_NOTIFICATION_ID, item.notificationId)
                 putExtra(EXTRA_TITLE, item.title)
                 putExtra(EXTRA_BODY, item.body)
@@ -236,9 +254,13 @@ class ScheduleReminderReceiver : BroadcastReceiver() {
             )
         }
 
-        private fun removeStoredReminder(context: Context, id: String) {
-            val remaining = loadStoredReminders(context).filterNot { it.id == id }
-            saveStoredReminders(context, remaining)
+        // 广播与 MethodChannel 均在主线程处理，同一实例只能领取一次。
+        fun claimPending(context: Context, id: String, trigger: Long): Boolean {
+            val stored = loadStoredReminders(context)
+            val item = stored.firstOrNull { it.id == id && (trigger == 0L || it.triggerAtUtcMs == trigger) }
+                ?: return false
+            saveStoredReminders(context, stored - item)
+            return true
         }
 
         private fun loadStoredReminders(context: Context): List<ScheduleReminderPayload> {

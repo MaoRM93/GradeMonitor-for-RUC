@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../../storage/cache_storage.dart';
+import '../career_lectures/career_lecture_models.dart';
 import 'activity_background_monitor.dart';
 import 'activity_filter.dart';
 import 'activity_monitor.dart';
@@ -128,6 +129,45 @@ class ActivityLocalStore {
     } catch (_) {
       // 本地写失败不阻断 UI。
     }
+  }
+
+  // 职业讲座列表是公开数据，只有个人详情能确认报名。只保留排程所需的字段。
+  String get _lecturesPath => p.join(baseDir, 'activity_${accountKey}_lectures.json');
+
+  List<CareerLecture> readEnrolledLectures() {
+    final rows = _readJson(_lecturesPath) ?? const {};
+    return [
+      for (final entry in rows.entries)
+        if (entry.value is Map)
+          CareerLecture(
+            id: entry.key,
+            title: '${entry.value['title'] ?? ''}',
+            location: '${entry.value['location'] ?? ''}',
+            startTime: DateTime.tryParse('${entry.value['start'] ?? ''}'),
+            endTime: DateTime.tryParse('${entry.value['end'] ?? ''}'),
+          ),
+    ];
+  }
+
+  bool setEnrolledLecture(String id, CareerLecture? lecture) {
+    if (inMemory || id.isEmpty) return false;
+    final rows = _readJson(_lecturesPath) ?? <String, dynamic>{};
+    final start = lecture?.startTime;
+    if (lecture == null || (start != null && !start.isAfter(DateTime.now()))) {
+      if (rows.remove(id) == null) return false;
+    } else {
+      if (start == null) return false;
+      final row = {
+        'title': lecture.title,
+        'location': lecture.location,
+        'start': start.toUtc().toIso8601String(),
+        'end': lecture.endTime?.toUtc().toIso8601String(),
+      };
+      if (jsonEncode(rows[id]) == jsonEncode(row)) return false;
+      rows[id] = row;
+    }
+    _writeJson(_lecturesPath, rows);
+    return true;
   }
 
   ActivityCachedData readCache() {

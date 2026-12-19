@@ -96,6 +96,7 @@ class GradeMonitorWorker(
                 val created = FlutterEngine(applicationContext)
                 engine = created
                 GeneratedPluginRegistrant.registerWith(created)
+                ScheduleWidgetChannel.attach(applicationContext, created, background = true)
                 AndroidPlatformBridge.attach(
                     context = applicationContext,
                     engine = created,

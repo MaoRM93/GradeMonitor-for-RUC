@@ -145,7 +145,7 @@ class _NoteBannerState extends State<NoteBanner> {
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(14, 10, 10, 11),
       decoration: BoxDecoration(
-        color: mainColor.withValues(alpha: .08),
+        color: widget.warning ? mainColor.withValues(alpha: .08) : cs.surface,
         borderRadius: AppShape.inner,
       ),
       child: Column(

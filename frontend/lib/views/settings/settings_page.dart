@@ -1,11 +1,10 @@
 import '../../widgets/secondary_app_bar.dart';
 import '../../backend/auth/login_manager.dart' show TeachingAuth, AuthState;
-import '../../backend/service/schedule/schedule_reminder_service.dart';
+import '../../backend/service/schedule/schedule_coordinator.dart';
 import '../../backend/service/schedule/schedule_widget_bridge.dart';
 import '../../backend/service/schedule/unified_schedule_service.dart';
 import '../../backend/storage/feature_gates_storage.dart';
 import '../../backend/storage/app_prefs_storage.dart';
-import '../../backend/storage/cache_storage.dart';
 import '../../backend/storage/settings_storage.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -101,10 +100,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
   // 通知设置
   String _notifyMode = '详细';
-  bool _scheduleReminderEnabled = false;
+  bool _scheduleReminderEnabled = true;
   int _scheduleReminderLeadMinutes = 20;
   bool _scheduleReminderCourseEnabled = true;
   bool _scheduleReminderLectureEnabled = true;
+  bool _scheduleReminderActivityEnabled = true;
   bool _scheduleReminderCustomEnabled = true;
   bool _desktopWidgetEnabled = false;
   bool _autoStart = false;
@@ -282,7 +282,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _endTime = end;
     _notifyMode = s.notifyMode;
     final rawSettings = SettingsStorage.loadSettings();
-    _scheduleReminderEnabled = rawSettings['schedule_reminder_enabled'] == true;
+    _scheduleReminderEnabled = rawSettings['schedule_reminder_enabled'] != false;
     final rawLead = rawSettings['schedule_reminder_lead_minutes'];
     _scheduleReminderLeadMinutes =
         (rawLead is int ? rawLead : int.tryParse('$rawLead') ?? 20)
@@ -291,6 +291,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         rawSettings['schedule_reminder_course_enabled'] != false;
     _scheduleReminderLectureEnabled =
         rawSettings['schedule_reminder_lecture_enabled'] != false;
+    _scheduleReminderActivityEnabled =
+        rawSettings['schedule_reminder_activity_enabled'] != false;
     _scheduleReminderCustomEnabled =
         rawSettings['schedule_reminder_custom_enabled'] != false;
     _desktopWidgetEnabled = rawSettings['desktop_widget_enabled'] == true;
@@ -342,8 +344,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       label: Text(label),
       selected: selected,
       side: BorderSide.none,
-      backgroundColor: scheme.surfaceContainerHighest,
-      selectedColor: scheme.primary.withValues(alpha: .16),
+      backgroundColor: scheme.surfaceContainer,
+      selectedColor: scheme.secondaryContainer,
       labelStyle: TextStyle(
         color: selected ? scheme.primary : scheme.onSurface,
         fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
@@ -433,6 +435,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       if (!mounted || seq != _workModeSeq) return;
       _syncMonitor();
     }
+    await _reconcileScheduleReminders();
   }
 
   // ── 账号区 ──
@@ -756,17 +759,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     setState(() {});
     _saveSettings({'notify_mode': mode});
     SettingsStorage.updateSettings({'notify_mode': mode});
-    unawaited(_reconcileScheduleReminders());
   }
 
   Future<void> _reconcileScheduleReminders() async {
     try {
-      final snapshot = await UnifiedScheduleService().refreshFromLocalStorage();
-      await ScheduleReminderService().reconcileAndCheck(
-        account: CacheStorage.activeAccount,
-        items: snapshot.items,
-      );
-    } catch (_) {}
+      await ScheduleCoordinator.instance.syncAll();
+    } catch (e) {
+      _log.warning('重排日程提醒失败: ${e.runtimeType}');
+      if (mounted) ToastHost().show('日程提醒同步失败，请稍后重试');
+    }
   }
 
   Future<void> _onScheduleReminderEnabledChanged(bool v) async {
@@ -788,6 +789,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         _scheduleReminderCourseEnabled = v;
       case 'schedule_reminder_lecture_enabled':
         _scheduleReminderLectureEnabled = v;
+      case 'schedule_reminder_activity_enabled':
+        _scheduleReminderActivityEnabled = v;
       case 'schedule_reminder_custom_enabled':
         _scheduleReminderCustomEnabled = v;
     }
@@ -1365,7 +1368,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   child: Text(_authMessage),
                 ),
 
-              // ---- ② Android 17 分组入口：账号与登录、自动检测、显示设置、通用、高级 ----
+              // ---- ② Android 17 分组入口 ----
               _SegmentedSettingsGroup(
                 children: [
                   _SettingsCategoryTile(
@@ -1405,6 +1408,18 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     ),
                   ),
                   _SettingsCategoryTile(
+                    key: const ValueKey('settings_category_notifications'),
+                    icon: Icons.notifications_rounded,
+                    iconBg: colorScheme.secondaryContainer,
+                    iconFg: colorScheme.onSecondaryContainer,
+                    title: '通知',
+                    subtitle: '日程提醒、提前时间、成绩通知',
+                    onTap: () => _openSubPage(
+                      title: '通知',
+                      builder: _buildNotificationsSubPage,
+                    ),
+                  ),
+                  _SettingsCategoryTile(
                     key: const ValueKey('settings_category_general'),
                     icon: Icons.tune_rounded,
                     iconBg: dark
@@ -1414,12 +1429,27 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         ? const Color(0xFF9EE0D5)
                         : const Color(0xFF0E5A4F),
                     title: '通用',
-                    subtitle: '模式、通知、权限',
+                    subtitle: '工作模式、权限',
                     onTap: () => _openSubPage(
                       title: '通用',
                       builder: _buildGeneralSubPage,
                     ),
                   ),
+                  if (_developerEnabled)
+                    _SettingsCategoryTile(
+                      key: const ValueKey('settings_category_developer'),
+                      icon: Icons.code_rounded,
+                      iconBg: colorScheme.secondaryContainer,
+                      iconFg: colorScheme.onSecondaryContainer,
+                      title: '开发者选项',
+                      subtitle: '功能遥测、广播通知、轮询间隔',
+                      onTap: () => _openSubPage(
+                        title: '开发者选项',
+                        builder: (_) => _developerEnabled
+                            ? const DeveloperOptions()
+                            : const SizedBox.shrink(),
+                      ),
+                    ),
                   _SettingsCategoryTile(
                     key: const ValueKey('settings_category_advanced'),
                     icon: Icons.settings_rounded,
@@ -1438,14 +1468,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   ),
                 ],
               ),
-              // 开发者区是设置页的末段管理内容，与分组和版权信息都留出
-              // 更明确的呼吸空间，避免大标题紧贴上一行版本信息。
-              if (_developerEnabled) ...[
-                const SizedBox(height: 40),
-                const DeveloperOptions(),
-                const SizedBox(height: 32),
-              ] else
-                const SizedBox(height: 24),
+              const SizedBox(height: 24),
 
               // ── 版本与版权 ──
               Align(
@@ -1746,6 +1769,211 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     }
   }
 
+  Widget _buildNotificationsSubPage(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    if (_viewOnly) {
+      return const Text('仅查看与管理模式已暂停自动推送，可在通用中切换为完整模式。');
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _SegmentedSettingsGroup(
+          children: [
+            _SettingsToggleItem(
+              key: const ValueKey('settings_schedule_reminder_enabled'),
+              title: '日程提醒',
+              value: _scheduleReminderEnabled,
+              onChanged: _onScheduleReminderEnabledChanged,
+            ),
+            if (_scheduleReminderEnabled) ...[
+              if (Platform.isAndroid)
+                ListTile(
+                  leading: const Icon(Icons.alarm_rounded),
+                  title: const Text('系统提醒权限'),
+                  subtitle: const Text('开启系统通知和精确闹钟可减少提醒延迟'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () async {
+                    final message = await NotificationService().requestSchedulePermissions();
+                    if (!mounted) return;
+                    ToastHost().show(message);
+                    await _reconcileScheduleReminders();
+                  },
+                ),
+              InkWell(
+                key: const ValueKey('settings_schedule_reminder_lead_time'),
+                onTap: _pickScheduleReminderLeadMinutes,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 13,
+                  ),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          '提前时间',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        _formatLeadMinutes(_scheduleReminderLeadMinutes),
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: colorScheme.onSurface.withValues(alpha: .62),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: colorScheme.onSurface.withValues(alpha: .45),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              _SettingsToggleItem(
+                key: const ValueKey('settings_schedule_reminder_course'),
+                title: '课程提醒',
+                value: _scheduleReminderCourseEnabled,
+                onChanged: (v) => _onScheduleReminderSubSwitchChanged(
+                  'schedule_reminder_course_enabled',
+                  v,
+                ),
+              ),
+              _SettingsToggleItem(
+                key: const ValueKey('settings_schedule_reminder_lecture'),
+                title: '职业讲座提醒',
+                value: _scheduleReminderLectureEnabled,
+                onChanged: (v) => _onScheduleReminderSubSwitchChanged(
+                  'schedule_reminder_lecture_enabled',
+                  v,
+                ),
+              ),
+              _SettingsToggleItem(
+                key: const ValueKey('settings_schedule_reminder_activity'),
+                title: '学务活动提醒',
+                value: _scheduleReminderActivityEnabled,
+                onChanged: (v) => _onScheduleReminderSubSwitchChanged(
+                  'schedule_reminder_activity_enabled',
+                  v,
+                ),
+              ),
+              _SettingsToggleItem(
+                key: const ValueKey('settings_schedule_reminder_custom'),
+                title: '自定义日程提醒',
+                value: _scheduleReminderCustomEnabled,
+                onChanged: (v) => _onScheduleReminderSubSwitchChanged(
+                  'schedule_reminder_custom_enabled',
+                  v,
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 24),
+        _SectionTitle(title: '成绩与排名通知', icon: Icons.notifications_rounded),
+        const SizedBox(height: 12),
+        _SegmentedSettingsGroup(
+          children: ['详细', '简洁'].map((mode) {
+            return InkWell(
+              onTap: () => _onNotifyModeChanged(mode),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                child: Row(
+                  children: [
+                    Radio<String>(
+                      value: mode,
+                      groupValue: _notifyMode,
+                      onChanged: (value) =>
+                          _onNotifyModeChanged(value ?? '详细'),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        mode == '详细'
+                            ? '完整模式：显示课程名称、成绩与位次'
+                            : '简洁模式：仅显示有成绩或位次更新',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+        if (isCompactLayout(context) &&
+            featureEnabled(FeatureGateService.flag1051SideNav)) ...[
+          const SizedBox(height: 12),
+          _SegmentedSettingsGroup(
+            children: [
+              InkWell(
+                key: const ValueKey('settings_notification_forwarders_entry'),
+                onTap: () {
+                  Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const NotificationForwardersPage(
+                        showBackButton: true,
+                      ),
+                    ),
+                  );
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 13,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.send_to_mobile_rounded,
+                        size: 20,
+                        color: colorScheme.onSurface.withValues(alpha: .72),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Text(
+                          '通知转发',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: colorScheme.onSurface.withValues(alpha: .45),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+        if (Platform.isAndroid &&
+            featureEnabled(FeatureGateService.flag1053Notification)) ...[
+          const SizedBox(height: 12),
+          const AndroidKeepAliveChecklist(
+            showChecklist: false,
+            showTestNotificationButton: true,
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _buildGeneralSubPage(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return Column(
@@ -1771,180 +1999,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               ),
           ],
         ),
-        if (!_viewOnly) ...[
-          const SizedBox(height: 24),
-          _SectionTitle(title: '通知设置', icon: Icons.notifications_rounded),
-          const SizedBox(height: 12),
-          _SegmentedSettingsGroup(
-            children: ['详细', '简洁'].map((mode) {
-              return InkWell(
-                onTap: () => _onNotifyModeChanged(mode),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
-                  ),
-                  child: Row(
-                    children: [
-                      Radio<String>(
-                        value: mode,
-                        groupValue: _notifyMode,
-                        onChanged: (value) =>
-                            _onNotifyModeChanged(value ?? '详细'),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          mode == '详细'
-                              ? '完整模式：显示课程名称、成绩与位次'
-                              : '简洁模式：仅显示有成绩或位次更新',
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-          const SizedBox(height: 12),
-          _SegmentedSettingsGroup(
-            children: [
-              _SettingsToggleItem(
-                key: const ValueKey('settings_schedule_reminder_enabled'),
-                title: '日程提醒',
-                value: _scheduleReminderEnabled,
-                onChanged: _onScheduleReminderEnabledChanged,
-              ),
-              if (_scheduleReminderEnabled) ...[
-                InkWell(
-                  key: const ValueKey('settings_schedule_reminder_lead_time'),
-                  onTap: _pickScheduleReminderLeadMinutes,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 13,
-                    ),
-                    child: Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            '提前时间',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                        Text(
-                          _formatLeadMinutes(_scheduleReminderLeadMinutes),
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: colorScheme.onSurface.withValues(alpha: .62),
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.chevron_right_rounded,
-                          size: 20,
-                          color: colorScheme.onSurface.withValues(alpha: .45),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                _SettingsToggleItem(
-                  key: const ValueKey('settings_schedule_reminder_course'),
-                  title: '课程提醒',
-                  value: _scheduleReminderCourseEnabled,
-                  onChanged: (v) => _onScheduleReminderSubSwitchChanged(
-                    'schedule_reminder_course_enabled',
-                    v,
-                  ),
-                ),
-                _SettingsToggleItem(
-                  key: const ValueKey('settings_schedule_reminder_lecture'),
-                  title: '讲座提醒',
-                  value: _scheduleReminderLectureEnabled,
-                  onChanged: (v) => _onScheduleReminderSubSwitchChanged(
-                    'schedule_reminder_lecture_enabled',
-                    v,
-                  ),
-                ),
-                _SettingsToggleItem(
-                  key: const ValueKey('settings_schedule_reminder_custom'),
-                  title: '自定义日程提醒',
-                  value: _scheduleReminderCustomEnabled,
-                  onChanged: (v) => _onScheduleReminderSubSwitchChanged(
-                    'schedule_reminder_custom_enabled',
-                    v,
-                  ),
-                ),
-              ],
-            ],
-          ),
-          if (isCompactLayout(context) &&
-              featureEnabled(FeatureGateService.flag1051SideNav)) ...[
-            const SizedBox(height: 12),
-            _SegmentedSettingsGroup(
-              children: [
-                InkWell(
-                  key: const ValueKey('settings_notification_forwarders_entry'),
-                  onTap: () {
-                    Navigator.of(context).push<void>(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const NotificationForwardersPage(
-                          showBackButton: true,
-                        ),
-                      ),
-                    );
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 13,
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.send_to_mobile_rounded,
-                          size: 20,
-                          color: colorScheme.onSurface.withValues(alpha: .72),
-                        ),
-                        const SizedBox(width: 12),
-                        const Expanded(
-                          child: Text(
-                            '通知转发',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                        Icon(
-                          Icons.chevron_right_rounded,
-                          size: 20,
-                          color: colorScheme.onSurface.withValues(alpha: .45),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-          if (Platform.isAndroid &&
-              featureEnabled(FeatureGateService.flag1053Notification)) ...[
-            const SizedBox(height: 12),
-            const AndroidKeepAliveChecklist(
-              showChecklist: false,
-              showTestNotificationButton: true,
-            ),
-          ],
-        ],
         if (isDesktopPlatform ||
             featureEnabled(FeatureGateService.flag1016HideUnknown)) ...[
           const SizedBox(height: 24),
@@ -3529,7 +3583,7 @@ class _WorkModeTile extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
         decoration: BoxDecoration(
           color: selected
-              ? scheme.primary.withValues(alpha: .07)
+              ? scheme.secondaryContainer
               : Colors.transparent,
         ),
         child: Row(

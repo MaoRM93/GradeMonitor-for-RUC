@@ -5,7 +5,6 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-import '../timetable/timetable_time.dart';
 import 'unified_schedule.dart';
 
 /// 提醒投递渠道标识。
@@ -267,18 +266,22 @@ class ScheduleReminderState {
   final String accountHash;
   final int updatedAtUtcMs;
   final Map<String, ScheduleReminderRecord> records;
+  /// 已由系统接管的实例。不能把排队直接当成已送达，否则会阻止改期。
+  final Set<String> nativeIds;
 
   const ScheduleReminderState({
     this.schemaVersion = currentSchemaVersion,
     required this.accountHash,
     required this.updatedAtUtcMs,
     this.records = const <String, ScheduleReminderRecord>{},
+    this.nativeIds = const {},
   });
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'schemaVersion': schemaVersion,
         'accountHash': accountHash,
         'updatedAtUtcMs': updatedAtUtcMs,
+        'nativeIds': nativeIds.toList(),
         'records': <String, dynamic>{
           for (final entry in records.entries) entry.key: entry.value.toJson(),
         },
@@ -307,85 +310,29 @@ class ScheduleReminderState {
       updatedAtUtcMs: (json['updatedAtUtcMs'] is num)
           ? (json['updatedAtUtcMs'] as num).toInt()
           : 0,
+      nativeIds: (json['nativeIds'] as List?)?.whereType<String>().toSet() ?? {},
       records: records,
     );
   }
 }
 
-/// 提醒通知文案（严格遵守无 U+00B7、无直角引号、无 emoji、24 小时制 HH:mm、双空格分隔）。
+/// 日程通知只展示日程名和地点，不受成绩通知的简洁模式影响。
 class ScheduleReminderCopy {
   final String title;
   final String body;
-  final String compactBody;
 
-  const ScheduleReminderCopy({
-    required this.title,
-    required this.body,
-    required this.compactBody,
-  });
+  const ScheduleReminderCopy(this.title, this.body);
 
-  static String titleFor({
-    required ScheduleItemKind kind,
-    required int leadMinutes,
-  }) {
-    if (leadMinutes <= 0) {
-      return switch (kind) {
-        ScheduleItemKind.course => '上课时间已到',
-        ScheduleItemKind.lecture => '讲座开始',
-        ScheduleItemKind.custom => '日程开始',
-        ScheduleItemKind.activity => '活动开始',
-      };
-    }
-    return switch (kind) {
-      ScheduleItemKind.course => '即将上课',
-      ScheduleItemKind.lecture => '讲座即将开始',
-      ScheduleItemKind.custom => '日程即将开始',
-      ScheduleItemKind.activity => '活动即将开始',
-    };
-  }
-
-  static ScheduleReminderCopy build({
-    required ScheduleItemKind kind,
+  factory ScheduleReminderCopy.build({
     required String itemTitle,
     required String location,
-    required int startUtcMs,
-    required int remindAtUtcMs,
-    required int leadMinutes,
-    required bool concise,
   }) {
-    final title = titleFor(kind: kind, leadMinutes: leadMinutes);
-
-    final startWall = beijingFromMilliseconds(startUtcMs);
-    final remindWall = beijingFromMilliseconds(remindAtUtcMs);
-    final startDate = wallDate(startWall);
-    final remindDate = wallDate(remindWall);
-
-    final hm = formatHm(startWall);
-    final String timeText;
-    if (sameWallDate(remindDate, startDate)) {
-      timeText = hm;
-    } else if (sameWallDate(startDate, addDays(remindDate, 1))) {
-      timeText = '明天$hm';
-    } else {
-      timeText = '${startWall.month}月${startWall.day}日$hm';
-    }
-
-    if (concise) {
-      final conciseBody = '$timeText开始';
-      return ScheduleReminderCopy(
-        title: title,
-        body: conciseBody,
-        compactBody: conciseBody,
-      );
-    }
-
-    final cleanTitle = itemTitle.trim();
-    final cleanLoc = location.trim();
-    final meta = cleanLoc.isEmpty ? timeText : '$timeText  $cleanLoc';
+    String line(String value) => value.trim().replaceAll(RegExp(r'[\r\n]+'), ' ');
+    final name = line(itemTitle);
+    final place = line(location);
     return ScheduleReminderCopy(
-      title: title,
-      body: '$cleanTitle\n$meta',
-      compactBody: '$cleanTitle  $meta',
+      '${name.isEmpty ? '日程' : name} 即将开始',
+      '地点：${place.isEmpty ? '待定' : place}',
     );
   }
 }

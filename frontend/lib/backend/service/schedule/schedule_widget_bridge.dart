@@ -46,14 +46,25 @@ class ScheduleWidgetBridge {
   }
 
   /// 向原生层注册/更新预定时钟提醒列表。
-  Future<void> scheduleNativeReminders(
+  Future<Set<String>?> scheduleNativeReminders(
     List<Map<String, dynamic>> reminders,
   ) async {
-    await _invoke<void>(
+    final accepted = await _invoke<dynamic>(
       'scheduleNativeReminders',
       <String, dynamic>{'reminders': reminders},
     );
+    if (accepted is List) return accepted.whereType<String>().toSet();
+    // Windows 原生调度器按时间和 ID 排序，保留最近 48 条。
+    if (accepted == true) {
+      return reminders.take(48).map((e) => e['instanceId'] as String).toSet();
+    }
+    if (accepted == null) return null;
+    return <String>{};
   }
+
+  /// Android 非精确闹钟尚未触发时，由当前对账接管到期投递。
+  Future<bool> claimPendingReminder(String id, int trigger) async =>
+      await _invoke<bool>('claimPendingReminder', {'id': id, 'trigger': trigger}) == true;
 
   /// 取消原生层已注册的所有日程提醒。
   Future<void> cancelNativeReminders() async {

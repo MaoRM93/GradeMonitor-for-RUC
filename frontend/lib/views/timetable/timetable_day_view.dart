@@ -12,7 +12,6 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/meta_separator.dart';
 import '../../providers/timetable_provider.dart';
 import 'course_detail_sheet.dart';
-import 'timetable_palette.dart';
 
 class TimetableDayView extends StatefulWidget {
   final TimetableSnapshot? snapshot;
@@ -271,7 +270,7 @@ class _TimetableDayViewState extends State<TimetableDayView> {
                       onTap: () => setState(() => _selectedDayIndex = i),
                       child: Ink(
                         decoration: BoxDecoration(
-                          color: i == activeIndex ? scheme.primaryContainer : null,
+                          color: i == activeIndex ? scheme.secondaryContainer : null,
                           borderRadius: BorderRadius.circular(10),
                           border: sameWallDate(weekDays[i], today) && i != activeIndex
                               ? Border.all(color: scheme.primary)
@@ -420,7 +419,7 @@ class _CourseCard extends StatelessWidget {
         label: joinMeta([title, timeRange, meta, status]),
         child: Material(
           color: isNow
-              ? scheme.primaryContainer.withValues(alpha: 0.72)
+              ? scheme.secondaryContainer
               : AppShape.insetFill(scheme),
           borderRadius: BorderRadius.circular(14),
           clipBehavior: Clip.antiAlias,

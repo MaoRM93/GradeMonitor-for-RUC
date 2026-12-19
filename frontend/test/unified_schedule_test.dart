@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grademonitor/backend/service/activities/activity_models.dart';
+import 'package:grademonitor/backend/service/activities/activity_store.dart';
 import 'package:grademonitor/backend/service/career_lectures/career_lecture_models.dart';
 import 'package:grademonitor/backend/service/schedule/schedule_widget_bridge.dart';
 import 'package:grademonitor/backend/service/schedule/unified_schedule.dart';
@@ -343,6 +344,23 @@ void main() {
       expect(decoded.containsKey('token'), isFalse);
       expect(decoded.containsKey('grades'), isFalse);
       expect(rawJson.contains(account), isFalse);
+    });
+
+    test('个人讲座报名可跨启动恢复，取消报名后移除，账号互相隔离', () async {
+      final store = ActivityLocalStore(baseDir:tempDir.path,account:'account1');
+      final start = DateTime.utc(DateTime.now().year + 1, 6, 1, 2);
+      final lecture = CareerLecture(id:'l1',title:'职业讲座',startTime:start,location:'教室');
+      expect(store.setEnrolledLecture('l1',lecture),isTrue);
+      Future<ScheduleWidgetSnapshot> read(String user) =>
+        UnifiedScheduleService(dataDir:tempDir.path,writeMacOsGroupContainer:false)
+          .refreshFromLocalStorage(account:user,syncBridge:false);
+      final item=(await read('account1')).items.single;
+      expect(item.kind,ScheduleItemKind.lecture);
+      expect(item.startUtcMs,start.millisecondsSinceEpoch,);
+      expect(item.location,'教室');
+      expect((await read('account2')).items,isEmpty);
+      expect(store.setEnrolledLecture('l1',null),isTrue);
+      expect((await read('account1')).items,isEmpty);
     });
 
     test('ScheduleWidgetBridge handles MissingPluginException gracefully', () async {

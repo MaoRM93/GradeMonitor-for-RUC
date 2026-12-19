@@ -17,7 +17,6 @@ import '../../backend/storage/cache_storage.dart';
 import '../../backend/storage/timetable_storage.dart';
 import '../../core/service/nav_signal.dart';
 import '../../core/service/platform_info.dart';
-import '../../core/theme/app_theme.dart';
 import '../../core/utils/meta_separator.dart';
 import '../../providers/activities_provider.dart';
 import '../../providers/career_lectures_provider.dart';
@@ -433,7 +432,7 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
       valueListenable: appPrefsRevisionProvider,
       builder: (context, _, _) => TimetableToolbar(
         state: state,
-        compact: widget.daily || (!widget.plainTable && narrow) || isFullscreen,
+        compact: widget.daily || (!widget.plainTable && narrow),
         isFullscreen: isFullscreen,
         onSelectSemester: (id) => controller.selectSemester(id),
         onPreviousWeek: controller.previousWeek,
@@ -553,7 +552,7 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
             margin: const EdgeInsets.fromLTRB(12, 0, 12, 4),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
-              color: scheme.tertiaryContainer.withValues(alpha: 0.7),
+              color: scheme.surfaceContainerHigh,
               borderRadius: BorderRadius.circular(8),
             ),
             child: Row(
@@ -582,7 +581,7 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
     );
 
     final decorated = Material(
-      color: widget.embedded ? AppShape.groupFill(scheme) : scheme.surface,
+      color: widget.embedded ? scheme.surface : scheme.surfaceContainerLowest,
       borderRadius: isFullscreen || !widget.embedded
           ? BorderRadius.zero
           : const BorderRadius.all(Radius.circular(embeddedTimetableCardRadius)),
@@ -593,7 +592,7 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
     if (isFullscreen) {
       return PopScope(
         canPop: true,
-        child: Material(color: scheme.surface, child: SafeArea(child: decorated)),
+        child: Material(color: scheme.surfaceContainerLowest, child: SafeArea(child: decorated)),
       );
     }
     return decorated;

@@ -14,6 +14,8 @@ import '../backend/service/activities/activity_transport.dart';
 import '../backend/service/timetable/timetable_schedule.dart';
 import '../backend/service/timetable/timetable_time.dart';
 import '../backend/storage/app_prefs_storage.dart';
+import '../backend/storage/cache_storage.dart';
+import '../backend/service/schedule/schedule_coordinator.dart';
 import '../backend/storage/settings_storage.dart';
 import '../core/service/feature_gate_service.dart';
 import 'settings_provider.dart';
@@ -326,6 +328,12 @@ class ActivityController extends StateNotifier<ActivityState> {
         ));
       }
       if (sub != null) service.writeSubscription(sub);
+      final account = CacheStorage.activeAccount;
+      if (activities != null && account != null && !service.store.inMemory &&
+          service.store.accountKey == activityAccountKey(account) &&
+          service.store.baseDir == CacheStorage.getDataDir()) {
+        ScheduleCoordinator.instance.onEnrollmentChanged(account);
+      }
     } catch (_) {}
   }
 

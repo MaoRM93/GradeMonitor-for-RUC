@@ -127,7 +127,12 @@ class _AppIconPreview extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  const Positioned.fill(child: SettingsBannerBackground()),
+                  const Positioned.fill(
+                    child: TickerMode(
+                      enabled: false,
+                      child: SettingsBannerBackground(),
+                    ),
+                  ),
                   Center(
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
@@ -588,10 +593,7 @@ class _TimetableWidgetPreviewState extends State<_TimetableWidgetPreview>
 
   Widget _buildCard(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final base = Color.alphaBlend(
-      scheme.primary.withValues(alpha: .11),
-      scheme.surfaceContainerLow,
-    );
+    final base = scheme.surfaceContainerHigh;
     final arrive = _slots[(_phase + 2) % _slots.length];
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1255,9 +1257,7 @@ class _SettingsPreview extends StatelessWidget {
                   width: compact ? 22 : 28,
                   height: compact ? 22 : 28,
                   decoration: BoxDecoration(
-                    color: scheme.primaryContainer.withValues(
-                      alpha: i == 0 ? 1 : .55,
-                    ),
+                    color: i == 0 ? scheme.secondaryContainer : scheme.surfaceContainer,
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: i == 0
@@ -1309,7 +1309,7 @@ class _IconPreview extends StatelessWidget {
       width: 84,
       height: 84,
       decoration: BoxDecoration(
-        color: scheme.primaryContainer.withValues(alpha: .65),
+        color: scheme.secondaryContainer,
         borderRadius: BorderRadius.circular(24),
       ),
       child: Icon(lookup(icon), size: 38, color: scheme.onPrimaryContainer),
@@ -1336,7 +1336,7 @@ class _ImagePreview extends StatelessWidget {
         errorBuilder: (context, error, stack) => Container(
           width: 84,
           height: 84,
-          color: scheme.primaryContainer.withValues(alpha: .5),
+          color: scheme.secondaryContainer,
           child: Icon(
             Icons.broken_image_outlined,
             color: scheme.onPrimaryContainer,
@@ -1399,7 +1399,7 @@ class _FeatureGridPreview extends StatelessWidget {
                       width: 32,
                       height: 32,
                       decoration: BoxDecoration(
-                        color: scheme.primaryContainer.withValues(alpha: .7),
+                        color: scheme.secondaryContainer,
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: Icon(

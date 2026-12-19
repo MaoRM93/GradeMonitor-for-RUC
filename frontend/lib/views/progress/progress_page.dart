@@ -842,6 +842,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       ),
     );
     return GlassCard(
+      backgroundColor: cs.surfaceContainerHigh,
       padding: EdgeInsets.all(compact ? 16 : 20),
       child: compact
           ? Column(

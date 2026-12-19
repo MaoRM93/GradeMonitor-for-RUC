@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../../storage/poster_cache.dart';
 import '../../utils/http_session.dart';
 import '../activities/activity_parser.dart';
 import 'career_lecture_models.dart';
@@ -123,9 +124,10 @@ class HttpCareerLectureClient implements CareerLectureClient {
 }
 
 class CareerLectureService {
-  CareerLectureService({CareerLectureClient? client})
+  CareerLectureService({CareerLectureClient? client, this.posterCache = const PosterCache()})
     : _client = client ?? HttpCareerLectureClient();
   final CareerLectureClient _client;
+  final PosterCache? posterCache;
 
   static const listUri = '$careerLecturesOrigin/open/api/activity/guiding/list';
   static const detailUri =
@@ -350,13 +352,17 @@ class CareerLectureService {
     if (running != null) return running;
     final future = () async {
       try {
-        final bytes = await _client.getBytes(
+        final cached = await posterCache?.read(normalized, maxPosterBytes);
+        if (_closed) return null;
+        final bytes = cached ?? await _client.getBytes(
           Uri.parse(normalized),
           maxBytes: maxPosterBytes,
         );
         if (bytes.isEmpty || bytes.length > maxPosterBytes || _closed) {
           return null;
         }
+        if (cached == null) await posterCache?.write(normalized, bytes);
+        if (_closed) return null;
         if (_posterCache.length >= maxPosterEntries) {
           _posterCache.remove(_posterCache.keys.first);
         }

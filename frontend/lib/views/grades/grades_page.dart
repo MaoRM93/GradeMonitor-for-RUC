@@ -824,8 +824,6 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                       return Container(
                         margin: EdgeInsets.fromLTRB(hPad, 4, hPad, 14),
                         clipBehavior: Clip.antiAlias,
-                        // 表格底色：浅色模式为纯白（cs.surface 即 0xFFFFFFFF），
-                        // 深色模式自动跟随主题深色 surface，无需写死白色。
                         decoration: BoxDecoration(
                           color: colorScheme.surface,
                           borderRadius: AppShape.outer,
@@ -834,8 +832,6 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                           scrollDirection: Axis.horizontal,
                           child: SizedBox(
                             width: contentWidth,
-                            // DataTable 本体不自带底色，用 ColoredBox 铺满 surface：
-                            // 浅色下即纯白，深色下为深色 surface，跟随主题。
                             child: ColoredBox(
                               color: colorScheme.surface,
                               child: Column(
@@ -845,14 +841,8 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                                   DataTable(
                                     sortColumnIndex: _sortColumnIndex,
                                     sortAscending: _sortAscending,
-                                    // 表头底色比数据区更深一档（主色淡淡叠在灰底上）
                                     headingRowColor: WidgetStateProperty.all(
-                                      Color.alphaBlend(
-                                        colorScheme.primary.withValues(
-                                          alpha: .12,
-                                        ),
-                                        colorScheme.surfaceContainerHighest,
-                                      ),
+                                      colorScheme.surfaceContainerHigh,
                                     ),
                                     headingTextStyle: TextStyle(
                                       fontSize: 12,
@@ -1195,10 +1185,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
               sortColumnIndex: _sortColumnIndex,
               sortAscending: _sortAscending,
               headingRowColor: WidgetStateProperty.all(
-                Color.alphaBlend(
-                  colorScheme.primary.withValues(alpha: .12),
-                  colorScheme.surfaceContainerHighest,
-                ),
+                colorScheme.surfaceContainerHigh,
               ),
               headingTextStyle: TextStyle(
                 fontSize: 12,
@@ -1266,7 +1253,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
-            color: colorScheme.surface,
+            color: colorScheme.surfaceContainerHigh,
             borderRadius: AppShape.outer,
           ),
           child: Row(
@@ -1336,7 +1323,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
         padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
           // 与紧随其后的学期统计卡共用同一层表面，避免抽取栏显得更灰一阶。
-          color: colorScheme.surface,
+          color: colorScheme.surfaceContainerHigh,
           borderRadius: AppShape.inner,
         ),
         child: Row(
@@ -1414,7 +1401,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                     final selected = pending.contains(term);
                     return Material(
                       color: selected
-                          ? scheme.primary.withValues(alpha: .14)
+                          ? scheme.secondaryContainer
                           : scheme.surface,
                       borderRadius: AppShape.inner,
                       clipBehavior: Clip.antiAlias,
@@ -1908,7 +1895,7 @@ class _QuickMetricCard extends StatelessWidget {
         vertical: compact ? 8 : 10,
       ),
       decoration: BoxDecoration(
-        color: AppShape.groupFill(cs),
+        color: cs.surfaceContainerHigh,
         borderRadius: BorderRadius.circular(compact ? 14 : 18),
       ),
       child: Column(

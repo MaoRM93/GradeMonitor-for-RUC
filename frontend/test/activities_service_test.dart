@@ -543,7 +543,12 @@ void main() {
       expect(s.peekPoster(url), first);
       final second = await s.fetchPoster(url);
       expect(second, first);
+      final reopened = ActivityService(transport: t, storeDir: tmp.path);
+      expect(await reopened.fetchPoster(url), orderedEquals(first));
       expect(bytesCalls, 1);
+      final other = ActivityService(transport: t, storeDir: tmp.path, account: 'other');
+      expect(await other.fetchPoster(url), isNotNull);
+      expect(bytesCalls, 2);
 
       const badUrl = 'https://xwzx.ruc.edu.cn/campus/upload/bad.jpg';
       fail = true;

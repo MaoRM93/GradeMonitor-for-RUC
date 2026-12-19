@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:grademonitor/backend/storage/settings_storage.dart';
 import 'package:grademonitor/backend/service/schedule/schedule_reminder_models.dart';
 import 'package:grademonitor/backend/service/schedule/schedule_reminder_service.dart';
 import 'package:grademonitor/backend/service/schedule/schedule_widget_bridge.dart';
@@ -62,56 +63,87 @@ void main() {
     }
   });
 
-  group('ScheduleReminderCopy', () {
-    test('formats detailed and concise copy without U+00B7, corner quotes, or emoji', () {
-      // 2026-09-08 00:10 Beijing = 2026-09-07 16:10 UTC
-      final startUtc = DateTime.utc(2026, 9, 7, 16, 10);
-      // 20m before -> 2026-09-07 23:50 Beijing (cross-day!)
-      final remindAtUtc = startUtc.subtract(const Duration(minutes: 20));
+  test('日程通知只显示名称和地点，空地点显示待定', () {
+    final copy = ScheduleReminderCopy.build(itemTitle: ' 夜间观测 ', location: '天文台');
+    expect(copy.title, '夜间观测 即将开始');
+    expect(copy.body, '地点：天文台');
+    expect(ScheduleReminderCopy.build(itemTitle: '秋招讲座', location: '').body, '地点：待定');
+  });
 
-      final detailed = ScheduleReminderCopy.build(
-        kind: ScheduleItemKind.course,
-        itemTitle: '夜间观测',
-        location: '天文台',
-        startUtcMs: startUtc.millisecondsSinceEpoch,
-        remindAtUtcMs: remindAtUtc.millisecondsSinceEpoch,
-        leadMinutes: 20,
-        concise: false,
-      );
-      expect(detailed.title, '即将上课');
-      expect(detailed.body, '夜间观测\n明天00:10  天文台');
-      expect(detailed.compactBody, '夜间观测  明天00:10  天文台');
-      expect(detailed.body.contains('\u00B7'), isFalse);
-      expect(detailed.body.contains('「'), isFalse);
-
-      // Empty location omits trailing spaces
-      final noLoc = ScheduleReminderCopy.build(
-        kind: ScheduleItemKind.lecture,
-        itemTitle: '秋招讲座',
-        location: '',
-        startUtcMs: startUtc.millisecondsSinceEpoch,
-        remindAtUtcMs: startUtc.millisecondsSinceEpoch,
-        leadMinutes: 0,
-        concise: false,
-      );
-      expect(noLoc.title, '讲座开始');
-      expect(noLoc.body, '秋招讲座\n00:10');
-
-      // Concise mode never leaks title/location
-      final concise = ScheduleReminderCopy.build(
-        kind: ScheduleItemKind.custom,
-        itemTitle: '机密面试',
-        location: '302室',
-        startUtcMs: startUtc.millisecondsSinceEpoch,
-        remindAtUtcMs: remindAtUtc.millisecondsSinceEpoch,
-        leadMinutes: 20,
-        concise: true,
-      );
-      expect(concise.title, '日程即将开始');
-      expect(concise.body, '明天00:10开始');
-      expect(concise.body.contains('机密面试'), isFalse);
-      expect(concise.body.contains('302室'), isFalse);
+  test('四类日程默认提前20分钟交给原生端，重启后不重复投递', () async {
+    final settings = SettingsStorage.defaultSettings..['notify_mode']='简洁';
+    expect(settings['schedule_reminder_enabled'], isTrue);
+    expect(settings['schedule_reminder_lead_minutes'], 20);
+    var now = DateTime.utc(2027,1,1,1);
+    final start = now.add(const Duration(hours: 1));
+    final items = [
+      for(final kind in ScheduleItemKind.values)
+        _makeItem(kind:kind, source:kind.name, title:kind.name, startUtc:start),
+    ];
+    var pending = <Map>[];
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(ScheduleWidgetBridge.defaultChannel, (call) async {
+      if(call.method == 'scheduleNativeReminders'){
+        pending = (call.arguments['reminders'] as List).cast<Map>();
+        return pending.map((e)=>e['instanceId']).toList();
+      }
+      if(call.method == 'cancelAllScheduleReminders') pending=[];
+      return null;
     });
+    addTearDown(()=>messenger.setMockMethodCallHandler(ScheduleWidgetBridge.defaultChannel,null));
+    final local = <String>[];
+    ScheduleReminderService service()=> ScheduleReminderService(
+      clock:()=>now, dataDir:tempDir.path,settingsLoader:()=>settings,
+      enabledForwarderChannels:()=>{},
+      localSender:({required title,required message,required notificationId,required payload})async{
+        local.add('$title|$message');
+        return true;
+      },
+      localCanceller:(_)async{},
+      notificationCenterRecorder:({required title,required message,required payload,required at}){},
+    );
+    Future<void> sync() async {
+      await service().reconcileAndCheck(account:'a',items:items);
+    }
+    await sync();
+    expect(pending,hasLength(4));
+    for(final row in pending){
+      expect(row['title'],'${row['route']} 即将开始');
+      expect(row['body'],'地点：明德主楼101');
+      expect(row['triggerAtUtcMs'],start.subtract(const Duration(minutes:20)).millisecondsSinceEpoch);
+    }
+    settings['schedule_reminder_activity_enabled']=false;
+    await sync();
+    expect(pending.map((e)=>e['route']),unorderedEquals(['course','lecture','custom']));
+    now=start.subtract(const Duration(minutes:20));
+    await sync();
+    expect(local,isEmpty);
+    expect(pending,isEmpty);
+    settings['schedule_reminder_enabled']=false;
+    await sync();
+    expect(pending,isEmpty);
+  });
+
+  test('提前时间改长后已进入提醒窗口，立即补发一次', () async {
+    var lead=5;
+    final now=DateTime.utc(2027,1,1);
+    final local=<String>[];
+    final service=ScheduleReminderService(clock:()=>now,dataDir:tempDir.path,
+      settingsLoader:()=>{'schedule_reminder_lead_minutes':lead},
+      enabledForwarderChannels:()=>{},
+      localSender:({required title,required message,required notificationId,required payload})async{
+        local.add('$title|$message');
+        return true;
+      },
+      notificationCenterRecorder:({required title,required message,required payload,required at}){},
+    );
+    final item=_makeItem(startUtc:now.add(const Duration(minutes:15)));
+    await service.reconcileAndCheck(account:'a',items:[item]);
+    expect(local,isEmpty);
+    lead=20;
+    await service.reconcileAndCheck(account:'a',items:[item]);
+    await service.reconcileAndCheck(account:'a',items:[item]);
+    expect(local,['高等数学 即将开始|地点：明德主楼101']);
   });
 
   group('ScheduleReminderService', () {

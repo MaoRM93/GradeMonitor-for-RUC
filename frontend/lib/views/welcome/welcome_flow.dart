@@ -20,7 +20,6 @@ import '../auth/unified_login_card.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import '../../widgets/toast_host.dart';
 import '../../widgets/window_controls.dart';
-import '../oobe/oobe_screen.dart';
 
 const _termsText = '''
 # 免责声明
@@ -355,7 +354,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
       default:
         return _saving
             ? '正在保存...'
-            : (isMobilePlatform ? '看看新功能' : '开始使用 →');
+            : '开始使用 →';
     }
   }
 
@@ -452,12 +451,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
 
     if (mounted) {
       ToastHost().show('设置已保存');
-      if (isMobilePlatform) {
-        await launchReleaseIntro(context: context);
-      }
-      if (mounted) {
-        widget.onCompleted();
-      }
+      widget.onCompleted();
     }
   }
 
@@ -1233,7 +1227,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
           decoration: BoxDecoration(
             borderRadius: radius,
             color: selected
-                ? cs.primary.withValues(alpha: .07)
+                ? cs.secondaryContainer
                 : AppShape.groupFill(cs),
           ),
           child: Row(
@@ -1543,7 +1537,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
           decoration: BoxDecoration(
             borderRadius: AppShape.outer,
             color: selected
-                ? cs.primary.withValues(alpha: .1)
+                ? cs.secondaryContainer
                 : AppShape.groupFill(cs),
           ),
           child: Row(
@@ -1727,8 +1721,8 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         color: selected ? cs.primary : cs.onSurface,
       ),
       side: BorderSide.none,
-      backgroundColor: AppShape.groupFill(cs),
-      selectedColor: cs.primary.withValues(alpha: .16),
+      backgroundColor: cs.surfaceContainer,
+      selectedColor: cs.secondaryContainer,
     );
   }
 

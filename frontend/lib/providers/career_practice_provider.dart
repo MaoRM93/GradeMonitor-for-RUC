@@ -4,6 +4,10 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../backend/service/activities/activity_time.dart';
+import '../backend/service/activities/activity_store.dart';
+import '../backend/service/career_lectures/career_lecture_models.dart';
+import '../backend/service/schedule/schedule_coordinator.dart';
+import '../backend/storage/cache_storage.dart';
 import '../backend/service/career_practice/career_practice_models.dart';
 import '../core/network/api_client.dart';
 import 'career_lectures_provider.dart';
@@ -279,6 +283,29 @@ class CareerPracticeDetailController
   final ApiClient _api;
   final String activityId;
 
+  final String? _account = CacheStorage.activeAccount;
+
+  void _syncEnrollment(CareerPracticeDetailData? data, {bool cancelled = false}) {
+    final account = _account;
+    if (account == null || account != CacheStorage.activeAccount) return;
+    final status = cancelled ? CareerEnrollState.notEnrolled : data?.enrollState;
+    if (status == null || status == CareerEnrollState.unknown) return;
+    final detail = data?.detail;
+    final remove = status == CareerEnrollState.notEnrolled ||
+        status == CareerEnrollState.rejected;
+    if (!remove && detail == null) return;
+    final lecture = remove ? null : CareerLecture(
+      id: activityId,
+      title: detail!.title,
+      location: detail.location,
+      startTime: parseActivityTime(detail.startTime),
+      endTime: parseActivityTime(detail.endTime),
+    );
+    if (ActivityLocalStore(account: account).setEnrolledLecture(activityId, lecture)) {
+      ScheduleCoordinator.instance.onEnrollmentChanged(account);
+    }
+  }
+
   /// 首次进入与“刷新状态”都走这里；已加载过数据时保留内容并显示刷新中。
   Future<void> load() async {
     if (state.loading ||
@@ -296,6 +323,7 @@ class CareerPracticeDetailController
     );
     try {
       final data = await _fetch();
+      _syncEnrollment(data);
       if (!mounted) return;
       state = CareerPracticeDetailState(data: data);
     } on FormatException {
@@ -353,6 +381,7 @@ class CareerPracticeDetailController
       final body = response.data;
       final message = _messageOf(body) ?? '报名成功';
       final latest = _dataFromBody(body) ?? await _fetchQuietly();
+      _syncEnrollment(latest);
       if (!mounted) return true;
       state = CareerPracticeDetailState(
         data: latest ?? state.data,
@@ -394,6 +423,7 @@ class CareerPracticeDetailController
       final body = response.data;
       final message = _messageOf(body) ?? '已取消报名';
       final latest = _dataFromBody(body) ?? await _fetchQuietly();
+      _syncEnrollment(latest, cancelled: true);
       if (!mounted) return true;
       state = CareerPracticeDetailState(
         data: latest ?? state.data,

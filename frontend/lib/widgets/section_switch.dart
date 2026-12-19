@@ -23,11 +23,7 @@ class SectionSwitch<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final dark = cs.brightness == Brightness.dark;
-    final trackColor = Color.alphaBlend(
-      (dark ? Colors.white : cs.primary).withValues(alpha: dark ? .07 : .055),
-      cs.surface,
-    );
+    final trackColor = cs.surfaceContainer;
     final row = Row(
       mainAxisSize: expand && !scrollable ? MainAxisSize.max : MainAxisSize.min,
       children: [
@@ -104,7 +100,7 @@ class SectionSwitch<T> extends StatelessWidget {
       ],
     );
     return Material(
-      color: active ? cs.primary.withValues(alpha: .12) : Colors.transparent,
+      color: active ? cs.secondaryContainer : Colors.transparent,
       borderRadius: BorderRadius.circular(999),
       child: InkWell(
         onTap: active ? null : () => onSelected(tab),

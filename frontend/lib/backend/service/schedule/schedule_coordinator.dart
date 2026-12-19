@@ -45,6 +45,14 @@ class ScheduleCoordinator {
     return completer.future;
   }
 
+  /// 报名、退报和个人活动刷新共用串行队列，不让通知故障影响报名结果。
+  void onEnrollmentChanged(String account) {
+    if (account.isEmpty || account != CacheStorage.activeAccount) return;
+    unawaited(syncAll(account: account).catchError((Object e) {
+      _log.warning('报名后更新日程失败: ${e.runtimeType}');
+    }));
+  }
+
   /// 刷新本地统一日程快照，并立即对账及投递到期提醒。
   Future<void> syncAll({
     bool syncSucceeded = true,
@@ -53,6 +61,7 @@ class ScheduleCoordinator {
   }) {
     return _enqueue(() async {
       final explicit = (account ?? '').trim();
+      if (explicit.isNotEmpty && explicit != CacheStorage.activeAccount) return;
       final resolved =
           explicit.isNotEmpty ? explicit : (CacheStorage.activeAccount ?? '').trim();
       final targetAccount = resolved.isEmpty ? null : resolved;
@@ -60,6 +69,7 @@ class ScheduleCoordinator {
         account: targetAccount,
         semesterId: semesterId,
       );
+      if (targetAccount != CacheStorage.activeAccount) return;
       await _reminderService.reconcileAndCheck(
         account: targetAccount,
         items: snapshot.items,

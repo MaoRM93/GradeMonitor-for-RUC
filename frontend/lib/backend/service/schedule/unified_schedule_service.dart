@@ -178,7 +178,10 @@ class UnifiedScheduleService {
       activities: activityCache.activities,
       myActivities: activityCache.myActivities,
       enrolledActivityIds: enrolledActivityIds,
-      enrolledCareerLectures: enrolledCareerLectures,
+      enrolledCareerLectures: <String, CareerLecture>{
+        for (final lecture in activityStore.readEnrolledLectures()) lecture.id: lecture,
+        for (final lecture in enrolledCareerLectures) lecture.id: lecture,
+      }.values.toList(),
       customItems: customItems,
       statusOverride: statusOverride,
       themeOverride: themeOverride,

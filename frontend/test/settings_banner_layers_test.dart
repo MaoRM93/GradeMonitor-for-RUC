@@ -37,7 +37,7 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettle();
+        await tester.pump();
         expect(find.byType(SettingsBannerBackground), findsOneWidget);
         final paint = find.descendant(
           of: find.byType(SettingsBannerBackground),
@@ -65,5 +65,47 @@ void main() {
         expect(tester.takeException(), isNull);
       }
     }
+  });
+
+  testWidgets('横幅缓慢漂移，减少动态效果时回到静态位置', (tester) async {
+    final key = GlobalKey();
+    Widget banner(bool reduce) => MediaQuery(
+      data: MediaQueryData(disableAnimations: reduce),
+      child: Center(
+        child: RepaintBoundary(
+          key: key,
+          child: const SizedBox(
+            width: 360,
+            height: 220,
+            child: SettingsBannerBackground(),
+          ),
+        ),
+      ),
+    );
+    Future<List<int>> pixels() async {
+      final boundary =
+          key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      return (await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        final bytes = await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        );
+        image.dispose();
+        return bytes!.buffer.asUint8List();
+      }))!;
+    }
+
+    await tester.pumpWidget(banner(false));
+    await tester.pump();
+    final initial = await pixels();
+    await tester.pump(const Duration(seconds: 3));
+    expect(await pixels(), isNot(equals(initial)));
+    await tester.pump(const Duration(seconds: 45));
+    expect(await pixels(), equals(initial));
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpWidget(banner(true));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 5));
+    expect(await pixels(), equals(initial));
   });
 }

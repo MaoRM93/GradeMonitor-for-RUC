@@ -10,8 +10,6 @@ import '../../backend/service/timetable/timetable_models.dart';
 import '../../backend/service/timetable/timetable_time.dart';
 import '../../providers/timetable_provider.dart';
 
-const BoxConstraints _kIconConstraints = BoxConstraints(minWidth: 34, minHeight: 36);
-const EdgeInsets _kIconPadding = EdgeInsets.all(4);
 const BoxConstraints _kCompactIconConstraints = BoxConstraints(minWidth: 32, minHeight: 32);
 const EdgeInsets _kCompactIconPadding = EdgeInsets.all(2);
 
@@ -54,7 +52,12 @@ class TimetableToolbar extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) =>
+        _buildToolbar(context, compact || constraints.maxWidth < 540),
+  );
+
+  Widget _buildToolbar(BuildContext context, bool compact) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final hasSnapshot = state.snapshot != null;
@@ -69,7 +72,7 @@ class TimetableToolbar extends StatelessWidget {
     );
 
     /// 紧凑模式下的圆形图标按钮：统一圆底与描边图标，适配窄屏不溢出。
-    final circleBg = scheme.onSurface.withValues(alpha: 0.06);
+    final circleBg = scheme.surfaceContainer;
     Widget compactIcon({
       required String tooltip,
       required IconData icon,
@@ -105,9 +108,15 @@ class TimetableToolbar extends StatelessWidget {
     }) {
       return IconButton(
         tooltip: tooltip,
-        visualDensity: VisualDensity.compact,
-        constraints: _kIconConstraints,
-        padding: _kIconPadding,
+        style: IconButton.styleFrom(
+          backgroundColor: circleBg,
+          foregroundColor: scheme.onSurfaceVariant,
+          fixedSize: const Size.square(36),
+          minimumSize: const Size.square(36),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape: const CircleBorder(),
+        ),
+        padding: EdgeInsets.zero,
         iconSize: 20,
         onPressed: onPressed,
         icon: child ?? Icon(icon, size: 20),
@@ -213,10 +222,10 @@ class TimetableToolbar extends StatelessWidget {
           onPressed: () => _showMacWidget(context),
         ),
       if (!compact && !_isCurrentWeek(state))
-        TextButton.icon(
+        iconButton(
+          tooltip: '回到本周',
+          icon: Icons.today_rounded,
           onPressed: onToday,
-          icon: const Icon(Icons.today_rounded, size: 17),
-          label: const Text('回到本周'),
         ),
       if (compact) ...[
         if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
@@ -246,15 +255,6 @@ class TimetableToolbar extends StatelessWidget {
           onPressed: refreshing ? null : onRefresh,
           child: syncChild,
         ),
-      if (false && !compact && !isFullscreen && onToggleFullscreen != null)
-        IconButton(
-          tooltip: '全屏查看',
-          visualDensity: VisualDensity.compact,
-          constraints: _kIconConstraints,
-          padding: _kIconPadding,
-          onPressed: onToggleFullscreen,
-          icon: const Icon(Icons.open_in_full_rounded, size: 19),
-        ),
       _ViewMenuButton(
         state: state,
         compact: compact,
@@ -264,7 +264,7 @@ class TimetableToolbar extends StatelessWidget {
         onToggleNonCurrent: onToggleNonCurrent,
         onToggleLectures: onToggleLectures,
         onToggleCustom: onToggleCustom,
-        onAddCustom: onAddCustom,
+        onAddCustom: compact ? onAddCustom : null,
         onExportIcs: onExportIcs,
         onToggleFullscreen: onToggleFullscreen,
       ),
@@ -289,11 +289,28 @@ class TimetableToolbar extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child: Row(
           children: [
-            semesterButton,
-            const Spacer(),
-            weekNavigator,
+            Expanded(child: Align(alignment: Alignment.centerLeft, child: semesterButton)),
             const SizedBox(width: 8),
-            ...actions,
+            weekNavigator,
+            const SizedBox(width: 10),
+            for (final action in actions) ...[
+              const SizedBox(width: 6),
+              action,
+            ],
+            if (onAddCustom != null) ...[
+              const SizedBox(width: 12),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 36),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  shape: const StadiumBorder(),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: onAddCustom,
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('新建日程'),
+              ),
+            ],
           ],
         ),
       ),
@@ -570,8 +587,8 @@ class _ViewMenuButton extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       padding: compact ? EdgeInsets.zero : const EdgeInsets.all(8),
       constraints: compact ? const BoxConstraints(minWidth: 30, minHeight: 30) : null,
-      iconSize: compact ? 17 : null,
-      icon: compact ? Icon(Icons.more_vert, size: 17, color: scheme.onSurface) : null,
+      iconSize: compact ? 17 : 20,
+      icon: compact ? Icon(Icons.more_vert, size: 17, color: scheme.onSurface) : Icon(Icons.more_horiz_rounded, color: scheme.onSurfaceVariant),
       onSelected: _handle,
       itemBuilder: (context) => [
         if (onToggleViewMode != null)
@@ -694,9 +711,16 @@ class _ViewMenuButton extends StatelessWidget {
           ),
       ],
     );
-    if (!compact) return menuButton;
+    if (!compact) {
+      return Material(
+        color: scheme.surfaceContainer,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: SizedBox.square(dimension: 36, child: menuButton),
+      );
+    }
     return Material(
-      color: scheme.onSurface.withValues(alpha: 0.06),
+      color: scheme.surfaceContainer,
       shape: const CircleBorder(),
       clipBehavior: Clip.antiAlias,
       child: SizedBox(

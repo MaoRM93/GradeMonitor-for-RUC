@@ -5,14 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
-import '../../backend/service/schedule/schedule_widget_bridge.dart';
-import '../../backend/service/schedule/unified_schedule_service.dart';
-import '../../backend/storage/settings_storage.dart';
-import '../../core/service/notification_service.dart';
 import '../../core/service/platform_info.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../core/theme/app_theme.dart';
-import '../../widgets/toast_host.dart';
 import '../../widgets/window_controls.dart';
 import 'actions/oobe_test_actions.dart';
 import 'content/oobe_terms.dart';
@@ -113,7 +108,7 @@ class _OobeChooserSurface extends StatelessWidget {
           ),
         ),
         for (final mode in OobeMode.values)
-          if (mode != OobeMode.allFeatures)
+          if (mode == OobeMode.onboarding)
             Padding(
             padding: const EdgeInsets.only(bottom: 4),
             child: ListTile(
@@ -125,7 +120,7 @@ class _OobeChooserSurface extends StatelessWidget {
                 width: 40,
                 height: 40,
                 decoration: BoxDecoration(
-                  color: scheme.primaryContainer.withValues(alpha: .6),
+                  color: scheme.secondaryContainer,
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Icon(
@@ -263,39 +258,6 @@ Future<void> launchOobePreview({
   }
 }
 
-/// 启动手机端“新版本介绍”完整流程（可写入真实设置）；桌面端直接跳过。
-Future<void> launchReleaseIntro({
-  required BuildContext context,
-  OobeConfigBundle? bundle,
-  @visibleForTesting bool forceForTesting = false,
-}) async {
-  if (!isMobilePlatform && !forceForTesting) return;
-  try {
-    final loaded = bundle ?? await loadOobeConfigSafely();
-    if (loaded == null || !context.mounted) return;
-    final resolution = const OobeFlowResolver().resolveTest(
-      mode: OobeMode.release,
-      bundle: loaded,
-      platform: currentOobePlatform(),
-      gateEnabled: FeatureGateService.instance.isEnabled,
-    );
-    if (resolution.isEmpty || !context.mounted) return;
-    final navigator = Navigator.of(context, rootNavigator: true);
-    await navigator.push<void>(
-      MaterialPageRoute<void>(
-        fullscreenDialog: true,
-        builder: (ctx) => OobeScreen(
-          mode: OobeMode.release,
-          bundle: loaded,
-          applyRealSettings: true,
-        ),
-      ),
-    );
-  } catch (_) {
-    // 配置缺失或路由异常时安全返回，避免阻塞主界面进入。
-  }
-}
-
 const OobeConfigBundle _emptyBundle = OobeConfigBundle(
   features: {},
   releases: [],
@@ -304,19 +266,17 @@ const OobeConfigBundle _emptyBundle = OobeConfigBundle(
   issues: [],
 );
 
-/// 全屏 OOBE / 新版本介绍容器；默认测试模式不落盘，[applyRealSettings] 为真时写入真实设置。
+/// 首次使用流程的内部预览，不写入真实设置。
 class OobeScreen extends StatefulWidget {
   const OobeScreen({
     super.key,
     required this.mode,
     required this.bundle,
     this.onClosed,
-    this.applyRealSettings = false,
   });
   final OobeMode mode;
   final OobeConfigBundle bundle;
   final VoidCallback? onClosed;
-  final bool applyRealSettings;
   @override
   State<OobeScreen> createState() => _OobeScreenState();
 }
@@ -333,19 +293,12 @@ class _OobeScreenState extends State<OobeScreen>
   bool _exiting = false;
   bool _appActive = true;
   int _lastPage = -1;
-  bool _lastReminderSwitch = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (widget.applyRealSettings) {
-      _testState = OobeTestSessionState()
-        ..enabled = true
-        ..beginPreview(widget.mode);
-    } else {
-      _testState = OobeTestController.instance.session;
-    }
+    _testState = OobeTestController.instance.session;
     _generation = _testState.generation;
     _motion = AnimationController(
       vsync: this,
@@ -405,10 +358,9 @@ class _OobeScreenState extends State<OobeScreen>
 
   void _onSessionChange() {
     if (!mounted || _exiting) return;
-    if (!widget.applyRealSettings &&
-        (_testState.generation != _generation ||
+    if (_testState.generation != _generation ||
             !_testState.enabled ||
-            !OobeTestController.instance.isEnabled)) {
+            !OobeTestController.instance.isEnabled) {
       _exit();
       return;
     }
@@ -432,21 +384,11 @@ class _OobeScreenState extends State<OobeScreen>
   void _onTestStateChange() {
     if (!mounted || _exiting) return;
     final controller = OobeTestController.instance;
-    if (!widget.applyRealSettings &&
-        (_testState.generation != _generation ||
+    if (_testState.generation != _generation ||
             !_testState.enabled ||
-            !controller.isEnabled)) {
+            !controller.isEnabled) {
       _exit();
       return;
-    }
-    final reminderOn = _testState.values['reminder_enabled'] == true;
-    if (reminderOn && !_lastReminderSwitch) {
-      _lastReminderSwitch = true;
-      unawaited(
-        NotificationService().requestAndroidPermission().catchError((_) => true),
-      );
-    } else if (!reminderOn) {
-      _lastReminderSwitch = false;
     }
     final page = _session?.currentPage;
     if (page != null && page.id == 'work_mode') {
@@ -495,9 +437,6 @@ class _OobeScreenState extends State<OobeScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _testState.removeListener(_onTestStateChange);
-    if (widget.applyRealSettings) {
-      _testState.dispose();
-    }
     _theme.removeListener(_onThemeChange);
     final session = _session;
     _session = null;
@@ -616,73 +555,10 @@ class _OobeScreenState extends State<OobeScreen>
       _showReleaseNotes(page.config.releaseNotes);
       return;
     }
-    if (action == OobeActionId.addWidget) {
-      session.execute(action);
-      if (widget.applyRealSettings) {
-        unawaited(_persistDesktopWidgetEnabled());
-      }
-      return;
-    }
     if (action == OobeActionId.enableReminder) {
-      if (widget.applyRealSettings) {
-        unawaited(_enableReminderAndAdvance(session));
-      } else {
-        unawaited(
-          NotificationService().requestAndroidPermission().catchError(
-            (_) => true,
-          ),
-        );
-        _testState.values['reminder_enabled'] = true;
-        session.execute(action);
-      }
-      return;
-    }
-    if (widget.applyRealSettings &&
-        action == OobeActionId.finish &&
-        _testState.values['reminder_enabled'] == true) {
-      final rawLead = _testState.values['lead_minutes'];
-      final leadMinutes = rawLead is int ? rawLead : 20;
-      SettingsStorage.updateSettings({
-        'schedule_reminder_enabled': true,
-        'schedule_reminder_lead_minutes': leadMinutes,
-      });
+      _testState.values['reminder_enabled'] = true;
     }
     session.execute(action);
-  }
-
-  Future<void> _persistDesktopWidgetEnabled() async {
-    try {
-      SettingsStorage.updateSettings({'desktop_widget_enabled': true});
-      await ScheduleWidgetBridge.instance.setDesktopWidgetEnabled(true);
-      await UnifiedScheduleService().refreshFromLocalStorage();
-    } catch (_) {}
-  }
-
-  Future<void> _enableReminderAndAdvance(OobeSession session) async {
-    var granted = true;
-    try {
-      granted = await NotificationService().requestAndroidPermission();
-    } catch (_) {
-      granted = true;
-    }
-    if (!mounted) return;
-    if (!granted) {
-      _testState.setValue('reminder_enabled', false);
-      ToastHost().show('未获得通知权限，请在系统设置中开启');
-      return;
-    }
-    final rawLead = _testState.values['lead_minutes'];
-    final leadMinutes = rawLead is int ? rawLead : 20;
-    try {
-      SettingsStorage.updateSettings({
-        'schedule_reminder_enabled': true,
-        'schedule_reminder_lead_minutes': leadMinutes,
-      });
-      _testState.values['reminder_enabled'] = true;
-      await UnifiedScheduleService().refreshFromLocalStorage();
-    } catch (_) {}
-    if (!mounted) return;
-    session.execute(OobeActionId.enableReminder);
   }
 
   Future<void> _showReleaseNotes(String notes) async {
@@ -775,7 +651,6 @@ class _OobeScreenState extends State<OobeScreen>
             page: page,
             session: session,
             testState: _testState,
-            applyRealSettings: widget.applyRealSettings,
             strings: strings,
             compact: true,
             onAction: (a) => _runAction(a, page),
@@ -816,7 +691,6 @@ class _OobeScreenState extends State<OobeScreen>
                         page: page,
                         session: session,
                         testState: _testState,
-                        applyRealSettings: widget.applyRealSettings,
                         strings: strings,
                         compact: false,
                         onAction: (a) => _runAction(a, page),
@@ -910,9 +784,7 @@ class _OobeScreenState extends State<OobeScreen>
     switch (config.template) {
       case OobeTemplate.welcome:
         return WelcomeTemplate(
-          config: session.mode == OobeMode.release
-              ? config.copyWith(heading: '新功能一览')
-              : config,
+          config: config,
           appName: OobeAppMetadata.appName,
           version: OobeAppMetadata.version,
         );
@@ -941,7 +813,7 @@ class _OobeScreenState extends State<OobeScreen>
   }
 }
 
-/// 独立预览/新版本介绍的外壳；仅在非首页时于左上角显示返回按钮。
+/// 独立预览的外壳；仅在非首页时于左上角显示返回按钮。
 class _Shell extends StatelessWidget {
   const _Shell({
     required this.child,
@@ -963,36 +835,10 @@ class _Shell extends StatelessWidget {
         : math.max(media.top, 0.0) + 8;
     final reservedRight = windows ? kWindowControlsReservedWidth : 0.0;
     return Scaffold(
-      backgroundColor: scheme.surface,
+      backgroundColor: scheme.surfaceContainerLowest,
       resizeToAvoidBottomInset: true,
       body: Stack(
         children: [
-          Positioned.fill(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  stops: const [0, .48, 1],
-                  colors: [
-                    Color.alphaBlend(
-                      scheme.primary.withValues(
-                        alpha: scheme.brightness == Brightness.dark
-                            ? .085
-                            : .055,
-                      ),
-                      scheme.surface,
-                    ),
-                    scheme.surface,
-                    Color.alphaBlend(
-                      scheme.primary.withValues(alpha: .025),
-                      scheme.surface,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
           Positioned.fill(
             child: Padding(
               padding: EdgeInsets.only(
@@ -1041,28 +887,12 @@ class _PreviewPane extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final tint = Color.alphaBlend(
-      scheme.primary.withValues(
-        alpha: scheme.brightness == Brightness.dark ? .075 : .05,
-      ),
-      scheme.surfaceContainerLow,
-    );
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 20),
       padding: const EdgeInsets.all(36),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(36),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            tint,
-            Color.alphaBlend(
-              scheme.surfaceContainerHigh.withValues(alpha: .45),
-              tint,
-            ),
-          ],
-        ),
+        color: scheme.surface,
       ),
       child: Center(child: child == null ? const SizedBox.shrink() : child),
     );
@@ -1099,7 +929,6 @@ class _Footer extends StatelessWidget {
     required this.page,
     required this.session,
     required this.testState,
-    required this.applyRealSettings,
     required this.strings,
     required this.compact,
     required this.onAction,
@@ -1109,7 +938,6 @@ class _Footer extends StatelessWidget {
   final OobePage page;
   final OobeSession session;
   final OobeTestSessionState testState;
-  final bool applyRealSettings;
   final OobeStrings strings;
   final bool compact;
   final void Function(OobeActionId) onAction;
@@ -1150,7 +978,7 @@ class _Footer extends StatelessWidget {
     if (primaryAction == OobeActionId.addWidget &&
         state.values['widget_added'] == true) {
       primaryLabel =
-          applyRealSettings ? '已添加到桌面' : strings['widgetAddedLabel'];
+          strings['widgetAddedLabel'];
       enabled = false;
     }
     if (primaryAction == OobeActionId.next &&
@@ -1316,7 +1144,7 @@ class _BusinessArt extends StatelessWidget {
       height: 190,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: scheme.primaryContainer.withValues(alpha: .55),
+        color: scheme.secondaryContainer,
       ),
       child: Icon(
         login ? Icons.account_circle_rounded : Icons.verified_user_rounded,
@@ -1415,7 +1243,7 @@ class _BusinessContent extends StatelessWidget {
             constraints: const BoxConstraints(maxHeight: 240),
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
             decoration: BoxDecoration(
-              color: scheme.surfaceContainerLow.withValues(alpha: .8),
+              color: scheme.surface,
               borderRadius: BorderRadius.circular(18),
               border: Border.all(
                 color: scheme.outlineVariant.withValues(alpha: .35),
@@ -1458,7 +1286,7 @@ class _BusinessContent extends StatelessWidget {
           width: double.infinity,
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
-            color: scheme.surfaceContainerLow.withValues(alpha: .82),
+            color: scheme.surface,
             borderRadius: BorderRadius.circular(20),
             border: Border.all(
               color: scheme.outlineVariant.withValues(alpha: .35),
@@ -1474,7 +1302,7 @@ class _BusinessContent extends StatelessWidget {
                     width: 46,
                     height: 46,
                     decoration: BoxDecoration(
-                      color: scheme.primaryContainer.withValues(alpha: .65),
+                      color: scheme.secondaryContainer,
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: Icon(

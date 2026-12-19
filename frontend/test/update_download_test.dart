@@ -265,11 +265,19 @@ void main() {
     expect(stableOnly.hasUpdate, isFalse);
     expect(stableOnly.latestVersion, '111.0.0.103');
     expect(stableOnly.isPrerelease, isFalse);
+    expect(UpdateService.isBetaBuild.value, isFalse);
+    UpdateService().setCurrentVersionForTesting('111.0.0.104');
+    await UpdateService().checkForUpdate();
+    expect(UpdateService.isBetaBuild.value, isTrue);
+    await UpdateService().checkForUpdate(includePrerelease: true);
+    expect(UpdateService.isBetaBuild.value, isTrue);
+    UpdateService().setCurrentVersionForTesting('111.0.0.103');
 
     // 开启 Beta 开关：识别 CNB 与 GitHub 的 prerelease，选中最高版本 111.0.0.105-beta.2
     AppPrefsStorage.write(AppPrefsStorage.updateCheckBetaUpdates, true);
     final withBeta = await UpdateService().checkForUpdate();
     expect(withBeta.ok, isTrue);
+    expect(UpdateService.isBetaBuild.value, isFalse);
     expect(withBeta.hasUpdate, isTrue);
     expect(withBeta.latestVersion, '111.0.0.105-beta.2');
     expect(withBeta.isPrerelease, isTrue);

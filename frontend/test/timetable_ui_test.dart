@@ -338,6 +338,15 @@ void main() {
       // 周末有课，auto 策略下七天全显示
       expect(find.text('周六'), findsOneWidget);
       expect(find.text('周日'), findsOneWidget);
+      Finder cell(int day, int minute) => find.byKey(ValueKey('slot-$day-$minute'));
+      final first = tester.getRect(cell(0, 480));
+      expect(tester.getRect(cell(1, 480)).left - first.right, closeTo(AppShape.gapInner, .01));
+      expect(tester.getRect(cell(0, 600)).top - first.bottom, closeTo(AppShape.gapInner, .01));
+      final box = tester.widget<DecoratedBox>(cell(0, 480));
+      expect((box.decoration as BoxDecoration).borderRadius, BorderRadius.circular(AppShape.cornerSmall));
+      await tester.tap(find.text('新建日程'));
+      await tester.pumpAndSettle();
+      expect(find.byType(CustomScheduleDialog), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 

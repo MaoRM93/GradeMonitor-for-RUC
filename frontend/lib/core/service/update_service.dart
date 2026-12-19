@@ -239,9 +239,8 @@ class UpdateService {
   static const String _releasesListApi =
       'https://api.github.com/repos/$repoOwner/$repoName/releases?per_page=100';
 
-  /// 发行状态：'Release' 正式版 / 'Beta' 测试版（主页左下角展示，发布时手动更新）
-  // ignore: constant_identifier_names
-  static const String VerStatus = 'Release';
+  /// 仅在成功取得正式版后更新，网络失败时沿用上次判断。
+  static final isBetaBuild = ValueNotifier<bool>(false);
 
   static const Duration _timeout = Duration(seconds: 20);
   static const int _maxRetries = 3;
@@ -515,6 +514,7 @@ class UpdateService {
           List<Map<String, dynamic>>? fetchedReleases;
           Map<String, dynamic>? data;
 
+          String? stableTag;
           if (allowBeta) {
             final results = await Future.wait<Object?>([
               _fetchPrimaryLatestUpdate().catchError((_) => null),
@@ -534,6 +534,14 @@ class UpdateService {
             if (mergedReleases.isNotEmpty) {
               fetchedReleases = mergedReleases;
             }
+            // 从同一批结果筛选正式版，避免较新的测试包掩盖本机的预发行状态。
+            final stable = _pickBestReleaseCandidate(
+              primary: primary,
+              cnbReleases: cnbList,
+              githubReleases: ghList,
+              allowPrerelease: false,
+            );
+            stableTag = stable?.data['tag_name'] as String?;
             final picked = _pickBestReleaseCandidate(
               primary: primary,
               cnbReleases: cnbList,
@@ -745,6 +753,14 @@ class UpdateService {
             currentReleaseNotes: currentReleaseNotes,
             currentNotesVersion: currentNotesVersion,
           );
+          if (!itemIsPre) {
+            isBetaBuild.value = isPreRelease;
+          } else if (stableTag != null) {
+            isBetaBuild.value = _isNewer(
+              _currentVersion,
+              _displayVersionForTag(stableTag, isPrerelease: false),
+            );
+          }
           if (hasUpdate) {
             _log.info('发现新版本: $latestVersion（当前 $_currentVersion，来源=$source）');
             if (silent) updateFound.value = result;

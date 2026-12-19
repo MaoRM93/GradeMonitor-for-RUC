@@ -379,7 +379,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
         decoration: BoxDecoration(
           borderRadius: AppShape.inner,
           color: selected
-              ? cs.primary.withValues(alpha: .07)
+              ? cs.secondaryContainer
               : Colors.transparent,
         ),
         child: Row(
@@ -810,6 +810,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
     );
 
     return GlassCard(
+      backgroundColor: cs.surfaceContainerHigh,
       padding: const EdgeInsets.all(20),
       child: compact
           ? Column(

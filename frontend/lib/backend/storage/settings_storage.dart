@@ -56,10 +56,11 @@ class SettingsStorage {
     'random_interval_enabled': true,
     'welcome_completed': false,
     'show_welcome_always': false,
-    'schedule_reminder_enabled': false,
+    'schedule_reminder_enabled': true,
     'schedule_reminder_lead_minutes': 20,
     'schedule_reminder_course_enabled': true,
     'schedule_reminder_lecture_enabled': true,
+    'schedule_reminder_activity_enabled': true,
     'schedule_reminder_custom_enabled': true,
     'desktop_widget_enabled': false,
   };

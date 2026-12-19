@@ -24,7 +24,7 @@ class _ReauthPageState extends ConsumerState<ReauthPage> {
     final scheme = Theme.of(context).colorScheme;
     final view = ref.watch(unifiedAuthProvider);
     return Scaffold(
-      backgroundColor: scheme.surface,
+      backgroundColor: scheme.surfaceContainerLowest,
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(

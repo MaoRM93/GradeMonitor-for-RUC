@@ -33,7 +33,7 @@ class _ForceLoginPageState extends State<ForceLoginPage> {
     return PopScope(
       canPop: false,
       child: Scaffold(
-        backgroundColor: scheme.surface,
+        backgroundColor: scheme.surfaceContainerLowest,
         body: SafeArea(
           child: Center(
             child: SingleChildScrollView(

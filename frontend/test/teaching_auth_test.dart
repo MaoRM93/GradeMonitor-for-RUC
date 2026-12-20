@@ -11,8 +11,11 @@ import 'package:grademonitor/backend/utils/http_session.dart';
 class _MockCasSession extends HttpSession {
   _MockCasSession(this._handler);
 
-  final Future<HttpSessionResponse> Function(String url, _MockCasSession session)
-      _handler;
+  final Future<HttpSessionResponse> Function(
+    String url,
+    _MockCasSession session,
+  )
+  _handler;
   final List<String> requestedUrls = <String>[];
 
   @override
@@ -29,16 +32,45 @@ class _MockCasSession extends HttpSession {
 }
 
 void main() {
-  test('仅同账号 CAS 在主动认证后 144 小时内可续期，不开启密码重登', () {
+  test('教务缺少 Cookie 且没有跳转登录页时保留父域 CASTGC 并允许重试', () async {
+    final session = _MockCasSession(
+      (url, _) async => HttpSessionResponse(
+        statusCode: 200,
+        url: url,
+        headers: const {},
+        bodyBytes: Uint8List(0),
+      ),
+    );
+    addTearDown(session.close);
+    session.setCookie('CASTGC', 'active', domain: '.ruc.edu.cn', path: '/cas/');
+    await expectLater(
+      CasLogin.silentRenew(session),
+      throwsA(
+        isA<LoginError>().having((e) => e.kind, 'kind', LoginError.kindNetwork),
+      ),
+    );
+    expect(CasLogin.hasCastgc(session), isTrue);
+  });
+  test('仅同账号 CAS 在主动认证后 168 小时内可续期，不开启密码重登', () {
     final start = DateTime.utc(2026, 1, 1);
     final record = UnifiedAuthRecord(account: 'a', lastActiveAuthUtc: start);
-    final end = start.add(const Duration(hours: 144));
+    final end = start.add(const Duration(hours: 168));
     final before = end.subtract(const Duration(seconds: 1));
     expect(LoginManager.canRenewCas('a', record, nowUtc: before), isTrue);
     expect(LoginManager.canRenewCas('a', record, nowUtc: end), isFalse);
     expect(LoginManager.canRenewCas('b', record, nowUtc: before), isFalse);
-    expect(LoginManager.canRenewCas('a', const UnifiedAuthRecord(account: 'a')), isFalse);
-    expect(LoginManager.canRenewCas('a', record.copyWith(myLoginMode: 'jw'), nowUtc: before), isFalse);
+    expect(
+      LoginManager.canRenewCas('a', const UnifiedAuthRecord(account: 'a')),
+      isFalse,
+    );
+    expect(
+      LoginManager.canRenewCas(
+        'a',
+        record.copyWith(myLoginMode: 'jw'),
+        nowUtc: before,
+      ),
+      isFalse,
+    );
     expect(LoginManager.automaticRenewal, isFalse);
   });
 
@@ -103,45 +135,88 @@ void main() {
     }
   });
 
-  test('CasLogin.silentRenew 清除过期 jw Cookie 并在 callbackAuthorize 停顿后补跳成功', () async {
-    var step = 0;
-    final session = _MockCasSession((url, s) async {
-      // 确认发起 oauthlogin 时旧的失效 jw cookie 已被清除，但 CASTGC 保留
-      expect(s.getCookieDict(domain: 'jw.ruc.edu.cn'), isEmpty);
-      expect(CasLogin.hasCastgc(s), isTrue);
-      step++;
-      if (step == 1 && url == CasLogin.oauthloginEntry) {
+  test(
+    'CasLogin.silentRenew 清除过期 jw Cookie 并在 callbackAuthorize 停顿后补跳成功',
+    () async {
+      var step = 0;
+      final session = _MockCasSession((url, s) async {
+        // 确认发起 oauthlogin 时旧的失效 jw cookie 已被清除，但 CASTGC 保留
+        expect(s.getCookieDict(domain: 'jw.ruc.edu.cn'), isEmpty);
+        expect(CasLogin.hasCastgc(s), isTrue);
+        step++;
+        if (step == 1 && url == CasLogin.oauthloginEntry) {
+          return HttpSessionResponse(
+            statusCode: 200,
+            url:
+                'https://cas.ruc.edu.cn/cas/oauth2.0/callbackAuthorize?ticket=ST-1',
+            headers: const <String, List<String>>{},
+            bodyBytes: Uint8List(0),
+          );
+        }
+        s.setCookie(
+          'SESSION',
+          'new-session',
+          domain: 'jw.ruc.edu.cn',
+          path: '/',
+        );
+        s.setCookie('token', 'new-jwt', domain: 'jw.ruc.edu.cn', path: '/');
+        s.setCookie(
+          'authcode',
+          '2024000001',
+          domain: 'jw.ruc.edu.cn',
+          path: '/',
+        );
         return HttpSessionResponse(
           statusCode: 200,
-          url: 'https://cas.ruc.edu.cn/cas/oauth2.0/callbackAuthorize?ticket=ST-1',
+          url: 'https://jw.ruc.edu.cn/Njw2017/index.html',
           headers: const <String, List<String>>{},
           bodyBytes: Uint8List(0),
         );
-      }
-      s.setCookie('SESSION', 'new-session', domain: 'jw.ruc.edu.cn', path: '/');
-      s.setCookie('token', 'new-jwt', domain: 'jw.ruc.edu.cn', path: '/');
-      s.setCookie('authcode', '2024000001', domain: 'jw.ruc.edu.cn', path: '/');
-      return HttpSessionResponse(
-        statusCode: 200,
-        url: 'https://jw.ruc.edu.cn/Njw2017/index.html',
-        headers: const <String, List<String>>{},
-        bodyBytes: Uint8List(0),
+      });
+      addTearDown(session.close);
+
+      session.setCookie(
+        'CASTGC',
+        'tgt-7d',
+        domain: '.cas.ruc.edu.cn',
+        path: '/cas/',
       );
-    });
-    addTearDown(session.close);
+      session.setCookie(
+        'SESSION',
+        'stale-session',
+        domain: 'jw.ruc.edu.cn',
+        path: '/',
+      );
+      session.setCookie(
+        'token',
+        'stale-jwt',
+        domain: 'jw.ruc.edu.cn',
+        path: '/',
+      );
+      session.setCookie(
+        'authcode',
+        '2024000001',
+        domain: 'jw.ruc.edu.cn',
+        path: '/',
+      );
 
-    session.setCookie('CASTGC', 'tgt-7d', domain: '.cas.ruc.edu.cn', path: '/cas/');
-    session.setCookie('SESSION', 'stale-session', domain: 'jw.ruc.edu.cn', path: '/');
-    session.setCookie('token', 'stale-jwt', domain: 'jw.ruc.edu.cn', path: '/');
-    session.setCookie('authcode', '2024000001', domain: 'jw.ruc.edu.cn', path: '/');
-
-    final ok = await CasLogin.silentRenew(session);
-    expect(ok, isTrue);
-    expect(step, 2);
-    expect(session.requestedUrls, [CasLogin.oauthloginEntry, CasLogin.oauthloginEntry]);
-    expect(session.getCookieDict(domain: 'jw.ruc.edu.cn')['token'], 'new-jwt');
-    expect(session.getCookieDict(domain: 'cas.ruc.edu.cn')['CASTGC'], 'tgt-7d');
-  });
+      final ok = await CasLogin.silentRenew(session);
+      expect(ok, isTrue);
+      expect(step, 2);
+      expect(session.requestedUrls, [
+        CasLogin.oauthloginEntry,
+        CasLogin.oauthloginEntry,
+      ]);
+      expect(
+        session.getCookieDict(domain: 'jw.ruc.edu.cn')['token'],
+        'new-jwt',
+      );
+      expect(
+        session.getCookieDict(domain: 'cas.ruc.edu.cn')['CASTGC'],
+        'tgt-7d',
+      );
+    },
+  );
 
   test('CasLogin.silentRenew 遇到服务端维护或网关时不误判为 CASTGC 失效', () async {
     final maintSession = _MockCasSession((url, s) async {
@@ -153,25 +228,40 @@ void main() {
       );
     });
     addTearDown(maintSession.close);
-    maintSession.setCookie('CASTGC', 'tgt-7d', domain: 'cas.ruc.edu.cn', path: '/cas/');
+    maintSession.setCookie(
+      'CASTGC',
+      'tgt-7d',
+      domain: 'cas.ruc.edu.cn',
+      path: '/cas/',
+    );
 
     await expectLater(
       CasLogin.silentRenew(maintSession),
       throwsA(
-        isA<LoginError>().having((e) => e.kind, 'kind', LoginError.kindMaintenance),
+        isA<LoginError>().having(
+          (e) => e.kind,
+          'kind',
+          LoginError.kindMaintenance,
+        ),
       ),
     );
 
     final expiredSession = _MockCasSession((url, s) async {
       return HttpSessionResponse(
         statusCode: 200,
-        url: 'https://cas.ruc.edu.cn/cas/login?service=https%3A%2F%2Fjw.ruc.edu.cn',
+        url:
+            'https://cas.ruc.edu.cn/cas/login?service=https%3A%2F%2Fjw.ruc.edu.cn',
         headers: const <String, List<String>>{},
         bodyBytes: Uint8List(0),
       );
     });
     addTearDown(expiredSession.close);
-    expiredSession.setCookie('CASTGC', 'tgt-expired', domain: 'cas.ruc.edu.cn', path: '/cas/');
+    expiredSession.setCookie(
+      'CASTGC',
+      'tgt-expired',
+      domain: 'cas.ruc.edu.cn',
+      path: '/cas/',
+    );
 
     expect(await CasLogin.silentRenew(expiredSession), isFalse);
   });

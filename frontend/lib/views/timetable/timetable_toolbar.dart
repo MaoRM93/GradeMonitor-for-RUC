@@ -8,6 +8,7 @@ import '../../backend/service/schedule/unified_schedule_service.dart';
 
 import '../../backend/service/timetable/timetable_models.dart';
 import '../../backend/service/timetable/timetable_time.dart';
+import '../../core/theme/app_theme.dart';
 import '../../providers/timetable_provider.dart';
 
 const BoxConstraints _kCompactIconConstraints = BoxConstraints(minWidth: 32, minHeight: 32);
@@ -386,7 +387,7 @@ class TimetableToolbar extends StatelessWidget {
     if (!context.mounted) return;
     if (result == 'requested') {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('请在桌面确认添加。如未出现弹窗，可长按桌面空白处添加“课表日程”。'),
+        content: Text('请在桌面确认添加。如未出现弹窗，可长按桌面空白处添加“GradeMonitor 日程”。'),
       ));
       return;
     }
@@ -401,7 +402,7 @@ class TimetableToolbar extends StatelessWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('手动添加到桌面'),
-        content: Text('$steps\n找到 GradeMonitor 的“课表日程”，长按拖到桌面空白处。'),
+        content: Text('$steps\n找到“GradeMonitor 日程”，长按拖到桌面空白处。'),
         actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('知道了'))],
       ),
     );
@@ -421,24 +422,32 @@ class TimetableToolbar extends StatelessWidget {
         var selected = state.selectedSemesterId ?? semesters.first.id;
         return StatefulBuilder(
           builder: (context, setState) => AlertDialog(
+            backgroundColor: scheme.surfaceContainerHighest,
+            surfaceTintColor: Colors.transparent,
             title: const Text('选择学期'),
-            contentPadding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
+            contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
             content: SizedBox(
               width: 340,
               height: 380,
-              child: ListView.builder(
+              child: ListView.separated(
                 itemCount: semesters.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 2),
                 itemBuilder: (context, index) {
                   final s = semesters[index];
                   final active = s.id == selected;
-                  return ListTile(
-                    dense: true,
-                    selected: active,
-                    title: Text(s.name),
-                    trailing: active
-                        ? Icon(Icons.check_rounded, size: 18, color: scheme.primary)
-                        : null,
-                    onTap: () => setState(() => selected = s.id),
+                  return Material(
+                    color: active ? scheme.secondaryContainer : scheme.surface,
+                    borderRadius: AppShape.inner,
+                    clipBehavior: Clip.antiAlias,
+                    child: ListTile(
+                      dense: true,
+                      selected: active,
+                      title: Text(s.name),
+                      trailing: active
+                          ? Icon(Icons.check_rounded, size: 18, color: scheme.primary)
+                          : null,
+                      onTap: () => setState(() => selected = s.id),
+                    ),
                   );
                 },
               ),

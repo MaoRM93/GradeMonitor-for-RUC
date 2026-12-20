@@ -187,13 +187,15 @@ class HttpSession {
     }
   }
 
-  void clearCookies({String? domain}) {
+  void clearCookies({String? domain, bool exactDomain = false}) {
     final target = domain?.trim().toLowerCase();
     if (target == null || target.isEmpty) {
       _cookies.clear();
       return;
     }
-    _cookies.removeWhere((c) => _domainMatchesQuery(c.domain, target));
+    _cookies.removeWhere((c) => exactDomain
+      ? c.domain.toLowerCase().replaceFirst(RegExp(r'^\.'), '') == target
+      : _domainMatchesQuery(c.domain, target));
   }
 
   /// 解析并存储单条 Set-Cookie 响应头字符串（符合 RFC 6265）。

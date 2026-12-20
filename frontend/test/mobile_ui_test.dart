@@ -1,3 +1,4 @@
+import 'package:grademonitor/views/welcome/agreement_consent.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:grademonitor/providers/unified_auth_provider.dart';
@@ -129,6 +130,9 @@ void main() {
   setUpAll(() {
     tempDir = Directory.systemTemp.createTempSync('gm_mobile_ui_test_');
     CacheStorage.testDataDirOverride = tempDir.path;
+    AppPrefsStorage.debugFilePath = '${tempDir.path}/mobile_prefs.json';
+    AppPrefsStorage.reload();
+    AgreementConsent.accept();
     UiPrefsService.debugFilePath = '${tempDir.path}/ui_prefs.json';
     SettingsStorage.saveSettings(<String, dynamic>{
       ...SettingsStorage.defaultSettings,
@@ -140,6 +144,8 @@ void main() {
 
   tearDownAll(() {
     CacheStorage.testDataDirOverride = null;
+    AppPrefsStorage.debugFilePath=null;
+    AppPrefsStorage.reload();
     UiPrefsService.debugFilePath = null;
     if (tempDir.existsSync()) {
       tempDir.deleteSync(recursive: true);
@@ -670,6 +676,7 @@ void main() {
       });
       await tester.runAsync(() async {
         AppPrefsStorage.reload();
+        AgreementConsent.accept();
         AppPrefsStorage.write('navigation_destination', 'scheme');
         AppPrefsStorage.write(
           AppPrefsStorage.authMigrationCompletedBuild,
@@ -762,7 +769,7 @@ void main() {
     final genKey = find.byKey(const ValueKey('settings_category_general'));
     final advKey = find.byKey(const ValueKey('settings_category_advanced'));
     expect(find.text('账号与登录'), findsOneWidget);
-    expect(find.text('学号、登录方式、退出登录'), findsOneWidget);
+    expect(find.text('学号、账号验证、退出登录'), findsOneWidget);
     expect(find.text('自动检测'), findsOneWidget);
     expect(find.text('监控内容、监控时间、轮询间隔'), findsOneWidget);
     expect(find.text('显示设置'), findsOneWidget);
@@ -796,18 +803,13 @@ void main() {
     expect(find.text('CAS 统一身份验证'), findsNothing);
     expect(find.text('传统登录'), findsNothing);
     expect(find.byKey(const ValueKey('settings_account_my')), findsOneWidget);
-    expect(find.byKey(const ValueKey('settings_account_v')), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings_account_v')), findsNothing);
     expect(find.text('数智'), findsOneWidget);
-    expect(find.text('微'), findsOneWidget);
+    expect(find.text('微'), findsNothing);
     expect(find.textContaining(RegExp('人大|ruc', caseSensitive: false)), findsNothing);
     expect(
       find.byKey(const ValueKey('settings_account_passwords_shared')),
       findsNothing,
-    );
-    expect(
-      tester.getTopLeft(find.byKey(const ValueKey('settings_account_v'))).dy -
-          tester.getBottomLeft(find.byKey(const ValueKey('settings_account_my'))).dy,
-      closeTo(AppShape.gapInner, 0.01),
     );
     expect(find.byKey(const ValueKey('settings_account_clear_credentials')), findsNothing);
     expect(find.byKey(const ValueKey('settings_account_edit_credentials')), findsNothing);

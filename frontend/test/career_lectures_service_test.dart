@@ -23,6 +23,47 @@ void main() {
   });
   group('职业讲座数据源', () {
     const id = '2132745189015465985';
+    test('列表、翻页和详情读取最新授权，退出后不复用旧令牌', () async {
+      String? token = 'first';
+      final client = FakeCareerClient(
+        onPost: (_, _) async => careerListOk([careerRow(id)]),
+        onGet: (_) async => careerDetailOk(careerRow(id)),
+      );
+      final service = CareerLectureService(client: client, readToken: () async => token);
+      addTearDown(service.close);
+      await service.fetchList();
+      token = 'second';
+      await service.fetchList(current: 2, search: '讲座');
+      await service.fetchDetail(id);
+      token = null;
+      await expectLater(service.fetchList(), throwsA(isA<CareerLectureFailure>()));
+      expect(client.tokens, ['first', 'second', 'second']);
+    });
+
+    test('再次进入必须重新验证，失败清空旧列表且不请求职业接口', () async {
+      var checks = 0;
+      final client = FakeCareerClient(
+        onPost: (_, _) async => careerListOk([careerRow(id)]),
+        onGet: (_) async => careerDetailOk(careerRow(id)),
+      );
+      final service = CareerLectureService(
+        client: client,
+        readToken: () async => ++checks == 1 ? 'first' : null,
+      );
+      final controller = CareerLectureController(service: service);
+      addTearDown(service.close);
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      expect(controller.current.records, isNotEmpty);
+      controller.enter();
+      expect(controller.current.records, isEmpty);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.current.error?.kind, CareerLectureFailureKind.auth);
+      expect(client.posts, hasLength(1));
+      await expectLater(service.fetchDetail(id), throwsA(isA<CareerLectureFailure>()));
+      expect(client.gets, isEmpty);
+    });
+
     test('列表保留字符串 ID、筛选字段和原响应分页，时间按北京时间解析', () async {
       final client = FakeCareerClient(
         onPost: (_, _) async =>

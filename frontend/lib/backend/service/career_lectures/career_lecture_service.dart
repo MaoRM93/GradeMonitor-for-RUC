@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import '../../storage/poster_cache.dart';
 import '../../utils/http_session.dart';
 import '../activities/activity_parser.dart';
+import '../career_practice/career_practice_models.dart';
 import 'career_lecture_models.dart';
 
 enum CareerLectureFailureKind { network, auth, unavailable }
@@ -15,8 +16,10 @@ class CareerLectureFailure implements Exception {
     this.kind, {
     this.statusCode,
     this.timedOut = false,
+    this.accessBlocked = false,
   });
   final bool timedOut;
+  final bool accessBlocked;
   final CareerLectureFailureKind kind;
   final int? statusCode;
 
@@ -38,7 +41,7 @@ abstract class CareerLectureClient {
     Map<String, dynamic> body, {
     String? loginToken,
   });
-  Future<HttpSessionResponse> getJson(Uri uri);
+  Future<HttpSessionResponse> getJson(Uri uri, {String? loginToken});
   Future<Uint8List> getBytes(Uri uri, {int maxBytes = 6 * 1024 * 1024});
   void close();
 }
@@ -88,11 +91,14 @@ class HttpCareerLectureClient implements CareerLectureClient {
   );
 
   @override
-  Future<HttpSessionResponse> getJson(Uri uri) => _session.get(
+  Future<HttpSessionResponse> getJson(Uri uri, {String? loginToken}) => _session.get(
     _check(uri).toString(),
     timeout: timeout,
     allowRedirects: false,
-    headers: const {'Referer': careerLecturesStudentBase},
+    headers: {
+      if (loginToken != null) 'Authorization': 'Bearer $loginToken',
+      'Referer': careerLecturesStudentBase,
+    },
   );
 
   @override
@@ -124,10 +130,35 @@ class HttpCareerLectureClient implements CareerLectureClient {
 }
 
 class CareerLectureService {
-  CareerLectureService({CareerLectureClient? client, this.posterCache = const PosterCache()})
-    : _client = client ?? HttpCareerLectureClient();
+  CareerLectureService({
+    CareerLectureClient? client,
+    this.readToken,
+    this.posterCache = const PosterCache(),
+  }) : _client = client ?? HttpCareerLectureClient() {
+    if (readToken == null && _client is HttpCareerLectureClient) {
+      throw ArgumentError('访问职业平台前必须验证微人大');
+    }
+  }
+  final Future<String?> Function()? readToken;
   final CareerLectureClient _client;
   final PosterCache? posterCache;
+
+  Future<String> verifyAccess() async {
+    try {
+      final token = await readToken?.call();
+      if (token == null || token.isEmpty) {
+        throw const CareerLectureFailure(CareerLectureFailureKind.auth, accessBlocked: true);
+      }
+      return token;
+    } on CareerPracticeFailure catch (failure) {
+      throw CareerLectureFailure(
+        failure.kind == CareerPracticeFailureKind.auth
+            ? CareerLectureFailureKind.auth
+            : CareerLectureFailureKind.network,
+        accessBlocked: true,
+      );
+    }
+  }
 
   static const listUri = '$careerLecturesOrigin/open/api/activity/guiding/list';
   static const detailUri =
@@ -161,11 +192,17 @@ class CareerLectureService {
   }
 
   Future<HttpSessionResponse> _checked(
-    Future<HttpSessionResponse> Function() send,
+    Future<HttpSessionResponse> Function(String?) send,
   ) async {
     // 仅列表查询和详情读取经过这里。短暂超时或网关故障最多补查一次。
     Future<HttpSessionResponse> attempt() =>
-        _request(() => send().timeout(const Duration(seconds: 8)));
+        _request(() async {
+          final token = readToken == null ? null : await verifyAccess();
+          if (_closed) {
+            throw const CareerLectureFailure(CareerLectureFailureKind.unavailable);
+          }
+          return send(token).timeout(const Duration(seconds: 8));
+        });
     HttpSessionResponse r;
     try {
       r = await attempt();
@@ -259,11 +296,10 @@ class CareerLectureService {
     int current = 1,
     int size = 6,
     String search = '',
-    String? loginToken,
   }) async {
     if (current < 1 || size < 1) throw ArgumentError('分页参数必须为正数');
     final r = await _checked(
-      () => _client.postJson(Uri.parse(listUri), <String, dynamic>{
+      (token) => _client.postJson(Uri.parse(listUri), <String, dynamic>{
         'current': current,
         'size': size,
         'search': search.trim(),
@@ -272,7 +308,7 @@ class CareerLectureService {
         'startTime': '',
         'endTime': '',
         'state': '',
-      }, loginToken: loginToken),
+      }, loginToken: token),
     );
     try {
       return parseCareerLectureList(_decode(r));
@@ -285,13 +321,14 @@ class CareerLectureService {
     }
   }
 
-  /// 详情先直接匿名读取；登录/不可用由控制器就地降级，不尝试换取会话。
+  /// 详情与列表共用当前账号的在线验证。
   Future<CareerLecture> fetchDetail(String id) async {
     final clean = id.trim();
     if (clean.isEmpty) throw ArgumentError('活动 ID 不能为空');
     final r = await _checked(
-      () => _client.getJson(
+      (token) => _client.getJson(
         Uri.parse(detailUri).replace(queryParameters: {'id': clean}),
+        loginToken: token,
       ),
     );
     try {
@@ -353,6 +390,8 @@ class CareerLectureService {
     final future = () async {
       try {
         final cached = await posterCache?.read(normalized, maxPosterBytes);
+        if (_closed) return null;
+        if (cached == null && readToken != null) await verifyAccess();
         if (_closed) return null;
         final bytes = cached ?? await _client.getBytes(
           Uri.parse(normalized),

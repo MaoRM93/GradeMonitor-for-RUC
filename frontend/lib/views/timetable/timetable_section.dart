@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import '../../backend/auth/unified_auth_service.dart';
 import '../../widgets/toast_host.dart';
 
 import 'package:flutter/material.dart';
@@ -296,6 +297,10 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
   }
 
   Future<void> _openLectureDetailById(String rawId) async {
+    if(!UnifiedAuthService.instance.careerEnabled.value) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('请前往设置-高级内开启')));
+      return;
+    }
     final lid = rawId.startsWith('lecture-')
         ? rawId.substring('lecture-'.length)
         : rawId;
@@ -310,6 +315,15 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
       }
     }
     if (found == null) return;
+    if (controller.service.readToken != null) {
+      try {
+        await controller.service.verifyAccess();
+      } catch (_) {
+        if (mounted) ToastHost().show('请连接校园网或校园 VPN，并确认微人大已登录');
+        return;
+      }
+      if (!mounted) return;
+    }
     await Navigator.of(context, rootNavigator: isCompactLayout(context)).push(
       MaterialPageRoute<void>(
         builder: (_) => CareerLectureDetailPage(

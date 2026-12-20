@@ -64,6 +64,7 @@ class ScheduleWidgetWindow {
 
   bool RegisterWindowClass();
   void ApplyRoundedCorners();
+  void ApplyBackdrop();
   void ApplyDpiAndSize(UINT dpi);
   void ClampToWorkArea(bool save_position);
   void LoadSavedPosition(int width, int height, int& out_x, int& out_y) const;
@@ -90,7 +91,7 @@ class ScheduleWidgetWindow {
   HWND hwnd_ = nullptr;
   HWND main_hwnd_ = nullptr;
   UINT dpi_ = 96;
-  bool using_win10_rgn_ = false;
+  bool backdrop_enabled_ = false;
 
   ScheduleWidgetSnapshot snapshot_;
   std::vector<ScheduleWidgetItem> visible_items_;

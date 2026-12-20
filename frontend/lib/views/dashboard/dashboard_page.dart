@@ -23,6 +23,7 @@ import '../timetable/timetable_section.dart';
 import '../scheme/scheme_core.dart';
 import '../../providers/grades_provider.dart';
 import '../../providers/settings_provider.dart';
+import '../../providers/unified_auth_provider.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../widgets/android_keep_alive_guide.dart';
 import '../../widgets/course_guide_dialog.dart';
@@ -487,8 +488,8 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                         ],
                       ),
                     ),
-                  if (!viewOnly) ...[
-                    // 第二条：最新动态卡（固定高度，不跳动）。
+                  if (!viewOnly || ref.watch(unifiedAuthProvider.select((view) => view.showVExpiry)))
+                    // 第二条：最新动态或微账号失效提示。
                     FeatureGate(
                       flag: FeatureGateService.flag1003LatestCard,
                       child: Column(
@@ -503,6 +504,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                         ],
                       ),
                     ),
+                  if (!viewOnly) ...[
                     // 第三条：默认课表，经典模式下回退五张统计卡。
                     if (showTimetable)
                       if (compact)
@@ -902,6 +904,24 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     final cs = Theme.of(context).colorScheme;
     final settings = ref.read(settingsProvider);
     final tinyColor = cs.onSurface.withValues(alpha: .42);
+
+    if (ref.watch(unifiedAuthProvider.select((view) => view.showVExpiry))) {
+      return GlassCard(
+        borderRadius: embeddedTimetableCardRadius,
+        padding: EdgeInsets.symmetric(horizontal: compact ? 16 : 22, vertical: 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('您的微账号登录似乎已经失效', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              '这可能会影响您使用职业讲座相关功能。请您在校园网下前往设置-账号与登录重新登录。',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+            ),
+          ],
+        ),
+      );
+    }
 
     final pool = _historyPool();
     final filtered = _filterHistory(pool);

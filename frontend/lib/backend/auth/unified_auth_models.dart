@@ -330,19 +330,19 @@ String maskAccount(String account) {
   return '${trimmed.substring(0, 4)}${'*' * (trimmed.length - 4)}';
 }
 
-/// 认证生命周期策略（六天统一重新认证）。
+/// 认证生命周期策略（七天统一重新认证）。
 ///
-/// 以数智人大**实际登录成功时间**为基准，按真实经过时长计算 144 小时，
+/// 以数智人大**实际登录成功时间**为基准，按真实经过时长计算 168 小时，
 /// 避免按自然日做减法导致认证时间提前。
 class AuthPolicy {
   AuthPolicy._();
 
-  /// 重新认证周期：6 天 = 144 小时。
-  static const Duration reauthInterval = Duration(hours: 144);
+  /// 重新认证周期：7 天 = 168 小时。
+  static const Duration reauthInterval = Duration(days: 7);
 
-  /// 强制重新登录迁移版本号（从 138 版本起，无论全新安装还是增量更新，
-  /// 都必须清空旧登录状态并完整重新走一次账号/双密码/双验证码登录流程）。
-  static const int requiredAuthMigrationBuild = 138;
+  /// 强制重新登录迁移版本号（从 148 版本起，无论全新安装还是增量更新，
+  /// 都必须清空旧登录状态并完整重新走一次职业功能选择及数智登录流程）。
+  static const int requiredAuthMigrationBuild = 148;
 
   /// 预计凭据有效期（约 7 天），仅用于文案说明。
   static const Duration credentialLifetime = Duration(days: 7);
@@ -449,6 +449,7 @@ class UnifiedLoginResult {
 
   /// 是否两个平台都成功。
   bool get allOk => my.ok && v.ok;
+  bool get teachingCommitted => my.ok;
 
   /// 是否至少一个平台成功（仅用于展示错误）。
   bool get anyOk => my.ok || v.ok;
@@ -458,7 +459,8 @@ class UnifiedLoginResult {
       <PlatformLoginResult>[my, v].where((r) => !r.ok).toList();
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-    'success': allOk,
+    'success': teachingCommitted,
+    'teaching_committed': teachingCommitted,
     'partial': anyOk && !allOk,
     'my': my.toJson(),
     'v': v.toJson(),
@@ -476,6 +478,7 @@ class UnifiedAuthRecord {
     this.passwordsShared = true,
     this.lastActiveAuthUtc,
     this.mySessionSaved = false,
+    this.careerEnabled = false,
     this.vSessionSaved = false,
     this.careerAuthorized = false,
     this.lastReminderCycle,
@@ -488,13 +491,14 @@ class UnifiedAuthRecord {
   final bool passwordsShared;
   final DateTime? lastActiveAuthUtc;
   final bool mySessionSaved;
+  final bool careerEnabled;
   final bool vSessionSaved;
   final bool careerAuthorized;
 
   /// 已提醒过的认证周期标识（ISO8601 的 lastActiveAuthUtc），用于去重。
   final String? lastReminderCycle;
 
-  /// 最近一次重新登录提醒的时间（UTC），用于“每天最多一次”。
+  /// 最近一次重新登录提醒的时间（UTC），用于区分两次到期前提醒。
   final DateTime? lastReminderUtc;
 
   /// 旧版本凭据是否已完成迁移。
@@ -516,6 +520,7 @@ class UnifiedAuthRecord {
     bool? passwordsShared,
     DateTime? lastActiveAuthUtc,
     bool? mySessionSaved,
+    bool? careerEnabled,
     bool? vSessionSaved,
     bool? careerAuthorized,
     String? lastReminderCycle,
@@ -532,6 +537,7 @@ class UnifiedAuthRecord {
           ? null
           : (lastActiveAuthUtc ?? this.lastActiveAuthUtc),
       mySessionSaved: mySessionSaved ?? this.mySessionSaved,
+      careerEnabled: careerEnabled ?? this.careerEnabled,
       vSessionSaved: vSessionSaved ?? this.vSessionSaved,
       careerAuthorized: careerAuthorized ?? this.careerAuthorized,
       lastReminderCycle: clearLastReminder
@@ -550,6 +556,7 @@ class UnifiedAuthRecord {
     'passwords_shared': passwordsShared,
     'last_active_auth_utc': lastActiveAuthUtc?.toUtc().toIso8601String(),
     'my_session_saved': mySessionSaved,
+    'career_enabled': careerEnabled,
     'v_session_saved': vSessionSaved,
     'career_authorized': careerAuthorized,
     'last_reminder_cycle': lastReminderCycle,
@@ -569,6 +576,7 @@ class UnifiedAuthRecord {
       passwordsShared: json['passwords_shared'] != false,
       lastActiveAuthUtc: parse(json['last_active_auth_utc']),
       mySessionSaved: json['my_session_saved'] == true,
+      careerEnabled: json['career_enabled'] == true,
       vSessionSaved: json['v_session_saved'] == true,
       careerAuthorized: json['career_authorized'] == true,
       lastReminderCycle: json['last_reminder_cycle']?.toString(),

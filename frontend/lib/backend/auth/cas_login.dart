@@ -300,7 +300,7 @@ class CasLogin {
     // 先清除旧的 jw 域 Cookie，避免：
     // 1) 携带失效 SESSION 访问 oauthlogin 干扰跳转；
     // 2) 续期失败时把残留旧 Cookie 当作“已齐全”而误判成功。
-    session.clearCookies(domain: 'jw.ruc.edu.cn');
+    session.clearCookies(domain: 'jw.ruc.edu.cn', exactDomain:true);
 
     Future<HttpSessionResponse> fetchStep(String url) async {
       try {
@@ -386,7 +386,8 @@ class CasLogin {
     }
 
     _logger.info('静默续期未成功（缺少 $missing）');
-    return false;
+    if (resp.url.contains('/cas/login')) return false;
+    throw LoginError(LoginError.kindNetwork, '教务会话暂未建立，请稍后重试');
   }
 
   /// `CASTGC` 的过期时间戳提示（无则返回 `null`）。

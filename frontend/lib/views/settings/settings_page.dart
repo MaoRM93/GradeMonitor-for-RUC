@@ -7,7 +7,9 @@ import '../../backend/storage/feature_gates_storage.dart';
 import '../../backend/storage/app_prefs_storage.dart';
 import '../../backend/storage/settings_storage.dart';
 import 'dart:async';
-import 'dart:convert';
+import '../auth/v_reauth_dialog.dart';
+import '../auth/career_choice.dart';
+import '../../backend/auth/unified_auth_service.dart';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
@@ -56,33 +58,11 @@ class SettingsPage extends ConsumerStatefulWidget {
 class _SettingsPageState extends ConsumerState<SettingsPage> {
   final _log = AppLogger('settings_ui');
 
-  // 表单控制器
-  final _usernameCtrl = TextEditingController();
-  final _passwordCtrl = TextEditingController();
-  bool _hidePassword = true;
-  bool _rememberMe = false;
-  bool _isLoggingIn = false;
-
-  /// 后端是否已保存密码（仅用于提示文案，前端不再持有明文）
-  bool _hasSavedPassword = false;
-
   /// 账号状态由教务认证中心驱动。
   /// 已登录时账号区只展示学号与“退出登录”，不再展示密码输入框；
   /// 退出后回退成登录表单，供用户重新登录。
   bool _loggedIn = false;
   bool _isLoggingOut = false;
-
-  // 登录入口与验证码（与欢迎向导一致）
-  List<LoginMode> _loginModes = const [];
-  String _loginMode = 'cas';
-  bool _modeNeedsCaptcha = false;
-  bool _captchaRequiredByServer = false;
-  final _captchaCtrl = TextEditingController();
-  String _captchaId = '';
-  String _captchaImage = '';
-  bool _captchaLoading = false;
-
-  bool get _showCaptcha => _modeNeedsCaptcha || _captchaRequiredByServer;
 
   /// 工作模式：full（自动检查 + 推送 + 查看与管理）/ view（仅查看与管理）
   String _workMode = 'full';
@@ -157,7 +137,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     } finally {
       if (mounted) {
         setState(() => _checkingAuth = false);
-        if (!_loggedIn && _loginModes.isNotEmpty) _syncModeCaptcha();
       }
     }
   }
@@ -218,9 +197,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 
   void _onAuth() {
-    if (!mounted || !_loaded || _isLoggingIn || _isLoggingOut) return;
+    if (!mounted || !_loaded || _isLoggingOut) return;
     final status = TeachingAuth.state.value;
-    final before = _loggedIn;
     setState(() {
       _loggedIn = switch (status) {
         AuthState.authenticated => true,
@@ -230,7 +208,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         _ => false,
       };
     });
-    if (before && !_loggedIn) _syncModeCaptcha();
   }
 
   String get _authMessage => switch (TeachingAuth.state.value) {
@@ -259,13 +236,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       fallback: false,
     );
     final s = ref.read(settingsProvider);
-    _usernameCtrl.text = s.username;
-    // 后端不再回传密码（安全存储），输入框留空；
-    // 已保存密码时用 hint 提示"留空则保持原密码"。
-    _passwordCtrl.text = '';
-    _hasSavedPassword = s.hasPassword;
-    _rememberMe = s.rememberMe;
-    _hidePassword = true;
     _loggedIn =
         s.username.isNotEmpty &&
         (s.hasPassword || TeachingAuth.state.value == AuthState.authenticated);
@@ -299,7 +269,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _autoStart = s.autoStart;
     _showMenubarIcon = s.showMenubarIcon;
     _hideUnknownCourses = s.hideUnknownCourses;
-    _loginMode = s.loginMode;
     _workMode = s.workMode;
     _loaded = true;
     setState(() {});
@@ -315,9 +284,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       );
     }
 
-    // 登录入口列表与验证码：失败不阻塞设置页
     if (_checkingAuth) unawaited(_checkAuth());
-    _loadLoginModes();
 
     if (!s.showMenubarIcon) {
       await TrayService().destroy();
@@ -440,204 +407,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
   // ── 账号区 ──
 
-  /// 未登录（刚退出登录、或凭据缺失）：显示登录表单
-  Widget _buildLoginForm(ColorScheme colorScheme) {
-    return Column(
-      children: [
-        // 登录入口选择（教务系统 / CAS / 传统）
-        if (_loginModes.isNotEmpty)
-          Row(
-            children: [
-              Text(
-                '登录入口',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: colorScheme.onSurface.withValues(alpha: .6),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: DropdownButton<String>(
-                  value: _loginMode,
-                  isExpanded: true,
-                  dropdownColor: AppShape.overlayFill(colorScheme),
-                  elevation: 8,
-                  borderRadius: AppShape.inner,
-                  underline: const SizedBox(),
-                  items: _loginModes
-                      .map(
-                        (m) => DropdownMenuItem(
-                          value: m.id,
-                          child: Text(
-                            m.needsCaptcha ? '${m.name}（需验证码）' : m.name,
-                            style: const TextStyle(fontSize: 13),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: _onLoginModeChanged,
-                ),
-              ),
-            ],
-          ),
-        if (_loginModes.isNotEmpty) const SizedBox(height: 8),
-        TextField(
-          controller: _usernameCtrl,
-          decoration: const InputDecoration(
-            labelText: '学号',
-            hintText: '输入教务系统学号',
-            prefixIcon: Icon(Icons.badge_rounded, size: 20),
-          ),
-        ),
-        const SizedBox(height: 14),
-        TextField(
-          controller: _passwordCtrl,
-          obscureText: _hidePassword,
-          style: _hidePassword ? const TextStyle(letterSpacing: -1.2) : null,
-          keyboardType: TextInputType.visiblePassword,
-          enableSuggestions: false,
-          autocorrect: false,
-          enableIMEPersonalizedLearning: false,
-          inputFormatters: [
-            FilteringTextInputFormatter.allow(RegExp(r'[\x00-\x7F]')),
-          ],
-          decoration: InputDecoration(
-            labelText: '密码',
-            hintText: _hasSavedPassword
-                ? '已保存密码（留空则保持不变）'
-                : '输入教务系统密码（仅英文/数字/符号）',
-            labelStyle: const TextStyle(letterSpacing: 0),
-            floatingLabelStyle: const TextStyle(letterSpacing: 0),
-            hintStyle: const TextStyle(letterSpacing: 0),
-            prefixIcon: const Icon(Icons.key_rounded, size: 20),
-            suffixIcon: IconButton(
-              icon: Icon(
-                _hidePassword
-                    ? Icons.visibility_off_rounded
-                    : Icons.visibility_rounded,
-                size: 20,
-              ),
-              onPressed: () => setState(() => _hidePassword = !_hidePassword),
-            ),
-          ),
-        ),
-        if (_showCaptcha) ...[
-          const SizedBox(height: 14),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _captchaCtrl,
-                  keyboardType: TextInputType.visiblePassword,
-                  enableSuggestions: false,
-                  autocorrect: false,
-                  inputFormatters: [
-                    FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9]')),
-                  ],
-                  onChanged: (_) => setState(() {}),
-                  decoration: const InputDecoration(
-                    labelText: '验证码',
-                    hintText: '请输入验证码',
-                    counterText: '',
-                    prefixIcon: Icon(Icons.verified_rounded, size: 20),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              InkWell(
-                borderRadius: AppShape.inner,
-                onTap: _captchaLoading ? null : _refreshCaptcha,
-                child: Container(
-                  width: 116,
-                  height: 46,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    borderRadius: AppShape.inner,
-                    color: Colors.white,
-                  ),
-                  child: _captchaLoading
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : _captchaImage.isEmpty
-                      ? Text(
-                          '点击获取',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: colorScheme.onSurface.withValues(alpha: .55),
-                          ),
-                        )
-                      : Image.memory(
-                          base64Decode(
-                            _captchaImage.contains(',')
-                                ? _captchaImage.split(',').last
-                                : _captchaImage,
-                          ),
-                          width: 108,
-                          height: 42,
-                          fit: BoxFit.contain,
-                          gaplessPlayback: true,
-                        ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Text(
-              '看不清？点击图片刷新验证码',
-              style: TextStyle(
-                fontSize: 11.5,
-                color: colorScheme.onSurface.withValues(alpha: .5),
-              ),
-            ),
-          ),
-        ],
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Checkbox(
-              value: _rememberMe,
-              onChanged: (v) => setState(() => _rememberMe = v ?? false),
-            ),
-            GestureDetector(
-              onTap: () => setState(() => _rememberMe = !_rememberMe),
-              child: Text(
-                '记住密码',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: colorScheme.onSurface.withValues(alpha: .6),
-                ),
-              ),
-            ),
-            const Spacer(),
-            FilledButton.icon(
-              onPressed: _isLoggingIn ? null : _testLogin,
-              icon: _isLoggingIn
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(Icons.login_rounded, size: 18),
-              label: Text(
-                _isLoggingIn ? '验证中...' : (_rememberMe ? '登录并保存' : '登录'),
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
   /// 退出登录：后端停监控 + 清除凭据 + 重置欢迎标记，前端切回欢迎向导
   Future<void> _logout() async {
     final confirmed = await showDialog<bool>(
@@ -668,10 +437,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       _log.info('已退出登录');
 
       // 同步前端状态：清空学号与密码标记，避免界面仍显示旧学号
-      _usernameCtrl.text = '';
-      _passwordCtrl.text = '';
-      _hasSavedPassword = false;
-      _rememberMe = false;
       final notifier = ref.read(settingsProvider.notifier);
       final current = ref.read(settingsProvider);
       await notifier.saveSettings(
@@ -953,153 +718,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     setState(() => _checkBetaUpdates = value);
   }
 
-  String _shortLoginModeLabel(String mode) => switch (mode) {
-    'cas' => 'CAS',
-    'jw' => '教务',
-    'vruc' => '传统',
-    _ => mode.toUpperCase(),
-  };
-
-  String _fullLoginModeLabel(String mode) => switch (mode) {
-    'cas' => 'CAS 统一身份验证',
-    'jw' => '教务系统',
-    'vruc' => '传统登录',
-    _ => mode,
-  };
-
   void _onHideUnknownChanged(bool v) {
     _hideUnknownCourses = v;
     setState(() {});
     _saveSettings({'hide_unknown_courses': v});
-  }
-
-  /// 加载登录入口列表，并按当前入口决定是否预取验证码
-  Future<void> _loadLoginModes() async {
-    final modes = await ref.read(settingsProvider.notifier).fetchLoginModes();
-    if (!mounted) return;
-    var selected = _loginMode;
-    if (modes.isNotEmpty && !modes.any((m) => m.id == selected)) {
-      selected = modes
-          .firstWhere((m) => m.recommended, orElse: () => modes.first)
-          .id;
-    }
-    setState(() {
-      _loginModes = modes;
-      _loginMode = selected;
-      _syncModeCaptcha();
-    });
-  }
-
-  /// 入口变化后同步验证码状态
-  void _syncModeCaptcha() {
-    final hit = _loginModes.where((m) => m.id == _loginMode);
-    _modeNeedsCaptcha = hit.isNotEmpty && hit.first.needsCaptcha;
-    if (_showCaptcha && !_loggedIn) {
-      _refreshCaptcha();
-    } else {
-      _captchaId = '';
-      _captchaImage = '';
-      _captchaCtrl.clear();
-    }
-  }
-
-  void _onLoginModeChanged(String? id) {
-    if (id == null || id == _loginMode) return;
-    setState(() {
-      _loginMode = id;
-      _captchaRequiredByServer = false;
-      _syncModeCaptcha();
-    });
-  }
-
-  /// 拉取新验证码
-  Future<void> _refreshCaptcha() async {
-    if (_checkingAuth || _captchaLoading || _loggedIn) return;
-    final requestedMode = _loginMode;
-    setState(() => _captchaLoading = true);
-    final result = await ref
-        .read(settingsProvider.notifier)
-        .fetchLoginCaptcha(_loginMode);
-    if (!mounted) return;
-    if (requestedMode != _loginMode || _loggedIn) {
-      setState(() => _captchaLoading = false);
-      if (!_loggedIn && _showCaptcha) _refreshCaptcha();
-      return;
-    }
-    setState(() {
-      _captchaLoading = false;
-      if (result != null) {
-        _captchaId = result.$1;
-        _captchaImage = result.$2;
-        _captchaCtrl.clear();
-      } else {
-        _captchaId = '';
-        _captchaImage = '';
-      }
-    });
-  }
-
-  Future<void> _testLogin() async {
-    setState(() {
-      _isLoggingIn = true;
-    });
-    final result = await ref
-        .read(settingsProvider.notifier)
-        .login(
-          _usernameCtrl.text.trim(),
-          _passwordCtrl.text,
-          mode: _loginMode,
-          captcha: _captchaCtrl.text.trim(),
-          captchaId: _captchaId,
-          rememberMe: _rememberMe,
-        );
-    // 后端要求验证码（教务系统风控）：补出输入框并取码
-    if (!result.success && result.captchaRequired && !_showCaptcha) {
-      if (mounted) {
-        setState(() {
-          _captchaRequiredByServer = true;
-          _syncModeCaptcha();
-        });
-      }
-    } else if (!result.success && _showCaptcha) {
-      _refreshCaptcha();
-    }
-    if (!mounted) return;
-    if (result.success) {
-      final notifier = ref.read(settingsProvider.notifier);
-      final current = ref.read(settingsProvider);
-      final updated = current.copyWith(
-        username: _usernameCtrl.text.trim(),
-        // 密码已由 login() 直接写入后端安全存储；此处不再回传，
-        // 避免设置对象（密码为空）覆盖掉刚保存的凭据。
-        hasPassword: _rememberMe,
-        rememberMe: _rememberMe,
-        loginMode: _loginMode,
-        autoMonitorEnabled: _autoMonitor,
-        rankMonitorEnabled: _rankMonitor,
-        intervalSeconds: _intervalValue.toInt(),
-        startTime: _formatTime(_startTime),
-        endTime: _formatTime(_endTime),
-        notifyMode: _notifyMode,
-        autoStart: _autoStart,
-        showMenubarIcon: _showMenubarIcon,
-        hideUnknownCourses: _hideUnknownCourses,
-      );
-      await notifier.saveSettings(updated);
-      if (!mounted) return;
-      // 登录成功后账号区切换成“学号 + 退出登录”，并清空密码输入框
-      _passwordCtrl.text = '';
-      _hasSavedPassword = _rememberMe;
-    }
-
-    if (mounted) {
-      ToastHost().show(result.message);
-    }
-
-    setState(() {
-      _isLoggingIn = false;
-      if (result.success) _loggedIn = true;
-    });
   }
 
   // ── 检查更新 ──
@@ -1165,9 +787,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     FeatureGateService.instance.states.removeListener(_onFeatureGatesChanged);
     OobeTestController.instance.removeListener(_onOobeTestChanged);
     _subPageRev.dispose();
-    _usernameCtrl.dispose();
-    _passwordCtrl.dispose();
-    _captchaCtrl.dispose();
     super.dispose();
   }
 
@@ -1377,7 +996,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     iconBg: colorScheme.primaryContainer,
                     iconFg: colorScheme.onPrimaryContainer,
                     title: '账号与登录',
-                    subtitle: '学号、登录方式、退出登录',
+                    subtitle: '学号、账号验证、退出登录',
                     onTap: () => _openSubPage(
                       title: '账号与登录',
                       builder: _buildAccountSubPage,
@@ -1537,236 +1156,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       loggedIn: _loggedIn,
       onLogout: _isLoggingOut ? null : _logout,
       onAuthChanged: () => unawaited(_checkAuth()),
-      onOpenDeveloperLogin: () => _showSwitchChannelDialog(
-        const LoginMode(
-          id: 'cas',
-          name: 'CAS 统一身份验证',
-          description: '开发者诊断：保留旧登录入口',
-          needsCaptcha: true,
-          recommended: true,
-        ),
-      ),
     );
-  }
-
-  Future<void> _showSwitchChannelDialog(LoginMode target) async {
-    final passCtrl = TextEditingController();
-    final capCtrl = TextEditingController();
-    var hidePass = true;
-    var switching = false;
-    var needsCaptcha = target.needsCaptcha;
-    var capLoading = false;
-    var capId = '';
-    var capImage = '';
-    var errText = '';
-
-    Future<void> loadCaptcha(StateSetter setDialogState) async {
-      setDialogState(() {
-        capLoading = true;
-        errText = '';
-      });
-      final result = await ref
-          .read(settingsProvider.notifier)
-          .fetchLoginCaptcha(target.id);
-      if (!mounted) return;
-      setDialogState(() {
-        capLoading = false;
-        if (result != null) {
-          capId = result.$1;
-          capImage = result.$2;
-        }
-      });
-    }
-
-    var initialized = false;
-    try {
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            if (!initialized) {
-              initialized = true;
-              if (needsCaptcha) {
-                Future.microtask(() => loadCaptcha(setDialogState));
-              }
-            }
-            final scheme = Theme.of(ctx).colorScheme;
-            return AlertDialog(
-              title: Text('切换至${_shortLoginModeLabel(target.id)}登录'),
-              content: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 400),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      '将以学号 ${_usernameCtrl.text.isEmpty ? "当前账号" : _usernameCtrl.text} 通过“${_fullLoginModeLabel(target.id)}”重新建立会话。',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: passCtrl,
-                      obscureText: hidePass,
-                      decoration: InputDecoration(
-                        labelText: '教务密码',
-                        hintText: '请输入密码完成渠道验证',
-                        prefixIcon: const Icon(Icons.key_rounded, size: 18),
-                        suffixIcon: IconButton(
-                          icon: Icon(
-                            hidePass
-                                ? Icons.visibility_off_rounded
-                                : Icons.visibility_rounded,
-                            size: 18,
-                          ),
-                          onPressed: () =>
-                              setDialogState(() => hidePass = !hidePass),
-                        ),
-                      ),
-                    ),
-                    if (needsCaptcha) ...[
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: capCtrl,
-                              decoration: const InputDecoration(
-                                labelText: '验证码',
-                                hintText: '请输入验证码',
-                                prefixIcon: Icon(
-                                  Icons.verified_rounded,
-                                  size: 18,
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          InkWell(
-                            borderRadius: AppShape.inner,
-                            onTap: capLoading
-                                ? null
-                                : () => loadCaptcha(setDialogState),
-                            child: Container(
-                              width: 108,
-                              height: 44,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                borderRadius: AppShape.inner,
-                                color: Colors.white,
-                              ),
-                              child: capLoading
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : capImage.isEmpty
-                                  ? Text(
-                                      '点击获取',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: scheme.onSurface.withValues(
-                                          alpha: .55,
-                                        ),
-                                      ),
-                                    )
-                                  : Image.memory(
-                                      base64Decode(
-                                        capImage.contains(',')
-                                            ? capImage.split(',').last
-                                            : capImage,
-                                      ),
-                                      width: 100,
-                                      height: 40,
-                                      fit: BoxFit.contain,
-                                    ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                    if (errText.isNotEmpty) ...[
-                      const SizedBox(height: 10),
-                      Text(
-                        errText,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: AppTheme.error,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: switching ? null : () => Navigator.of(ctx).pop(),
-                  child: const Text('取消'),
-                ),
-                FilledButton(
-                  onPressed: switching
-                      ? null
-                      : () async {
-                          final pass = passCtrl.text;
-                          if (pass.isEmpty) {
-                            setDialogState(() => errText = '请输入教务密码');
-                            return;
-                          }
-                          setDialogState(() {
-                            switching = true;
-                            errText = '';
-                          });
-                          final result = await ref
-                              .read(settingsProvider.notifier)
-                              .login(
-                                _usernameCtrl.text.trim(),
-                                pass,
-                                mode: target.id,
-                                captcha: capCtrl.text.trim(),
-                                captchaId: capId,
-                                rememberMe: _rememberMe,
-                              );
-                          if (!ctx.mounted) return;
-                          if (result.success) {
-                            if (mounted) {
-                              setState(() {
-                                _loginMode = target.id;
-                                _hasSavedPassword = _rememberMe;
-                              });
-                              ToastHost().show(
-                                '已切换至${_shortLoginModeLabel(target.id)}渠道',
-                              );
-                            }
-                            Navigator.of(ctx).pop();
-                            return;
-                          }
-                          setDialogState(() {
-                            switching = false;
-                            errText = result.message;
-                            if (result.captchaRequired && !needsCaptcha) {
-                              needsCaptcha = true;
-                            }
-                          });
-                          if (needsCaptcha) {
-                            unawaited(loadCaptcha(setDialogState));
-                          }
-                        },
-                  child: Text(switching ? '切换中…' : '确认切换'),
-                ),
-              ],
-            );
-          },
-        ),
-      );
-    } finally {
-      passCtrl.dispose();
-      capCtrl.dispose();
-    }
   }
 
   Widget _buildNotificationsSubPage(BuildContext context) {
@@ -2425,6 +1815,22 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         const SizedBox(height: 12),
         _SegmentedSettingsGroup(
           children: [
+            ValueListenableBuilder<bool>(
+              valueListenable: UnifiedAuthService.instance.careerEnabled,
+              builder: (ctx, enabled, _) => _SettingsToggleItem(
+                title: '职业规划讲座',
+                subtitle: careerWarning,
+                value: enabled,
+                onChanged: (on) async {
+                  if (on) {
+                    await showVReauthDialog(ctx, ref, enabling: true);
+                  } else {
+                    await UnifiedAuthService.instance.disableCareer();
+                    if (mounted) await ref.read(unifiedAuthProvider.notifier).refresh();
+                  }
+                },
+              ),
+            ),
             _SettingsToggleItem(
               title: '经典概览',
               subtitle: '首页优先显示成绩统计卡片',
@@ -3853,13 +3259,11 @@ class _UnifiedAccountSettings extends ConsumerStatefulWidget {
     required this.loggedIn,
     required this.onLogout,
     required this.onAuthChanged,
-    required this.onOpenDeveloperLogin,
   });
 
   final bool loggedIn;
   final Future<void> Function()? onLogout;
   final VoidCallback onAuthChanged;
-  final VoidCallback onOpenDeveloperLogin;
 
   @override
   ConsumerState<_UnifiedAccountSettings> createState() =>
@@ -3917,7 +3321,7 @@ class _UnifiedAccountSettingsState
 
     final expiredPlatforms = [
       if (my.needsAttention || my.state == 'signedOut') '数智',
-      if (v.needsAttention || v.state == 'signedOut') '微',
+      if (UnifiedAuthService.instance.careerEnabled.value && (v.needsAttention || v.state == 'signedOut')) '微',
     ].join('、');
     final careerLabel = view.careerAuthorized
         ? '已授权'
@@ -3993,7 +3397,7 @@ class _UnifiedAccountSettingsState
                   : '去登录',
               onAction: () => requestAuthDeepLink(const AuthDeepLinkTarget(route:'reauth')),
             ),
-            _AccountStatusRow(
+            if (UnifiedAuthService.instance.careerEnabled.value) _AccountStatusRow(
               key: const ValueKey('settings_account_v'),
               title: '微',
               stateText: v.offline ? '登录状态待确认' : v.label,
@@ -4003,7 +3407,7 @@ class _UnifiedAccountSettingsState
               actionLabel: v.authenticated || v.needsAttention || v.sessionSaved
                   ? '重新验证'
                   : '去登录',
-              onAction: () => requestAuthDeepLink(const AuthDeepLinkTarget(route:'reauth')),
+              onAction: () => showVReauthDialog(context, ref),
             ),
             if (!view.secureStorageAvailable)
               const _SettingsNoteRow(

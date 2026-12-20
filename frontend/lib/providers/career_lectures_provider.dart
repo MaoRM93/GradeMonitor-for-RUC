@@ -3,12 +3,15 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../backend/auth/unified_auth_service.dart';
 import '../backend/service/career_lectures/career_lecture_models.dart';
 import '../backend/service/career_lectures/career_lecture_service.dart';
 
 /// 全局仅提供客户端；构造时不发请求，也不读取学务/教务账号或令牌。
 final careerLectureServiceProvider = Provider<CareerLectureService>((ref) {
-  final service = CareerLectureService();
+  final service = CareerLectureService(
+    readToken: UnifiedAuthService.instance.career.currentToken,
+  );
   ref.onDispose(service.close);
   return service;
 });
@@ -89,6 +92,13 @@ class CareerLectureController extends StateNotifier<CareerLectureState> {
     _listenable.notifyChanged();
   }
 
+  void enter() {
+    if (service.readToken == null) return ensureLoaded();
+    _started = true;
+    _emit(CareerLectureState(keyword: state.keyword, loading: true));
+    unawaited(_firstPage());
+  }
+
   void ensureLoaded() {
     if (_started) {
       if (!state.busy &&
@@ -115,11 +125,11 @@ class CareerLectureController extends StateNotifier<CareerLectureState> {
     unawaited(_firstPage());
   }
 
-  Future<void> retry({String? loginToken}) {
+  Future<void> retry() {
     if (state.moreLoadFailed && state.hasMore && state.page > 0) {
-      return loadMore(loginToken: loginToken);
+      return loadMore();
     }
-    return _firstPage(loginToken: loginToken);
+    return _firstPage();
   }
 
   Future<void> refresh() async {
@@ -128,7 +138,7 @@ class CareerLectureController extends StateNotifier<CareerLectureState> {
     await _firstPage();
   }
 
-  Future<void> _firstPage({String? loginToken}) async {
+  Future<void> _firstPage() async {
     final epoch = ++_epoch;
     final keyword = state.keyword;
     final keepData = state.records.isNotEmpty;
@@ -147,7 +157,6 @@ class CareerLectureController extends StateNotifier<CareerLectureState> {
         current: 1,
         size: pageSize,
         search: keyword,
-        loginToken: loginToken,
       );
       if (_disposed || epoch != _epoch) return;
       final seen = <String>{};
@@ -167,6 +176,10 @@ class CareerLectureController extends StateNotifier<CareerLectureState> {
       unawaited(service.preloadPosters(rows.map((r) => r.posterUrl)));
     } on CareerLectureFailure catch (failure) {
       if (_disposed || epoch != _epoch) return;
+      if (service.readToken != null) {
+        _emit(CareerLectureState(keyword: state.keyword, error: failure));
+        return;
+      }
       _emit(
         CareerLectureState(
           records: keepData ? state.records : const [],
@@ -194,7 +207,7 @@ class CareerLectureController extends StateNotifier<CareerLectureState> {
     }
   }
 
-  Future<void> loadMore({String? loginToken}) async {
+  Future<void> loadMore() async {
     if (state.busy || !state.hasMore || state.page == 0) return;
     final epoch = _epoch;
     final keyword = state.keyword;
@@ -211,7 +224,6 @@ class CareerLectureController extends StateNotifier<CareerLectureState> {
         current: next,
         size: pageSize,
         search: keyword,
-        loginToken: loginToken,
       );
       if (_disposed || epoch != _epoch) return;
       final seen = state.records.map((r) => r.id).toSet();
@@ -234,6 +246,10 @@ class CareerLectureController extends StateNotifier<CareerLectureState> {
       unawaited(service.preloadPosters(result.records.map((r) => r.posterUrl)));
     } on CareerLectureFailure catch (failure) {
       if (_disposed || epoch != _epoch) return;
+      if (service.readToken != null) {
+        _emit(CareerLectureState(keyword: state.keyword, error: failure));
+        return;
+      }
       _emit(
         CareerLectureState(
           records: state.records,

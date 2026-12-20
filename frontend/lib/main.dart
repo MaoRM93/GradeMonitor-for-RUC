@@ -114,7 +114,7 @@ void main() async {
   final log = AppLogger('main');
   await CacheStorage.initializeAcademicCache();
 
-  // 138 版本起的一次性强制重新登录清理（全新安装与增量更新均执行一次）：
+  // 148 版本起的一次性强制重新登录清理（全新安装与增量更新均执行一次）：
   // 清除全部旧登录状态与保存凭据，绝不删除成绩、排名、课表与常规设置。
   await ForceReloginMigration.runIfNeeded();
 

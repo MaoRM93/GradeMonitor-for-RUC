@@ -211,7 +211,7 @@ class LegacyAuthMigration {
   }
 }
 
-/// 138 版本起的一次性强制重新登录迁移。
+/// 148 版本起的一次性强制重新登录迁移。
 ///
 /// - 对全新安装与增量更新均生效：只要 [AppPrefsStorage.authMigrationClearedBuild]
 ///   低于 [AuthPolicy.requiredAuthMigrationBuild]，立即清除全部旧登录状态、

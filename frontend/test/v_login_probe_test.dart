@@ -21,9 +21,18 @@ class _Session extends HttpSession {
     int maxRedirects = 15,
   }) async {
     urls.add(url);
-    if (allowRedirects || urls.length > 2)
+    if (url.endsWith('/me')) {
+      return HttpSessionResponse(
+        statusCode: html.isEmpty ? 503 : 200,
+        url: url,
+        headers: const {},
+        bodyBytes: Uint8List.fromList(utf8.encode(html)),
+      );
+    }
+    final hop = urls.where((u) => !u.endsWith('/me')).length;
+    if (allowRedirects || hop > 2)
       throw StateError('unexpected request');
-    final next = urls.length == 1
+    final next = hop == 1
         ? 'https://v.ruc.edu.cn/oauth2/authorize'
         : target;
     return HttpSessionResponse(
@@ -39,6 +48,25 @@ class _Session extends HttpSession {
 
 void main() {
   const callback = 'https://career.ruc.edu.cn/oauth/callback';
+  test('职业访问先探测微人大，不可用时不访问职业平台', () async {
+    final session = _Session(null, '');
+    addTearDown(session.close);
+    expect(await VLogin.probeForCareer(session), PlatformAuthState.serverUnavailable);
+    expect(session.urls, ['https://v.ruc.edu.cn/me']);
+  });
+  test('微人大个人页可达后仍须确认 OAuth 身份', () async {
+    for (final valid in [true, false]) {
+      final session = _Session(valid ? '$callback?code=test' : '/auth/login', 'page');
+      addTearDown(session.close);
+      expect(await VLogin.probeForCareer(session),
+          valid ? PlatformAuthState.authenticated : PlatformAuthState.sessionExpired);
+      expect(session.urls, [
+        'https://v.ruc.edu.cn/me',
+        'https://career.ruc.edu.cn/oauth/authorization',
+        'https://v.ruc.edu.cn/oauth2/authorize',
+      ]);
+    }
+  });
   for (final (target, html, expected) in [
     ('$callback?code=test', '', PlatformAuthState.authenticated),
     ('/auth/login', '', PlatformAuthState.sessionExpired),

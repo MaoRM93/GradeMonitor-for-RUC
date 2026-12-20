@@ -1,12 +1,6 @@
-/// 统一重新登录提醒调度。
-///
-/// 设计要点：
-/// - 以 [AuthPolicy] 的 144 小时周期为准，只在**到期**后提醒。
-/// - 首次到期立即提醒；长期未处理时最多每天白天提醒一次。
-/// - 不引入秒级/分钟级常驻轮询：应用内只用一个指向“下次到期时间”的定时器，
-///   并在启动、恢复前台、后台任务开始前做一次状态校验。
-/// - 退出登录 / 切换账号时取消全部提醒。
 library;
+
+import '../storage/app_prefs_storage.dart';
 
 import 'dart:async';
 import '../../core/service/nav_signal.dart';
@@ -31,14 +25,10 @@ class AuthReminderService {
 
   static final AuthReminderService instance = AuthReminderService();
 
-  static const String reauthTitle = '校园账号需要重新登录';
-  static const String reauthBody = '认证已到期，成绩、排名、课表及讲座监控已暂停。点击重新登录，完成验证码后恢复监控。';
-  static const String vExpiredTitle = '微账号登录已失效';
-  static const String vExpiredBody = '请重新登录微账号，以继续使用职业实践相关服务。';
-
-  /// 白天提醒的时间窗（本地时间，含起点不含终点）。
-  static const int daytimeStartHour = 9;
-  static const int daytimeEndHour = 22;
+  static const reauthTitle = '数智人大登录即将到期';
+  static const reauthBody = '登录满 7 天后将暂停监控，请前往设置重新登录数智人大。';
+  static const _hours = [144, 156];
+  static String _key(int slot) => 'scheduled_auth_reminder_$slot';
 
   final UnifiedAuthService _auth;
   final NotificationService _notifications;
@@ -46,7 +36,6 @@ class AuthReminderService {
 
   Timer? _dueTimer;
   bool _notifiedThisSession = false;
-  String? _scheduledCycle;
 
   /// 可注入的时钟（测试用）。
   DateTime Function() clock = DateTime.now;
@@ -64,49 +53,56 @@ class AuthReminderService {
       if (deliverOverride == null) await _notifications.cancelAuth();
     } catch (_) {}
     final record = _auth.loadRecord();
-    final due = record.nextReauthUtc;
-    _scheduledCycle = null;
-    if (deliverOverride == null &&
-        due != null &&
-        await _notifications.scheduleAuth(due, reauthTitle, reauthBody))
-      _scheduledCycle = record.cycleId;
+    final last = record.lastActiveAuthUtc;
+    if (last == null || deliverOverride != null) return;
+    for (var i = 0; i < _hours.length; i++) {
+      final due = last.add(Duration(hours: _hours[i]));
+      if (await _notifications.scheduleAuth(
+        due,
+        reauthTitle,
+        reauthBody,
+        slot: i,
+      )) {
+        AppPrefsStorage.write(_key(i), record.cycleId);
+      }
+    }
   }
 
-  /// 启动 / 恢复前台 / 后台任务开始前的统一校验。
-  ///
-  /// [allowNotify] 为 false 时只刷新状态不投递通知（例如后台静默检查）。
   Future<AuthCheckResult> check({bool allowNotify = true}) async {
     final record = _auth.loadRecord();
     final now = clock().toUtc();
-    if (record.account.isEmpty || record.lastActiveAuthUtc == null) {
-      return AuthCheckResult.none;
+    final last = record.lastActiveAuthUtc;
+    if (record.account.isEmpty || last == null) return AuthCheckResult.none;
+    if (AuthPolicy.isReauthDue(last, nowUtc: now)) {
+      // 启动时由导航层判断，运行中由本周期的计时器或恢复检查触发一次。
+      if (_dueTimer != null) {
+        dispose();
+        requestAuthDeepLink(const AuthDeepLinkTarget(route: 'reauth'));
+      }
+      return AuthCheckResult.due;
     }
-    if (!AuthPolicy.isReauthDue(record.lastActiveAuthUtc, nowUtc: now)) {
-      _reschedule();
+    _reschedule();
+    final slot = _hours.lastIndexWhere(
+      (h) => now.difference(last).inHours >= h,
+    );
+    if (!allowNotify || slot < 0) return AuthCheckResult.ok;
+    final due = last.add(Duration(hours: _hours[slot]));
+    if (record.lastReminderCycle == record.cycleId &&
+        record.lastReminderUtc?.isBefore(due) == false)
       return AuthCheckResult.ok;
-    }
-
-    if (allowNotify && _shouldNotify(record, now)) {
-      await _notifyReauth(record, now);
-      return AuthCheckResult.notified;
-    }
-    return AuthCheckResult.due;
-  }
-
-  /// 微人大单独失效时的提醒（每个失效周期只提示一次）。
-  Future<void> notifyVSessionExpired({required String account}) async {
-    final record = _auth.loadRecord();
-    final now = clock().toUtc();
-    final cycle = 'v-expired:${now.toIso8601String().substring(0, 10)}';
-    if (record.lastReminderCycle == cycle) return;
-    await _deliver(
-      title: vExpiredTitle,
-      body: vExpiredBody,
-      payload: 'grademonitor://auth?route=reauth&platform=v',
-    );
     _auth.saveRecord(
-      record.copyWith(lastReminderCycle: cycle, lastReminderUtc: now),
+      record.copyWith(lastReminderCycle: record.cycleId, lastReminderUtc: now),
     );
+    if (deliverOverride != null ||
+        AppPrefsStorage.read(_key(slot)) != record.cycleId) {
+      await _deliver(
+        title: reauthTitle,
+        body: reauthBody,
+        payload: NotificationService.reminderPayload,
+      );
+    }
+    _notifiedThisSession = true;
+    return AuthCheckResult.notified;
   }
 
   /// 退出登录 / 切换账号：取消全部认证提醒。
@@ -127,43 +123,6 @@ class AuthReminderService {
   }
 
   // ------------------------------------------------------------------ 内部
-
-  bool _shouldNotify(UnifiedAuthRecord record, DateTime nowUtc) {
-    final cycleId = record.cycleId;
-    if (cycleId == null) return false;
-    // 同一认证周期首次到期只提醒一次。
-    if (record.lastReminderCycle != cycleId) {
-      return true;
-    }
-    final last = record.lastReminderUtc;
-    if (last == null) return _isDaytime(nowUtc);
-    // 后续最多每天提醒一次。
-    return nowUtc.difference(last) >= const Duration(hours: 24) &&
-        _isDaytime(nowUtc);
-  }
-
-  bool _isDaytime(DateTime nowUtc) {
-    final local = nowUtc.toLocal();
-    return local.hour >= daytimeStartHour && local.hour < daytimeEndHour;
-  }
-
-  Future<void> _notifyReauth(UnifiedAuthRecord record, DateTime nowUtc) async {
-    if (_scheduledCycle != record.cycleId ||
-        record.lastReminderCycle == record.cycleId)
-      await _deliver(
-        title: reauthTitle,
-        body: reauthBody,
-        payload: 'grademonitor://auth?route=reauth',
-      );
-    if (_auth.loadRecord().cycleId != record.cycleId) return;
-    _notifiedThisSession = true;
-    _auth.saveRecord(
-      record.copyWith(
-        lastReminderCycle: record.cycleId,
-        lastReminderUtc: nowUtc,
-      ),
-    );
-  }
 
   Future<void> _deliver({
     required String title,
@@ -195,11 +154,10 @@ class AuthReminderService {
     final last = record.lastActiveAuthUtc;
     if (last == null) return;
     final now = clock().toUtc();
-    var target = AuthPolicy.nextReauthAt(last);
-    if (record.lastReminderCycle == record.cycleId &&
-        record.lastReminderUtc != null) {
-      target = record.lastReminderUtc!.add(const Duration(hours: 24));
-    }
+    final target = [
+      ..._hours.map((h) => last.add(Duration(hours: h))),
+      AuthPolicy.nextReauthAt(last),
+    ].firstWhere((t) => t.isAfter(now), orElse: () => now);
     if (!target.isAfter(now)) {
       // 已到期：交给 check() 在下一个安全时机处理，避免在这里递归提醒。
       return;
@@ -207,9 +165,7 @@ class AuthReminderService {
     final delay = target.difference(now);
     if (delay > const Duration(days: 30)) return;
     _dueTimer = Timer(delay, () {
-      if (_auth.loadRecord().cycleId == record.cycleId &&
-          UnifiedAuthService.reauthRequired())
-        requestAuthDeepLink(const AuthDeepLinkTarget(route: 'reauth'));
+      if (_auth.loadRecord().cycleId != record.cycleId) return;
       unawaited(check());
     });
   }
@@ -226,7 +182,7 @@ enum AuthCheckResult {
   /// 无需提醒。
   ok,
 
-  /// 已到期，但本次不投递（不在白天 / 已提醒过）。
+  /// 已满七天，需重新登录。
   due,
 
   /// 本次已投递提醒。

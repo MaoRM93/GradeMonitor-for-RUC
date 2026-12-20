@@ -80,7 +80,7 @@ void main() {
         UnifiedAuthRecord(
           account: user,
           mySessionSaved: true,
-          vSessionSaved: true,
+          careerEnabled:true,vSessionSaved: true,
           lastActiveAuthUtc: DateTime.now().toUtc(),
         ),
       );

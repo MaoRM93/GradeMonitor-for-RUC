@@ -758,12 +758,11 @@ class _RequirementCategoryDialogState extends State<_RequirementCategoryDialog> 
     required bool selected,
     required VoidCallback onTap,
   }) {
-    final selectedBg = cs.secondaryContainer;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 1.5),
+      padding: const EdgeInsets.symmetric(vertical: 1),
       child: Material(
-        color: selected ? selectedBg : Colors.transparent,
-        borderRadius: BorderRadius.circular(AppShape.cornerSmall),
+        color: selected ? cs.secondaryContainer : cs.surface,
+        borderRadius: AppShape.inner,
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,

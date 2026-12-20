@@ -17,28 +17,13 @@ import '../../providers/settings_provider.dart';
 import '../../providers/unified_auth_provider.dart';
 import '../../backend/auth/unified_auth_service.dart';
 import '../auth/unified_login_card.dart';
+import '../auth/career_choice.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import '../../widgets/toast_host.dart';
 import '../../widgets/window_controls.dart';
 
-const _termsText = '''
-# 免责声明
-
-1. 本程序为个人开发项目，与任何学校、教育机构或教务系统运营方无关，**非官方软件**。
-2. 本程序仅用于辅助用户查询个人成绩信息，使用过程中产生的账号异常、数据泄露、校规违反等风险，由用户自行承担。
-3. 开发者不保证程序持续可用、无故障运行，不对因软件使用、系统环境变化或第三方服务异常造成的损失承担责任。
-4. 开发者承诺**不收集、不上传、不存储**用户账号密码及成绩数据，相关信息仅在用户设备本地处理。
-5. 用户应妥善保管账号信息，积极参与教评，并确保使用行为符合学校管理规定及相关法律法规。
-
-# 用户使用协议
-
-1. 用户下载、安装或使用本程序，即视为同意本协议全部内容。
-2. 本程序仅限个人学习、研究及技术交流使用，**禁止用于商业用途或未经授权的传播**。
-3. 用户不得利用本程序进行任何形式的服务器攻击、漏洞利用、数据爬取、恶意访问或其他影响学校计算机系统正常运行的行为。
-4. 严禁通过降低查询间隔、批量账号运行、高频请求等方式增加教务系统服务器负担。
-5. 用户因违规使用本程序造成的一切后果，由用户自行承担；开发者有权停止提供相关支持。
-6. 如不同意上述条款，请立即停止使用并彻底删除本程序。
-''';
+import '../oobe/content/oobe_terms.dart';
+import 'agreement_consent.dart';
 
 enum _WelcomePageMotion { idle, exiting, entering }
 
@@ -47,13 +32,14 @@ const Color _disagreeRed = Color(0xFFB04A46);
 
 /// 全窗口欢迎向导（iPhone 激活式）：占满主窗口，一页一页顺序设置。
 ///
-/// 页面序列：0 欢迎 → 1 法律性声明 → 2 账号登录 → 3 监控设置
-/// → 4 通知设置 → 5 选择主题 → 6 完成设置。
+/// 欢迎、协议、职业讲座选择和账号登录之后进入偏好设置。
 /// 完成后通过 [onCompleted] 通知宿主切回主界面。
 ///
 /// 布局约定：内容组整体水平居中，组内元素一律左对齐。
 class WelcomeFlow extends ConsumerStatefulWidget {
-  const WelcomeFlow({super.key, required this.onCompleted});
+  const WelcomeFlow({super.key, required this.onCompleted, this.agreementOnly = false});
+
+  final bool agreementOnly;
 
   final VoidCallback onCompleted;
 
@@ -73,11 +59,13 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         // SingleTickerProviderStateMixin 只允许一个 ticker，会直接断言失败。
         with
         TickerProviderStateMixin {
-  // 页面序列：0 欢迎 → 1 法律性声明 → 2 选择登录入口 → 3 账号登录
+  // 页面序列：0 欢迎 → 1 法律性声明 → 2 选择是否开启职业规划讲座 → 3 账号登录
   // → 4 选择功能（工作模式）→ 5 监控设置 → 6 通知设置
   // → 7 保留后台运行（Android 完整模式专用）→ 8 主题选择 → 9 完成
   static const int _pIntro = 0;
   static const int _pAgreement = 1;
+  static const int _pCareer = 2;
+  bool _career = false;
   static const int _pAccount = 3;
   static const int _pWorkMode = 4;
   static const int _pMonitor = 5;
@@ -102,9 +90,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
 
   // ---- 账号页 ----
   //
-  // 认证方式统一由 UnifiedLoginCard 承担：一个学号、一套或两套密码、
-  // 两套独立验证码、一个登录按钮。引导流程不再让普通用户选择
-  // “教务直连 / CAS / 传统登录”，旧的入口选择只保留在开发者调试里。
+  // 默认仅登录 CAS，职业讲座按需增加微人大认证。
   bool _rememberMe = true;
   String _loginMode = 'cas';
   final bool _verifying = false;
@@ -142,6 +128,12 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
   @override
   void initState() {
     super.initState();
+    if (widget.agreementOnly) {
+      _page = _pAgreement;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _startCountdown();
+      });
+    }
     _ambientController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 5200),
@@ -166,7 +158,8 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
       });
     });
 
-    // Flag-1040~1045 决定引导流程里哪些步骤仍然存在。
+    // 协议固定显示，其他可选步骤由功能开关决定。
+    if (widget.agreementOnly) return;
     // 开关拉取是异步的：先按"全开"渲染，回来后若当前步骤已被下线再跳到下一步。
     FeatureGateService.instance.ensureLoaded().then((_) {
       if (!mounted || _stepEnabled(_page)) return;
@@ -181,9 +174,9 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
   bool _stepEnabled(int page) {
     switch (page) {
       case _pAgreement:
-        return featureEnabled(FeatureGateService.flag1040Agreement);
+        return true;
       case _pAccount:
-        return featureEnabled(FeatureGateService.flag1042Account);
+        return true;
       case _pWorkMode:
         return true;
       case _pMonitor:
@@ -257,6 +250,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
       _page = page;
       _pageMotion = _WelcomePageMotion.entering;
     });
+    if (page == _pAgreement) _startCountdown();
     if (page == _pAccount) _loadUnifiedAuthState();
 
     await _pageMotionController.animateTo(
@@ -277,8 +271,13 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
   }
 
   void _startCountdown() {
+    _countdownTimer?.cancel();
+    if (_countdown <= 0) return;
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!mounted) return;
+      if (!mounted || _page != _pAgreement) return;
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+      if (ModalRoute.of(context)?.isCurrent == false) return;
       setState(() {
         _countdown--;
         if (_countdown <= 0) t.cancel();
@@ -288,8 +287,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
 
   /// 从总欢迎页进入顺序设置：此刻才开始协议阅读倒计时
   void _startFromIntro() {
-    _goto(_nextEnabled(_pIntro) ?? _pAgreement);
-    _startCountdown();
+    _goto(_pAgreement);
   }
 
   void _back() {
@@ -342,6 +340,8 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
       case _pAgreement:
         // 倒计时提醒仅出现在按钮内部
         return _countdown > 0 ? '请再阅读 $_countdown 秒' : '同意';
+      case _pCareer:
+        return '下一步';
       case _pAccount:
         return _verifying ? '正在验证...' : '下一步';
       case _pWorkMode:
@@ -386,12 +386,23 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         _startFromIntro();
         break;
       case _pAgreement:
-        // 下一步：跳过被功能组下线的步骤，并补齐目标页的进入副作用
+        if (!_agreed || _countdown > 0) return;
+        if (!AgreementConsent.accept()) {
+          ToastHost().show('无法保存协议同意记录，请检查存储空间后重试');
+          return;
+        }
+        if (widget.agreementOnly) {
+          widget.onCompleted();
+          return;
+        }
+        _advance();
+        break;
+      case _pCareer:
         _advance();
         break;
       case _pAccount:
         // 登录动作由统一登录卡片完成；这里只负责放行到下一步。
-        if (!_mySignedIn || !_vSessionActive) {
+        if (!_mySignedIn) {
           ToastHost().show('请先完成校园账号登录');
           return;
         }
@@ -433,7 +444,6 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
     final current = ref.read(settingsProvider);
     final updated = current.copyWith(
       username: _usernameCtrl.text.trim(),
-      // Flag-1042 被关闭时账号页会被跳过，不能伪造“已有密码”状态。
       hasPassword: _rememberMe && _usernameCtrl.text.trim().isNotEmpty,
       // 与本次登录使用的持久化选项保持一致
       rememberMe: _rememberMe,
@@ -576,7 +586,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
 
   Widget _buildBackRow(ColorScheme cs) {
     final compact = isCompactLayout(context);
-    final showBack = _page != _pIntro;
+    final showBack = !widget.agreementOnly && _page != _pIntro;
     return Align(
       alignment: Alignment.centerLeft,
       child: Padding(
@@ -814,6 +824,14 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         return _buildIntroPage(cs);
       case _pAgreement:
         return _buildAgreementPage(cs);
+      case _pCareer:
+        return _contentGroup(440, SingleChildScrollView(
+          padding: EdgeInsets.symmetric(horizontal: _hPad),
+          child: CareerChoice(value: _career, onChanged: (v) => setState(() {
+            _career = v;
+            _mySignedIn = false;
+          })),
+        ));
       case _pAccount:
         return _buildAccountPage(cs);
       case _pWorkMode:
@@ -972,7 +990,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
   /// 协议正文：按 Markdown 排版（标题分级、段落、列表、加粗、链接）
   Widget _buildTermsParagraphs(ColorScheme cs) {
     return MarkdownBody(
-      data: _termsText,
+      data: oobeTermsText,
       softLineBreak: true,
       styleSheet: _termsMdStyle(cs),
     );
@@ -1042,7 +1060,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
             _pageHeader(
               cs,
               Icons.balance_outlined,
-              '这是一份法律性声明',
+              widget.agreementOnly ? '使用协议有更新' : '用户使用协议与免责声明',
               null,
               inkShift: 5.3,
             ),
@@ -1104,7 +1122,8 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
     final view = ref.read(unifiedAuthProvider);
     setState(() {
       _vSessionActive = view.vSignedIn;
-      _mySignedIn = view.mySignedIn && view.vSignedIn && !view.needsReauth;
+      _mySignedIn = view.mySignedIn && !view.needsReauth &&
+          UnifiedAuthService.instance.careerEnabled.value == _career;
       if (_usernameCtrl.text.trim().isEmpty && view.account.isNotEmpty) {
         _usernameCtrl.text = view.account;
       }
@@ -1114,7 +1133,6 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
   /// 统一登录成功后：记录账号与持久化选项。
   void _onUnifiedLoginSuccess(UnifiedLoginOutcome outcome, bool allOk) {
     if (!mounted) return;
-    final view = ref.read(unifiedAuthProvider);
     setState(() {
       if (outcome.myOk) {
         _mySignedIn = true;
@@ -1126,7 +1144,8 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
         }
       }
       _loginMode = 'cas';
-      _vSessionActive = outcome.vOk || view.vSignedIn;
+      _career = outcome.vOk;
+      _vSessionActive = outcome.vOk;
       _usernameCtrl.text = UnifiedAuthService.instance.loadRecord().account;
     });
     if (outcome.myOk) {
@@ -1151,6 +1170,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
             _pageHeader(cs, Icons.person_outline, '账户', null, inkShift: 10.4),
             const SizedBox(height: 18),
             UnifiedLoginCard(
+              includeCareer: _career,
               initialAccount: _usernameCtrl.text,
               vSessionActive: _vSessionActive,
               compact: true,

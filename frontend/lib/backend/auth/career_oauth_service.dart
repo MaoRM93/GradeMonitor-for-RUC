@@ -127,6 +127,8 @@ class CareerOAuthService implements CareerSessionProvider {
   CareerCredential? _token;
   VSessionCredential? _vSession;
   bool _loaded = false;
+  Future<void>? _loading;
+  int _revision = 0;
 
   /// 最近一次已知的授权状态，供界面展示。
   PlatformAuthState state = PlatformAuthState.signedOut;
@@ -134,13 +136,21 @@ class CareerOAuthService implements CareerSessionProvider {
   /// 从安全存储加载（幂等）。
   Future<void> load({bool force = false}) async {
     if (_loaded && !force) return;
-    _loaded = true;
-    _token = CareerCredential.fromJsonString(
+    await (_loading ??= _readSavedSession().whenComplete(() => _loading = null));
+  }
+
+  Future<void> _readSavedSession() async {
+    final revision = _revision;
+    final token = CareerCredential.fromJsonString(
       await _backend.readSecret(tokenSecretName),
     );
-    _vSession = VSessionCredential.fromJsonString(
+    final identity = VSessionCredential.fromJsonString(
       await _backend.readSecret(sessionSecretName),
     );
+    if (_revision != revision) return;
+    _loaded = true;
+    _token = token;
+    _vSession = identity;
     state = _token?.isUsable == true
         ? PlatformAuthState.authenticated
         : PlatformAuthState.signedOut;
@@ -154,6 +164,7 @@ class CareerOAuthService implements CareerSessionProvider {
         record.account == settings['username'] &&
         record.account == account &&
         account == vAccount &&
+        record.careerEnabled &&
         record.mySessionSaved &&
         record.vSessionSaved &&
         !AuthPolicy.isReauthDue(record.lastActiveAuthUtc);
@@ -169,6 +180,7 @@ class CareerOAuthService implements CareerSessionProvider {
     Map<String, String>? cookies,
   }) async {
     final now = DateTime.now().toUtc();
+    _revision++;
     _token = CareerCredential(account: account, token: token, savedAtUtc: now);
     state = PlatformAuthState.authenticated;
     _loaded = true;
@@ -189,6 +201,7 @@ class CareerOAuthService implements CareerSessionProvider {
     required Map<String, String> cookies,
   }) async {
     if (cookies.isEmpty) return;
+    _revision++;
     _vSession = VSessionCredential(
       account: account,
       cookies: Map<String, String>.from(cookies),
@@ -206,6 +219,7 @@ class CareerOAuthService implements CareerSessionProvider {
 
   /// 清除职业平台授权（不动微人大会话）。
   Future<void> clearAuthorization() async {
+    _revision++;
     _token = null;
     state = PlatformAuthState.signedOut;
     await _backend.deleteSecret(tokenSecretName);
@@ -213,6 +227,7 @@ class CareerOAuthService implements CareerSessionProvider {
 
   /// 退出登录 / 切换账号时彻底清理。
   Future<void> clearAll() async {
+    _revision++;
     _token = null;
     _vSession = null;
     _loaded = true;
@@ -223,20 +238,51 @@ class CareerOAuthService implements CareerSessionProvider {
 
   @override
   void invalidate() {
+    _revision++;
     _token = null;
     state = PlatformAuthState.authorizationInvalid;
     // 失效令牌立即从安全存储移除，避免后续写操作误用。
     unawaited(_backend.deleteSecret(tokenSecretName));
   }
 
-  @override
-  Future<HttpSession> requireSession() async {
+  void Function(String account)? onVExpired;
+
+  Future<String> currentToken() async {
     await load();
-    final token = matchesAccount && hasToken ? _token!.token : '';
-    if (token.isEmpty) {
-      state = PlatformAuthState.authorizationInvalid;
+    final identity = _vSession;
+    final credential = _token;
+    if (identity == null || identity.cookies.isEmpty ||
+        credential == null || !hasToken || !matchesAccount) {
       throw const CareerPracticeFailure(CareerPracticeFailureKind.auth);
     }
+    final session = VLogin.newSession();
+    try {
+      identity.cookies.forEach((name, value) {
+        session.setCookie(name, value, domain: VLogin.vHost, path: '/', secure: true);
+      });
+      final result = await VLogin.probeForCareer(session);
+      if (result == PlatformAuthState.sessionExpired) {
+        if (identical(identity, _vSession) && identical(credential, _token)) {
+          onVExpired?.call(identity.account);
+        }
+        throw const CareerPracticeFailure(CareerPracticeFailureKind.auth);
+      }
+      if (result != PlatformAuthState.authenticated) {
+        throw const CareerPracticeFailure(CareerPracticeFailureKind.network);
+      }
+      if (!identical(identity, _vSession) || !identical(credential, _token) ||
+          !hasToken || !matchesAccount) {
+        throw const CareerPracticeFailure(CareerPracticeFailureKind.auth);
+      }
+      return credential.token;
+    } finally {
+      session.close();
+    }
+  }
+
+  @override
+  Future<HttpSession> requireSession() async {
+    final token = await currentToken();
     return authorizedSession(token);
   }
 
@@ -254,10 +300,13 @@ class CareerOAuthService implements CareerSessionProvider {
 
   /// 检查职业平台授权状态（区分授权失效、网络不可用与服务异常）。
   Future<PlatformAuthState> checkStatus() async {
-    await load();
-    final token = matchesAccount && hasToken ? _token!.token : '';
-    if (token.isEmpty) {
-      state = PlatformAuthState.authorizationInvalid;
+    final String token;
+    try {
+      token = await currentToken();
+    } on CareerPracticeFailure catch (failure) {
+      state = failure.kind == CareerPracticeFailureKind.network
+          ? PlatformAuthState.networkUnavailable
+          : PlatformAuthState.authorizationInvalid;
       return state;
     }
     final session = authorizedSession(token);

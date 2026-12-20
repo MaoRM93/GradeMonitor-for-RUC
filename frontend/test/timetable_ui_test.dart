@@ -807,6 +807,44 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('选择学期的选项独立着色，确认后才切换', (tester) async {
+      String? result;
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: TimetableToolbar(
+          compact: true,
+          state: TimetableState(
+            selectedSemesterId: 'a',
+            semesters: const [
+              Semester(id: 'a', name: '秋季学期'),
+              Semester(id: 'b', name: '春季学期'),
+            ],
+          ),
+          onSelectSemester: (value) => result = value,
+          onPreviousWeek: () {},
+          onNextWeek: () {},
+          onToday: () {},
+          onRefresh: () {},
+        )),
+      ));
+      await tester.tap(find.byTooltip('选择学期'));
+      await tester.pumpAndSettle();
+      final tiles = find.byType(ListTile);
+      final cs = Theme.of(tester.element(tiles.first)).colorScheme;
+      Color? fill(int index) => tester.widget<Material>(
+        find.ancestor(of: tiles.at(index), matching: find.byType(Material)).first,
+      ).color;
+      expect(fill(0), cs.secondaryContainer);
+      expect(fill(1), cs.surface);
+      await tester.tap(tiles.last);
+      await tester.pumpAndSettle();
+      expect(fill(0), cs.surface);
+      expect(fill(1), cs.secondaryContainer);
+      expect(result, isNull);
+      await tester.tap(find.text('确定'));
+      await tester.pumpAndSettle();
+      expect(result, 'b');
+    });
+
     testWidgets('选择学期默认隐藏寒暑假学期，开启设置开关后恢复显示', (tester) async {
       AppPrefsStorage.debugFilePath = p.join(Directory.systemTemp.path, 'tt_vac_prefs_${pid}.json');
       AppPrefsStorage.reload();

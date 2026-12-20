@@ -210,6 +210,8 @@ class ApiClient {
 
   /// 统一登录：一次提交同时驱动两个平台。
   Future<Response> unifiedLogin({
+    bool includeCareer = false,
+    bool renewCasOnly = false,
     required String username,
     required String password,
     String? vPassword,
@@ -220,6 +222,7 @@ class ApiClient {
   }) async {
     return _raiseOnError(
       await dio.post(ApiPath.unifiedLogin, data: {
+        'include_career': includeCareer, 'renew_cas_only': renewCasOnly,
         'username': username,
         'password': password,
         if (!passwordsShared) 'v_password': vPassword ?? '',
@@ -231,7 +234,7 @@ class ApiClient {
     );
   }
 
-  /// 六天周期到点后的统一重新认证（只重新认证数智人大）。
+  /// 七天周期到点后的统一重新认证（只重新认证数智人大）。
   Future<Response> unifiedReauth({
     required String password,
     String myCaptcha = '',
@@ -248,12 +251,14 @@ class ApiClient {
 
   /// 单独重新认证某个平台（设置页“重新验证”）。
   Future<Response> reauthPlatform({
+    required String username,
     required String platform,
     required String password,
     String captcha = '',
   }) async {
     return _raiseOnError(
       await dio.post(ApiPath.unifiedPlatform, data: {
+        'username': username,
         'platform': platform,
         'password': password,
         'captcha': captcha,

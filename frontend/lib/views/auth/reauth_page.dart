@@ -6,7 +6,7 @@ import '../../backend/auth/unified_auth_service.dart';
 import '../../providers/unified_auth_provider.dart';
 import 'unified_login_card.dart';
 
-/// 六天周期到期后的统一重新认证页。
+/// 七天周期到期后的统一重新认证页。
 class ReauthPage extends ConsumerStatefulWidget {
   const ReauthPage({super.key, required this.onCompleted});
 
@@ -43,7 +43,7 @@ class _ReauthPageState extends ConsumerState<ReauthPage> {
                   vSessionActive: view.vSignedIn,
                   compact: true,
                   onSuccess: (outcome, allOk) {
-                    if (allOk) {
+                    if (outcome.canContinue) {
                       widget.onCompleted();
                     }
                   },

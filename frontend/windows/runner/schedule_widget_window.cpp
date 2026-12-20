@@ -10,6 +10,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 // Work around NOMINMAX + GdiplusTypes.h on MSVC.
 namespace Gdiplus {
@@ -29,15 +30,8 @@ constexpr int kLogicalBottomPad = 10;
 constexpr int kLogicalCardHeight = 52;
 constexpr int kLogicalCardGap = 8;
 constexpr int kLogicalCardRadius = 10;
-constexpr int kLogicalWindowRadius = 14;
 constexpr UINT_PTR kRefreshTimerId = 1001;
 
-#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
-#define DWMWA_WINDOW_CORNER_PREFERENCE 33
-#endif
-#ifndef DWMWCP_ROUND
-#define DWMWCP_ROUND 2
-#endif
 #ifndef PBT_APMRESUMEAUTOMATIC
 #define PBT_APMRESUMEAUTOMATIC 0x0012
 #endif
@@ -349,6 +343,7 @@ bool ScheduleWidgetWindow::CreateAndShow() {
     ApplyDpiAndSize(actual_dpi);
   }
   ClampToWorkArea(false);
+  ApplyBackdrop();
   ApplyRoundedCorners();
 
   // Optional isolated WorkerW check (guarded; we keep top-level HWND_BOTTOM
@@ -421,29 +416,71 @@ void ScheduleWidgetWindow::EnforceBottomZOrder() {
 void ScheduleWidgetWindow::ApplyRoundedCorners() {
   if (hwnd_ == nullptr || !::IsWindow(hwnd_)) return;
 
-  DWORD pref = DWMWCP_ROUND;
-  HRESULT hr = ::DwmSetWindowAttribute(
-      hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &pref, sizeof(pref));
-  if (SUCCEEDED(hr)) {
-    if (using_win10_rgn_) {
-      ::SetWindowRgn(hwnd_, nullptr, TRUE);
-      using_win10_rgn_ = false;
-    }
-    return;
-  }
-
-  // Windows 10 fallback: SetWindowRgn with CreateRoundRectRgn.
+  // Match the inner cards exactly, including after a monitor DPI change.
   RECT rc{};
   if (!::GetClientRect(hwnd_, &rc)) return;
-  int r = ScalePx(kLogicalWindowRadius);
-  HRGN rgn = ::CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, r * 2,
+  int r = ScalePx(kLogicalCardRadius);
+  HRGN rgn = ::CreateRoundRectRgn(0, 0, rc.right, rc.bottom, r * 2,
                                   r * 2);
   if (rgn != nullptr) {
     if (::SetWindowRgn(hwnd_, rgn, TRUE) == 0) {
       ::DeleteObject(rgn);
-    } else {
-      using_win10_rgn_ = true;
     }
+  }
+}
+
+namespace {
+// Windows 10 predates the DWM system backdrop attribute. Resolve its
+// optional accent API at runtime and keep the solid fill if unavailable.
+bool SetLegacyBlur(HWND window, bool enable) {
+  struct AccentPolicy {
+    int state;
+    int flags;
+    DWORD color;
+    int animation;
+  } policy{enable ? 3 : 0, 0, 0, 0};  // ACCENT_ENABLE_BLURBEHIND
+  struct AttributeData {
+    int attribute;
+    void* data;
+    SIZE_T size;
+  } data{19, &policy, sizeof(policy)};  // WCA_ACCENT_POLICY
+  const auto proc = ::GetProcAddress(::GetModuleHandleW(L"user32.dll"),
+                                     "SetWindowCompositionAttribute");
+  if (!proc) return false;
+  using Apply = BOOL(WINAPI*)(HWND, AttributeData*);
+  Apply apply = nullptr;
+  static_assert(sizeof(apply) == sizeof(proc));
+  std::memcpy(&apply, &proc, sizeof(apply));
+  return apply(window, &data) != FALSE;
+}
+}  // namespace
+
+void ScheduleWidgetWindow::ApplyBackdrop() {
+  // DWMWA_SYSTEMBACKDROP_TYPE / DWMSBT_TRANSIENTWINDOW (Desktop Acrylic).
+  constexpr DWORD kBackdrop = 38;
+  constexpr DWORD kDarkMode = 20;
+  const BOOL dark = IsDarkThemeActive();
+  ::DwmSetWindowAttribute(hwnd_, kDarkMode, &dark, sizeof(dark));
+  HIGHCONTRASTW contrast{};
+  contrast.cbSize = sizeof(contrast);
+  const bool high_contrast = ::SystemParametersInfoW(
+      SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+      (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
+  DWORD transparency = 1;
+  DWORD size = sizeof(transparency);
+  ::RegGetValueW(HKEY_CURRENT_USER, kPersonalizeRegKey, L"EnableTransparency",
+                 RRF_RT_REG_DWORD, nullptr, &transparency, &size);
+  const bool enabled = !high_contrast && transparency != 0;
+  const int type = enabled ? 3 : 1;
+  const MARGINS frame = {enabled ? -1 : 0, 0, 0, 0};
+  const bool extended = SUCCEEDED(::DwmExtendFrameIntoClientArea(hwnd_, &frame));
+  const HRESULT result =
+      ::DwmSetWindowAttribute(hwnd_, kBackdrop, &type, sizeof(type));
+  const bool applied = SUCCEEDED(result) || SetLegacyBlur(hwnd_, enabled && extended);
+  backdrop_enabled_ = enabled && extended && applied;
+  if (!backdrop_enabled_) {
+    const MARGINS reset{};
+    ::DwmExtendFrameIntoClientArea(hwnd_, &reset);
   }
 }
 
@@ -454,9 +491,7 @@ void ScheduleWidgetWindow::ApplyDpiAndSize(UINT dpi) {
   int height = ScalePx(kLogicalHeight);
   ::SetWindowPos(hwnd_, HWND_BOTTOM, 0, 0, width, height,
                  SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
-  if (using_win10_rgn_) {
-    ApplyRoundedCorners();
-  }
+  ApplyRoundedCorners();
 }
 
 void ScheduleWidgetWindow::LoadSavedPosition(int width, int height, int& out_x,
@@ -703,10 +738,13 @@ void ScheduleWidgetWindow::Paint(HDC hdc, const RECT& client_rect) {
   int height = client_rect.bottom - client_rect.top;
   if (width <= 0 || height <= 0) return;
 
-  Gdiplus::Bitmap offscreen(width, height, PixelFormat32bppPARGB);
+  // Transfer premultiplied BGRA directly to DWM, without flattening alpha.
+  std::vector<BYTE> pixels(static_cast<size_t>(width) * height * 4);
+  Gdiplus::Bitmap offscreen(width, height, width * 4, PixelFormat32bppPARGB,
+                            pixels.data());
   Gdiplus::Graphics g(&offscreen);
   g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-  g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+  g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
   g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
 
   const bool dark = IsDarkThemeActive();
@@ -717,9 +755,7 @@ void ScheduleWidgetWindow::Paint(HDC hdc, const RECT& client_rect) {
   const uint32_t primary_argb =
       dark ? snapshot_.theme.dark_primary : snapshot_.theme.light_primary;
 
-  // Solid surface background (no border, no shadow, no gradient).
-  Gdiplus::SolidBrush bg_brush(ArgbToGdiColor(surface_argb));
-  g.FillRectangle(&bg_brush, 0, 0, width, height);
+  g.Clear(WithAlpha(surface_argb, backdrop_enabled_ ? 125 : 255));
 
   const float h_pad = ScalePxF(static_cast<float>(kLogicalHorizontalPad));
   const float header_h = static_cast<float>(HeaderHeightPx());
@@ -889,8 +925,16 @@ void ScheduleWidgetWindow::Paint(HDC hdc, const RECT& client_rect) {
     }
   }
 
-  Gdiplus::Graphics screen(hdc);
-  screen.DrawImage(&offscreen, 0, 0);
+  g.Flush(Gdiplus::FlushIntentionSync);
+  BITMAPINFO info{};
+  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  info.bmiHeader.biWidth = width;
+  info.bmiHeader.biHeight = -height;
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  info.bmiHeader.biCompression = BI_RGB;
+  ::SetDIBitsToDevice(hdc, 0, 0, width, height, 0, 0, 0, height,
+                      pixels.data(), &info, DIB_RGB_COLORS);
 }
 
 // static
@@ -952,6 +996,9 @@ LRESULT ScheduleWidgetWindow::HandleMessage(HWND hwnd, UINT message,
       return 0;
 
     case WM_SETTINGCHANGE:
+    case WM_DWMCOMPOSITIONCHANGED:
+    case WM_THEMECHANGED:
+      ApplyBackdrop();
       ::InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
 

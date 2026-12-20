@@ -18,7 +18,8 @@ import '../../providers/settings_provider.dart';
 import '../../widgets/section_switch.dart';
 import '../../widgets/toast_host.dart';
 import '../progress/policy_points.dart';
-import '../progress/career_hours.dart' show showCareerLectureLogin;
+import '../auth/v_reauth_dialog.dart';
+import '../../backend/auth/unified_auth_service.dart';
 import '../career_lectures/career_lectures_page.dart';
 import '../career_practice/career_practice_tab.dart';
 import 'activity_card_layout.dart';
@@ -311,6 +312,12 @@ class _ActivityShellState extends ConsumerState<_ActivityShell>
   late ActivityService _service;
   late final CareerLectureController _careerController;
   bool _careerSelected = false;
+  final _careerEnabled = UnifiedAuthService.instance.careerEnabled;
+  void _careerChanged() {
+    if (!mounted) return;
+    setState(() => _careerSelected = false);
+    _activateCareerIfSelected();
+  }
 
   /// 显式开启演示模式时持有的内存演示服务；生产流程永不创建。
   ActivityService? _demoService;
@@ -341,6 +348,7 @@ class _ActivityShellState extends ConsumerState<_ActivityShell>
       initialIndex: widget.initialTab.clamp(0, tabCount - 1),
     );
     _tabs.addListener(_onTabChanged);
+    _careerEnabled.addListener(_careerChanged);
     _careerController = ref.read(careerLectureControllerProvider.notifier);
     ref.listenManual(careerLectureControllerProvider, (_, _) {
       if (mounted) setState(() {});
@@ -377,7 +385,7 @@ class _ActivityShellState extends ConsumerState<_ActivityShell>
     // 首次进入或门禁切换重建页签时，不能在 initState/didUpdateWidget 内改 provider。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _tabs.index != 1) return;
-      _careerController.ensureLoaded();
+      if (_careerEnabled.value) _careerController.enter();
     });
   }
 
@@ -428,6 +436,7 @@ class _ActivityShellState extends ConsumerState<_ActivityShell>
   @override
   void dispose() {
     _tabs.removeListener(_onTabChanged);
+    _careerEnabled.removeListener(_careerChanged);
     _tabs.dispose();
     _localController?.dispose();
     _demoService?.close();
@@ -506,6 +515,7 @@ class _ActivityShellState extends ConsumerState<_ActivityShell>
                       builder: (context, _) {
                         final career = _careerController.current;
                         final active = onCareerTab();
+                        if (active && !_careerEnabled.value) return const SizedBox.shrink();
                         final busy = active
                             ? career.loading || career.refreshing
                             : current.refreshing;
@@ -585,7 +595,9 @@ class _ActivityShellState extends ConsumerState<_ActivityShell>
                       onScanQr: effectiveOnScanQr,
                     ),
                     // “职业实践”直接展示统一活动列表；点击进入详情支持原生报名/取消报名与前往官网。
-                    CareerPracticeTab(
+                    if (!_careerEnabled.value)
+                      const Center(child: Text('请前往设置-高级内开启'))
+                    else CareerPracticeTab(
                       lectureController: _careerController,
                       onOpenOfficial: _openOfficialCareer,
                       onLogin: _loginForLectures,
@@ -655,13 +667,13 @@ class _ActivityShellState extends ConsumerState<_ActivityShell>
 
   Future<void> _loginForLectures() async {
     final account = ref.read(settingsProvider).username.trim();
-    final token = await showCareerLectureLogin(context, account);
+    final completed = await showVReauthDialog(context, ref);
     if (!mounted ||
-        token == null ||
+        completed != true ||
         ref.read(settingsProvider).username.trim() != account) {
       return;
     }
-    await _careerController.retry(loginToken: token);
+    await _careerController.retry();
   }
 
   Future<void> _openOfficialCareer(String id) async {

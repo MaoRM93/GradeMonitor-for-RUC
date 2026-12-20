@@ -21,6 +21,8 @@ import '../oobe/testing/oobe_test_controller.dart';
 import '../forwarders/notification_forwarders_page.dart';
 import 'developer_login_dialog.dart';
 import '../welcome/welcome_flow.dart';
+import '../welcome/agreement_consent.dart';
+import '../../backend/storage/settings_storage.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../core/service/platform_info.dart';
 import '../../widgets/feature_gate.dart';
@@ -136,7 +138,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
   /// 本会话是否已自动弹过“发现新版本”（避免每小时重复打扰）
   bool _autoUpdatePrompted = false;
 
-  /// 统一认证是否已到 6 天周期，需要主动重新认证。
+  /// 统一认证是否已到 7 天周期，需要主动重新认证。
   bool _reauthRequired = false;
   late final AppLifecycleListener _authLifecycle;
   bool get _localGate {
@@ -144,7 +146,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     return record.account.isEmpty || UnifiedAuthService.reauthRequired();
   }
 
-  /// 138 版本强制重新登录尚未完成（增量更新后拦截进入主界面）。
+  /// 148 版本强制重新登录尚未完成（增量更新后拦截进入主界面）。
   bool _forceReloginRequired = false;
 
   /// 本会话是否已弹过“预发行版本”告警（只弹一次）
@@ -243,7 +245,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     });
   }
 
-  /// 校验统一认证是否已到 6 天周期（启动、恢复前台、深链都会走到这里）。
+  /// 校验统一认证是否已到 7 天周期（启动、恢复前台、深链都会走到这里）。
   Future<void> _checkReauthGate() async {
     if (!mounted || _reauthRequired || _forceReloginRequired) return;
     if (!_localGate) await ref.read(unifiedAuthProvider.notifier).refresh();
@@ -375,12 +377,13 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
         if (mounted) {
           // 检查完成后一次性决定去向，避免主界面先渲染再被欢迎页覆盖
           final forceRelogin = ForceReloginMigration.needsRelogin();
-          final phase = (!welcomeCompleted || showWelcomeAlways)
-              ? 'welcome'
-              : 'main';
+          final phase = AgreementConsent.phase(
+            completed: welcomeCompleted,
+            always: showWelcomeAlways,
+          );
           setState(() {
             _welcomePhase = phase;
-            _forceReloginRequired = phase == 'main' && forceRelogin;
+            _forceReloginRequired = phase != 'welcome' && forceRelogin;
           });
           // 直接进主界面时，启动静默检查可能早已完成（监听回调因当时还在
           // checking 阶段被跳过），这里补触发两个告警
@@ -398,13 +401,17 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
         }
       }
     }
-    // 后端始终未就绪：按主界面继续（仍遵循强制重新登录闸门）
+    // 接口未就绪时仍从本地检查协议，不能绕过确认。
     if (mounted) {
       final forceRelogin = ForceReloginMigration.needsRelogin();
+      final phase = AgreementConsent.phase(
+        completed: SettingsStorage.loadSettings()['welcome_completed'] == true,
+      );
       setState(() {
-        _welcomePhase = 'main';
-        _forceReloginRequired = forceRelogin;
+        _welcomePhase = phase;
+        _forceReloginRequired = phase != 'welcome' && forceRelogin;
       });
+      if (phase != 'main') return;
       if (!forceRelogin) {
         if (_localGate) setState(() => _reauthRequired = true);
         _onAutoUpdateFound();
@@ -668,9 +675,10 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                         ),
                       ),
                     )
-                  : _welcomePhase == 'welcome'
+                  : _welcomePhase == 'welcome' || _welcomePhase == 'agreement'
                   // 欢迎向导占满整个窗口（iPhone 激活式逐页设置）
                   ? WelcomeFlow(
+                      agreementOnly: _welcomePhase == 'agreement',
                       onCompleted: () {
                         setState(() {
                           _welcomePhase = 'main';
@@ -681,10 +689,10 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                         _onPreReleaseFound();
                       },
                     )
-                  // 138 版本起强制重新登录（增量更新用户不可跳过，直至完成登录）
+                  // 148 版本起强制重新登录（增量更新用户不可跳过，直至完成登录）
                   : _forceReloginRequired
                   ? ForceLoginPage(onCompleted: _onForceReloginCompleted)
-                  // 6 天周期到期：强制回到统一重新认证页
+                  // 7 天周期到期：强制回到统一重新认证页
                   : _reauthRequired
                   ? ReauthPage(onCompleted: _onReauthCompleted)
                   : compact

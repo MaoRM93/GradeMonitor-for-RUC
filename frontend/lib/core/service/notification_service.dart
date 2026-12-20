@@ -49,12 +49,15 @@ class NotificationService {
   static void Function(String? payload)? onNotificationPayloadTap;
 
   static const _authId = 51001;
+  static const reminderPayload = 'grademonitor://auth?route=reminder';
   Future<void> handleAuthLaunch() async {
     try {
       final details = await _plugin?.getNotificationAppLaunchDetails();
       if (details?.didNotificationLaunchApp == true &&
-          details?.notificationResponse?.payload ==
-              ScheduleWidgetBridge.authReauthDeepLink) {
+          const {
+            reminderPayload,
+            ScheduleWidgetBridge.authReauthDeepLink,
+          }.contains(details?.notificationResponse?.payload)) {
         _onSelect(details!.notificationResponse!);
       }
     } catch (e) {
@@ -66,15 +69,21 @@ class NotificationService {
     if (!Platform.isAndroid && !Platform.isMacOS) return;
     await init();
     await _plugin?.cancel(_authId);
+    await _plugin?.cancel(_authId + 1);
   }
 
-  Future<bool> scheduleAuth(DateTime due, String title, String body) async {
+  Future<bool> scheduleAuth(
+    DateTime due,
+    String title,
+    String body, {
+    int slot = 0,
+  }) async {
     if (!Platform.isAndroid && !Platform.isMacOS) return false;
     try {
       await init();
       if (!_initialized || !due.isAfter(DateTime.now())) return false;
       await _plugin!.zonedSchedule(
-        _authId,
+        _authId + slot,
         title,
         body,
         tz.TZDateTime.from(due, tz.UTC),
@@ -90,7 +99,7 @@ class NotificationService {
             presentSound: true,
           ),
         ),
-        payload: ScheduleWidgetBridge.authReauthDeepLink,
+        payload: reminderPayload,
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
         uiLocalNotificationDateInterpretation:
             UILocalNotificationDateInterpretation.absoluteTime,
@@ -216,8 +225,10 @@ class NotificationService {
   /// 仅响应通知设置中的主动点击，不在启动时强制打开系统设置。
   Future<String> requestSchedulePermissions() async {
     if (!await requestAndroidPermission()) return '请在系统设置中允许发送通知';
-    final android = _plugin?.resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin>();
+    final android = _plugin
+        ?.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
     try {
       if (await android?.canScheduleExactNotifications() == true ||
           await android?.requestExactAlarmsPermission() == true) {

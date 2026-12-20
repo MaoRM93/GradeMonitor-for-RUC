@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../auth/v_reauth_dialog.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -139,7 +140,7 @@ class _CareerPracticeDetailPageState
   ) {
     if (data == null) {
       final fallback = widget.fallbackLecture;
-      if (fallback != null) {
+      if (fallback != null && widget.service.readToken == null) {
         return SingleChildScrollView(
           padding: EdgeInsets.fromLTRB(
             24,
@@ -924,10 +925,8 @@ class _CareerPracticeDetailPageState
   }
 
   Future<void> _reauthorize() async {
-    final ok = await _controller.reauthorize();
-    if (!mounted) return;
-    if (!ok) {
-      ToastHost().show('重新授权未成功，请到“设置 → 校园账号”重新验证微账号');
+    if (await showVReauthDialog(context, ref) && mounted) {
+      await _controller.load();
     }
   }
 

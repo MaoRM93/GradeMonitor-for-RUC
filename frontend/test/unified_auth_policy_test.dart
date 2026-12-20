@@ -7,7 +7,7 @@ import 'package:grademonitor/backend/auth/unified_auth_service.dart';
 import 'package:grademonitor/backend/storage/cache_storage.dart';
 import 'package:grademonitor/backend/storage/settings_storage.dart';
 
-/// 六天（144 小时）统一重新认证周期的纯逻辑测试。
+/// 七天（168 小时）统一重新认证周期的纯逻辑测试。
 ///
 /// 时间一律通过参数注入（`nowUtc`），不依赖真实时钟，也不触网。
 void main() {
@@ -25,30 +25,60 @@ void main() {
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
 
-  group('AuthPolicy：144 小时周期边界', () {
+  test('职业访问确认微会话失效时仅更新当前账号的微状态，教务和七天周期保留', () async {
+    final auth = UnifiedAuthService();
+    final now = DateTime.utc(2026, 1, 2);
+    final original = UnifiedAuthRecord(
+      account: 'student',
+      mySessionSaved: true,
+      careerEnabled: true,
+      vSessionSaved: true,
+      careerAuthorized: true,
+      lastActiveAuthUtc: now.subtract(const Duration(hours: 2)),
+    );
+    SettingsStorage.updateSettings({'username': original.account});
+    auth.saveRecord(original);
+    auth.career.onVExpired!('other');
+    expect(auth.loadRecord().vSessionSaved, isTrue);
+    final expiry = auth.vExpired.first;
+    auth.career.onVExpired!(original.account);
+    expect(await expiry, original.account);
+    final record = auth.loadRecord();
+    expect(record.mySessionSaved, isTrue);
+    expect(record.vSessionSaved, isFalse);
+    expect(record.careerAuthorized, isFalse);
+    expect(record.cycleId, original.cycleId);
+    expect(UnifiedAuthService.reauthRequired(nowUtc: now), isFalse);
+    expect(
+      UnifiedAuthService.reauthRequired(nowUtc: original.nextReauthUtc),
+      isTrue,
+    );
+  });
+
+  group('AuthPolicy：168 小时周期边界', () {
     final DateTime login = DateTime.utc(2026, 1, 1, 8, 0);
 
-    test('周期固定为 6 天，下次到期时间等于登录时间 +144h', () {
-      expect(AuthPolicy.reauthInterval, const Duration(hours: 144));
-      expect(AuthPolicy.reauthInterval, const Duration(days: 6));
-      expect(AuthPolicy.nextReauthAt(login), DateTime.utc(2026, 1, 7, 8, 0));
+    test('周期固定为 7 天，下次到期时间等于登录时间 +168h', () {
+      expect(AuthPolicy.reauthInterval, const Duration(hours: 168));
+      expect(AuthPolicy.reauthInterval, const Duration(days: 7));
+      expect(AuthPolicy.nextReauthAt(login), DateTime.utc(2026, 1, 8, 8, 0));
     });
 
-    test('登录后 143:59:59 仍未到期', () {
+    test('登录后 167:59:59 仍未到期', () {
       final now = AuthPolicy.nextReauthAt(
         login,
       ).subtract(const Duration(seconds: 1));
       expect(AuthPolicy.isReauthDue(login, nowUtc: now), isFalse);
     });
 
-    test('恰好 144 小时即到期（不额外宽限）', () {
+    test('恰好 168 小时即到期（不额外宽限）', () {
       expect(
         AuthPolicy.isReauthDue(login, nowUtc: AuthPolicy.nextReauthAt(login)),
         isTrue,
       );
     });
 
-    test('超过 144 小时必然到期', () {
+    test('超过 168 小时必然到期', () {
       expect(
         AuthPolicy.isReauthDue(
           login,
@@ -84,6 +114,7 @@ void main() {
         passwordsShared: false,
         lastActiveAuthUtc: DateTime.utc(2026, 2, 3, 4, 5, 6),
         mySessionSaved: true,
+        careerEnabled: true,
         vSessionSaved: true,
         careerAuthorized: true,
         lastReminderCycle: 'c1',
@@ -121,7 +152,7 @@ void main() {
         lastActiveAuthUtc: DateTime.utc(2026, 3, 1, 0, 0),
       );
       expect(record.cycleId, '2026-03-01T00:00:00.000Z');
-      expect(record.nextReauthUtc, DateTime.utc(2026, 3, 7, 0, 0));
+      expect(record.nextReauthUtc, DateTime.utc(2026, 3, 8, 0, 0));
       expect(const UnifiedAuthRecord().cycleId, isNull);
       expect(const UnifiedAuthRecord().nextReauthUtc, isNull);
     });
@@ -171,7 +202,7 @@ void main() {
       expect(UnifiedAuthService.reauthRequired(), isTrue);
     });
 
-    test('平台会话失效不提前要求统一登录，满 144 小时仍拦截', () {
+    test('平台会话失效不提前要求统一登录，满 168 小时仍拦截', () {
       for (final my in [false, true]) {
         for (final v in [false, true]) {
           final login = DateTime.utc(2026, 5, 1);
@@ -180,11 +211,12 @@ void main() {
               account: '2024000001',
               lastActiveAuthUtc: login,
               mySessionSaved: my,
+              careerEnabled: true,
               vSessionSaved: v,
               careerAuthorized: false,
             ),
           );
-          final due = login.add(const Duration(hours: 144));
+          final due = login.add(const Duration(hours: 168));
           final before = due.subtract(const Duration(seconds: 1));
           expect(UnifiedAuthService.reauthRequired(nowUtc: before), isFalse);
           final view = UnifiedAuthService().snapshot(nowUtc: before);
@@ -196,25 +228,26 @@ void main() {
       }
     });
 
-    test('未到 144 小时不阻断，到达后阻断', () {
+    test('未到 168 小时不阻断，到达后阻断', () {
       final login = DateTime.utc(2026, 5, 1, 0, 0);
       writeRecord(
         UnifiedAuthRecord(
           account: '2024000001',
           lastActiveAuthUtc: login,
           mySessionSaved: true,
+          careerEnabled: true,
           vSessionSaved: true,
         ),
       );
       expect(
         UnifiedAuthService.reauthRequired(
-          nowUtc: login.add(const Duration(hours: 143)),
+          nowUtc: login.add(const Duration(hours: 167)),
         ),
         isFalse,
       );
       expect(
         UnifiedAuthService.reauthRequired(
-          nowUtc: login.add(const Duration(hours: 144)),
+          nowUtc: login.add(const Duration(hours: 168)),
         ),
         isTrue,
       );
@@ -233,6 +266,7 @@ void main() {
           account: '2024000001',
           lastActiveAuthUtc: login,
           mySessionSaved: true,
+          careerEnabled: true,
           vSessionSaved: true,
         ),
       );
@@ -263,12 +297,13 @@ void main() {
       expect(view.maskedAccount, '');
     });
 
-    test('登录 100 小时后仍可用，144 小时后转为需要重新认证', () {
+    test('登录 100 小时后仍可用，168 小时后转为需要重新认证', () {
       service.saveRecord(
         UnifiedAuthRecord(
           account: '2024000001',
           lastActiveAuthUtc: login,
           mySessionSaved: true,
+          careerEnabled: true,
           vSessionSaved: true,
         ),
       );
@@ -278,10 +313,10 @@ void main() {
       expect(fresh.my.state, PlatformAuthState.authenticated);
       expect(fresh.needsReauth, isFalse);
       expect(fresh.maskedAccount, '2024******');
-      expect(fresh.my.nextReauthUtc, DateTime.utc(2026, 6, 7, 0, 0));
+      expect(fresh.my.nextReauthUtc, DateTime.utc(2026, 6, 8, 0, 0));
 
       final stale = service.snapshot(
-        nowUtc: login.add(const Duration(hours: 144)),
+        nowUtc: login.add(const Duration(hours: 168)),
       );
       expect(stale.my.state, PlatformAuthState.reauthRequired);
       expect(stale.needsReauth, isTrue);
@@ -292,6 +327,7 @@ void main() {
       service.saveRecord(
         UnifiedAuthRecord(
           account: '2024000001',
+          careerEnabled: true,
           vSessionSaved: true,
           mySessionSaved: false,
         ),
@@ -353,7 +389,7 @@ void main() {
       expect(result.anyOk, isTrue);
       expect(result.failures, hasLength(1));
       final json = result.toJson();
-      expect(json['success'], isFalse);
+      expect(json['success'], isTrue);
       expect(json['partial'], isTrue);
       expect(json['credential_warning'], contains('安全存储'));
       final myJson = json['my'] as Map<String, dynamic>;

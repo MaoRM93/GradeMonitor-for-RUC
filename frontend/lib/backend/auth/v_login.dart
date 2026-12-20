@@ -328,53 +328,90 @@ class VLogin {
     if (redirectRaw is! String || redirectRaw.isEmpty) {
       throw _classifyFailure(response);
     }
-    final authorize = Uri.parse(response.url).resolve(redirectRaw);
-    if (authorize.origin != vOrigin || authorize.path != authorizePath) {
-      throw const UnifiedAuthError(
-        UnifiedAuthErrorKind.oauthCallback,
-        platform: AuthPlatform.v,
-      );
-    }
+    // 登录表单只提交一次。授权地址可能被整体编码，或在填写验证码期间过期。
+    // 失败时仅用当前会话重新申请一次授权，不重放密码或旧授权码。
+    for (var attempt = 0; attempt < 2; attempt++) {
+      var stage = '登录跳转';
+      var status = response.statusCode;
+      try {
+        Future<Uri> next(Uri uri, String step) async {
+          stage = step;
+          status = 0;
+          final r = await session.get(uri.toString(), allowRedirects: false);
+          status = r.statusCode;
+          if (status < 300 || status >= 400) throw const FormatException();
+          return _redirect(r);
+        }
 
-    try {
-      final callback = _redirect(
-        await session.get(authorize.toString(), allowRedirects: false),
-      );
-      if (callback.origin != careerOrigin ||
-          callback.path != careerCallbackPath) {
-        throw const UnifiedAuthError(
-          UnifiedAuthErrorKind.oauthCallback,
-          platform: AuthPlatform.v,
-        );
-      }
-      final landing = _redirect(
-        await session.get(callback.toString(), allowRedirects: false),
-      );
-      if (landing.origin != careerOrigin) {
-        throw const UnifiedAuthError(
-          UnifiedAuthErrorKind.oauthCallback,
-          platform: AuthPlatform.v,
-        );
-      }
-      final token = extractTokenFromFragment(landing.fragment);
-      _logger.info('微登录成功');
-      return VLoginOutcome(
-        cookies: Map<String, String>.from(session.getCookieDict(domain: vHost)),
-        careerToken: (token == null || token.isEmpty) ? null : token,
-      );
-    } catch (_) {
-      // OAuth 故障不代表微人大登录失败，独立确认微人大会话。
-      if (await probe(session) == PlatformAuthState.authenticated) {
+        final raw = redirectRaw.trim();
+        final authorize = attempt == 0
+            ? Uri.parse(response.url).resolve(
+                raw.toLowerCase().startsWith('https%3a%2f%2f') ||
+                        raw.toLowerCase().startsWith('%2f')
+                    ? Uri.decodeComponent(raw)
+                    : raw,
+              )
+            : await next(Uri.parse('$careerOrigin$careerEntryPath'), '职业授权入口');
+        if (authorize.origin != vOrigin || authorize.path != authorizePath) {
+          throw const FormatException();
+        }
+        final callback = await next(authorize, '微人大授权');
+        if (callback.origin != careerOrigin ||
+            callback.path != careerCallbackPath ||
+            callback.queryParameters.containsKey('error') ||
+            (callback.queryParameters['code'] ?? '').isEmpty) {
+          throw const FormatException();
+        }
+        final landing = await next(callback, '职业平台回调');
+        if (landing.origin != careerOrigin) throw const FormatException();
+        final token = extractTokenFromFragment(landing.fragment);
+        if (token == null || token.isEmpty) throw const FormatException();
+        stage = '微人大会话';
+        final cookies = session.getCookieDict(domain: vHost);
+        if (cookies.isEmpty) throw const FormatException();
         return VLoginOutcome(
-          cookies: Map<String, String>.from(
-            session.getCookieDict(domain: vHost),
-          ),
+          cookies: Map<String, String>.from(cookies),
+          careerToken: token,
         );
+      } catch (error) {
+        _logger.warning('职业授权第${attempt + 1}次失败，阶段=$stage，HTTP=$status，类型=${error.runtimeType}');
       }
-      throw const UnifiedAuthError(
-        UnifiedAuthErrorKind.oauthCallback,
-        platform: AuthPlatform.v,
+    }
+    throw const UnifiedAuthError(
+      UnifiedAuthErrorKind.oauthCallback,
+      platform: AuthPlatform.v,
+      message: '职业平台授权未完成，请稍后在校园网下重新登录微人大',
+    );
+  }
+
+  /// 职业业务必须先访问微人大。个人页可达后，再用 OAuth 确认身份。
+  static Future<PlatformAuthState> probeForCareer(HttpSession session) async {
+    try {
+      final response = await session.get(
+        '$vOrigin/me',
+        headers: const {'Cache-Control': 'no-cache'},
+        allowRedirects: false,
+        timeout: const Duration(seconds: 6),
       );
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        return PlatformAuthState.sessionExpired;
+      }
+      if (response.statusCode >= 300 && response.statusCode < 400) {
+        final target = _redirect(response);
+        return target.origin == vOrigin && target.path == loginPath
+            ? PlatformAuthState.sessionExpired
+            : PlatformAuthState.serverUnavailable;
+      }
+      if (response.statusCode != 200 || response.text.trim().isEmpty) {
+        return PlatformAuthState.serverUnavailable;
+      }
+      return await probe(session);
+    } on TimeoutException {
+      return PlatformAuthState.networkUnavailable;
+    } on IOException {
+      return PlatformAuthState.networkUnavailable;
+    } catch (_) {
+      return PlatformAuthState.serverUnavailable;
     }
   }
 
@@ -486,7 +523,7 @@ class VLogin {
     final location = response.header('location');
     if (location == null || location.isEmpty) {
       throw const UnifiedAuthError(
-        UnifiedAuthErrorKind.oauthCallback,
+        UnifiedAuthErrorKind.serverUnavailable,
         platform: AuthPlatform.v,
       );
     }

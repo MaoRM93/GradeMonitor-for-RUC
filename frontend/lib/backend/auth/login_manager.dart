@@ -746,7 +746,6 @@ class TeachingAuth {
       };
       if (e is LoginError &&
           [
-            kindCaptchaRequired,
             kindCaptchaInvalid,
             kindBadCredentials,
             kindAccountLocked,
@@ -782,6 +781,7 @@ class TeachingAuth {
           AuthState.signedOut,
           AuthState.offline,
           AuthState.serverMaintenance,
+          if (_blocked == null) AuthState.captchaRequired,
           if (_blocked == null) AuthState.loginRequired,
         ].contains(state.value) ||
         !owns(user, SessionStore.load()))
@@ -801,9 +801,15 @@ class TeachingAuth {
     Future<T> Function(HttpSession) fetch,
     bool Function(Object) expired,
   ) async {
+    final settings = SettingsStorage.publicSettings();
+    final record = UnifiedAuthRecord.fromJsonString(settings['unified_auth']);
+    if (record.account == user && user.isNotEmpty &&
+        AuthPolicy.isReauthDue(record.lastActiveAuthUtc)) {
+      throw LoginError(kindCaptchaRequired, '数智登录已到期，请重新登录');
+    }
     if (_interactive ||
         (_account != null && _account != user) ||
-        SettingsStorage.loadSettings()['username'] != user ||
+        settings['username'] != user ||
         user.isEmpty) {
       throw StateError('登录状态已变化');
     }

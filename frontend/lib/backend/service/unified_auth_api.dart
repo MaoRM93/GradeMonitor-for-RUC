@@ -51,6 +51,7 @@ class UnifiedAuthApi {
     final snapshot = await _auth.refresh();
     final record = _auth.loadRecord();
     return <String, dynamic>{
+      'career_enabled': record.careerEnabled,
       'account': snapshot.account,
       'masked_account': snapshot.maskedAccount,
       'passwords_shared': record.passwordsShared,
@@ -102,6 +103,8 @@ class UnifiedAuthApi {
         ? null
         : (body['v_password'] ?? '').toString();
     final result = await _auth.login(
+      includeCareer: body['include_career'] == true,
+      renewCasOnly: body['renew_cas_only'] == true,
       account: account,
       password: password,
       vPassword: vPassword,
@@ -110,7 +113,7 @@ class UnifiedAuthApi {
       vCaptcha: (body['v_captcha'] ?? '').toString(),
       remember: body['remember_me'] != false,
     );
-    if (result.my.ok && result.v.ok) {
+    if (result.teachingCommitted) {
       AccountLifecycleService.instance.onLoginSuccess(
         account,
         clearInMemoryCache: clearInMemoryCache,
@@ -128,9 +131,19 @@ class UnifiedAuthApi {
     return result.toJson();
   }
 
-  Future<Map<String, dynamic>> reauth(Map<String, dynamic> body) => login(body);
-  Future<Map<String, dynamic>> platform(Map<String, dynamic> body) async =>
-      throw const UnifiedApiException(409, '请完成双平台登录');
+  Future<Map<String, dynamic>> reauth(Map<String, dynamic> body) =>
+      login({...body, 'renew_cas_only': true, 'include_career': false});
+  Future<Map<String, dynamic>> platform(Map<String, dynamic> body) async {
+    if (body['platform'] != 'v') {
+      throw const UnifiedApiException(409, '请完成数智登录');
+    }
+    return _auth.reauthenticateV(
+      account: (body['username'] ?? '').toString().trim(),
+      password: (body['password'] ?? '').toString(),
+      captcha: (body['captcha'] ?? '').toString(),
+    );
+  }
+
   Future<Map<String, dynamic>> clearCredentials() async =>
       throw const UnifiedApiException(409, '请使用退出登录');
 
@@ -284,6 +297,8 @@ class UnifiedAuthApi {
   }
 
   Future<Map<String, dynamic>> careerStatus() async {
+    if (!_auth.loadRecord().careerEnabled)
+      return {'authorized': false, 'state': 'signedOut'};
     await _auth.career.load();
     final state = await _auth.career.checkStatus();
     if (LoginManager.automaticRenewal &&

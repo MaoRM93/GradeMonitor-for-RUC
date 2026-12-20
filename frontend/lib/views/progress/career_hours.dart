@@ -1,3 +1,4 @@
+import '../../backend/auth/unified_auth_service.dart';
 import '../../backend/auth/login_manager.dart' show TeachingAuth;
 import 'dart:convert';
 import 'dart:typed_data';
@@ -15,7 +16,7 @@ class CareerHours {
   String? _account;
   String? _token;
 
-  static bool get _enabled => FeatureGateService.instance.isEnabled(
+  static bool get _enabled => UnifiedAuthService.instance.careerEnabled.value && FeatureGateService.instance.isEnabled(
     FeatureGateService.flag1100CareerHours,
   );
 
@@ -82,21 +83,8 @@ class _CareerSessionExpired implements Exception {
   const _CareerSessionExpired();
 }
 
-Future<String?> showCareerLectureLogin(
-  BuildContext context,
-  String account,
-) async {
-  final epoch = TeachingAuth.epoch;
-  final token = await showDialog<String>(
-    context: context,
-    builder: (_) => _CareerLoginDialog(account: account, lectures: true),
-  );
-  return epoch == TeachingAuth.epoch ? token : null;
-}
-
 class _CareerLoginDialog extends StatefulWidget {
-  const _CareerLoginDialog({required this.account, this.lectures = false});
-  final bool lectures;
+  const _CareerLoginDialog({required this.account});
 
   final String account;
 
@@ -105,7 +93,7 @@ class _CareerLoginDialog extends StatefulWidget {
 }
 
 class _CareerLoginDialogState extends State<_CareerLoginDialog> {
-  bool get _enabled => widget.lectures || CareerHours._enabled;
+  bool get _enabled => CareerHours._enabled;
   final _session = HttpSession();
   late final _account = TextEditingController(text: widget.account);
   final _password = TextEditingController();
@@ -292,10 +280,6 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
         throw const FormatException('Missing platform session');
       }
       if (!mounted) return;
-      if (widget.lectures) {
-        Navigator.of(context).pop(token);
-        return;
-      }
       final hours = await CareerHours._hours(_session, token);
       if (!mounted) return;
       if (!_enabled) {
@@ -317,10 +301,8 @@ class _CareerLoginDialogState extends State<_CareerLoginDialog> {
   @override
   Widget build(BuildContext context) {
     return ProgressLoginDialog(
-      title: widget.lectures ? '登录职业平台' : '使用V. 系统登录',
-      message: widget.lectures
-          ? (_failed ? '登录失败，请检查校园网连接或登录信息。' : null)
-          : '使用V. 系统登录是因为职业发展平台尚未接入 CAS 数智系统的统一认证体系，您必须在校园网环境下或是使用回校的虚拟专用网以登录V. 系统。',
+      title: '使用V. 系统登录',
+      message: '使用V. 系统登录是因为职业发展平台尚未接入 CAS 数智系统的统一认证体系，您必须在校园网环境下或是使用回校的虚拟专用网以登录V. 系统。',
       account: _account,
       accountReadOnly: widget.account.isNotEmpty,
       password: _password,

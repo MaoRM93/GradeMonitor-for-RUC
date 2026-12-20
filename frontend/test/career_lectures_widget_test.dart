@@ -1,3 +1,4 @@
+import 'package:grademonitor/backend/auth/unified_auth_service.dart';
 import 'dart:async';
 import 'package:grademonitor/views/career_lectures/career_lectures_page.dart';
 import 'dart:convert';
@@ -96,6 +97,17 @@ Widget host(
 );
 
 void main() {
+  setUp(() { UnifiedAuthService.instance.careerEnabled.value=true; });
+  tearDown(() { UnifiedAuthService.instance.careerEnabled.value=false; });
+  testWidgets('关闭职业功能保留标签和纯文本，进入时不联网',(tester) async {
+    UnifiedAuthService.instance.careerEnabled.value=false;
+    final fake=FakeCareerClient(onPost:(_,__) async=>careerListOk([],total:0),onGet:(_)async=>throw const SocketException('offline'));
+    await tester.pumpWidget(host(CareerLectureService(client:fake,posterCache:null),initialTab:1));
+    await tester.pumpAndSettle();
+    expect(find.text('职业实践'),findsOneWidget);
+    expect(find.text('请前往设置-高级内开启'),findsOneWidget);
+    expect(fake.posts,isEmpty);
+  });
   testWidgets('桌面讲座详情不遮挡侧栏和标题', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1100, 720);

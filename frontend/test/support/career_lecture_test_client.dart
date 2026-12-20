@@ -14,6 +14,7 @@ class FakeCareerClient implements CareerLectureClient {
   final List<Map<String, dynamic>> posts = <Map<String, dynamic>>[];
   final List<Uri> gets = <Uri>[];
   final List<Uri> byteRequests = <Uri>[];
+  final tokens = <String?>[];
   bool closed = false;
 
   @override
@@ -22,12 +23,14 @@ class FakeCareerClient implements CareerLectureClient {
     Map<String, dynamic> body, {
     String? loginToken,
   }) {
+    tokens.add(loginToken);
     posts.add(Map<String, dynamic>.from(body));
     return onPost(uri, body);
   }
 
   @override
-  Future<HttpSessionResponse> getJson(Uri uri) {
+  Future<HttpSessionResponse> getJson(Uri uri, {String? loginToken}) {
+    tokens.add(loginToken);
     gets.add(uri);
     return onGet(uri);
   }

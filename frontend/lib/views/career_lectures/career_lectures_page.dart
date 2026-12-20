@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../backend/service/activities/activity_parser.dart';
 import '../../backend/service/career_lectures/career_lecture_models.dart';
+import '../../backend/service/career_lectures/career_lecture_service.dart';
 import '../../core/service/platform_info.dart';
 import '../../providers/career_lectures_provider.dart';
 import '../../widgets/secondary_app_bar.dart';
@@ -57,6 +58,32 @@ class CareerLecturesTab extends StatelessWidget {
         if (!state.hasData) {
           final failure = state.error;
           if (failure != null) {
+            if (failure.accessBlocked) {
+              final login = failure.kind == CareerLectureFailureKind.auth;
+              return Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        login
+                            ? '微人大登录或职业平台授权已失效，请连接校园网或校园 VPN 后重新登录。'
+                            : '无法在线验证微人大身份。请连接校园网或校园 VPN 后重试。',
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 12),
+                      FilledButton(
+                        onPressed: login && onLogin != null
+                            ? onLogin
+                            : () => unawaited(controller.retry()),
+                        child: Text(login && onLogin != null ? '重新登录' : '重试'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
             return _CareerFailureState(
               onLogin: onLogin,
               onRetry: () => unawaited(controller.retry()),

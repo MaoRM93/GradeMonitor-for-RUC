@@ -46,15 +46,15 @@ class NewBackgroundTasks {
     }
     if ((settings['work_mode'] ?? 'full') == 'view') return null;
 
-    // 六天周期到期：暂停依赖数智人大认证的自动联网任务，只保留本地缓存展示。
+    unawaited(
+      AuthReminderService.instance.check().catchError(
+        (Object _) => AuthCheckResult.none,
+      ),
+    );
+    // 七天周期到期：暂停依赖数智人大认证的自动联网任务，只保留本地缓存展示。
     // 提醒由 AuthReminderService 统一去重，后台执行前同样校验一次认证状态。
     if (UnifiedAuthService.reauthRequired()) {
       _log.info('数智需要重新认证，暂停后台任务');
-      unawaited(
-        AuthReminderService.instance.check().catchError(
-          (Object _) => AuthCheckResult.none,
-        ),
-      );
       return null;
     }
     AccountLifecycleService.instance.syncAccountIfUnset(account);
@@ -86,8 +86,8 @@ class NewBackgroundTasks {
     if (FeatureGatesStorage.gateEnabled('Flag-1104')) {
       try {
         final storage = TimetableStorage();
-        bool monitorActive() => isContextValid() &&
-            FeatureGatesStorage.gateEnabled('Flag-1104');
+        bool monitorActive() =>
+            isContextValid() && FeatureGatesStorage.gateEnabled('Flag-1104');
         final repo = TimetableRepository.live(
           account: account,
           password: password,
@@ -160,9 +160,11 @@ class NewBackgroundTasks {
         service.store.writeBackgroundState(bgState);
 
         final candidates = <DateTime>[
-          if (subscription.newLectureEnabled && bgState.nextNewLectureAt != null)
+          if (subscription.newLectureEnabled &&
+              bgState.nextNewLectureAt != null)
             bgState.nextNewLectureAt!,
-          if (bgState.waitlistItems.isNotEmpty && bgState.nextWaitlistAt != null)
+          if (bgState.waitlistItems.isNotEmpty &&
+              bgState.nextWaitlistAt != null)
             bgState.nextWaitlistAt!,
         ];
         if (candidates.isNotEmpty) {
@@ -190,7 +192,8 @@ class NewBackgroundTasks {
 
     if (nextMinutes == null) return null;
     final settingsNow = SettingsStorage.loadSettings();
-    if ((settingsNow['username'] ?? '').toString().trim() != account) return null;
+    if ((settingsNow['username'] ?? '').toString().trim() != account)
+      return null;
     if ((settingsNow['work_mode'] ?? 'full') == 'view') return null;
     if (!FeatureGatesStorage.gateEnabled('Flag-1104') &&
         !FeatureGatesStorage.gateEnabled('Flag-1107')) {

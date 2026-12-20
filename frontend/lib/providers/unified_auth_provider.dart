@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/network/api_client.dart';
+import '../backend/auth/unified_auth_service.dart';
 
 /// 单个平台的认证视图状态。
 class PlatformAuthView {
@@ -86,6 +87,8 @@ class UnifiedAuthView {
 
   bool get hasAccount => account.isNotEmpty;
   bool get mySignedIn => my.authenticated;
+  bool get showVExpiry =>
+      hasAccount && !needsReauth && v.state == 'sessionExpired';
   bool get vSignedIn => v.authenticated;
   bool get allSignedIn => mySignedIn && vSignedIn;
 
@@ -120,6 +123,8 @@ class UnifiedAuthView {
   }
 
   UnifiedAuthView copyWith({
+    bool? careerAuthorized,
+    String? careerState,
     bool? passwordsShared,
     bool? credentialSaved,
     bool? loading,
@@ -131,8 +136,8 @@ class UnifiedAuthView {
     passwordsShared: passwordsShared ?? this.passwordsShared,
     credentialSaved: credentialSaved ?? this.credentialSaved,
     secureStorageAvailable: secureStorageAvailable,
-    careerAuthorized: careerAuthorized,
-    careerState: careerState,
+    careerAuthorized: careerAuthorized ?? this.careerAuthorized,
+    careerState: careerState ?? this.careerState,
     needsReauth: needsReauth,
     lastActiveAuthUtc: lastActiveAuthUtc,
     nextReauthUtc: nextReauthUtc,
@@ -154,6 +159,7 @@ class UnifiedLoginOutcome {
     this.credentialWarning,
     this.fatal,
     this.remembered = true,
+    this.teachingCommitted = false,
   });
 
   final bool myOk;
@@ -170,6 +176,8 @@ class UnifiedLoginOutcome {
   /// 本次登录是否选择“记住凭据 / 后台监控”（仅查看模式为 false）。
   final bool remembered;
 
+  final bool teachingCommitted;
+  bool get canContinue => allOk || (myOk && teachingCommitted);
   bool get allOk => myOk && vOk;
   bool get anyOk => myOk || vOk;
   bool get partial => anyOk && !allOk;
@@ -185,6 +193,7 @@ class UnifiedLoginOutcome {
     String? fatal,
     bool? remembered,
   }) => UnifiedLoginOutcome(
+    teachingCommitted: teachingCommitted,
     myOk: myOk ?? this.myOk,
     vOk: vOk ?? this.vOk,
     myMessage: myMessage ?? this.myMessage,
@@ -215,6 +224,7 @@ class UnifiedLoginOutcome {
     final my = json['my'];
     final v = json['v'];
     return UnifiedLoginOutcome(
+      teachingCommitted: json['teaching_committed'] == true,
       myOk: my is Map && my['ok'] == true,
       vOk: v is Map && v['ok'] == true,
       myMessage: my is Map ? (my['message']?.toString() ?? '') : '',
@@ -256,7 +266,27 @@ final unifiedAuthProvider =
     });
 
 class UnifiedAuthController extends StateNotifier<UnifiedAuthView> {
-  UnifiedAuthController(this._api) : super(const UnifiedAuthView());
+  UnifiedAuthController(this._api) : super(const UnifiedAuthView()) {
+    _expiry = UnifiedAuthService.instance.vExpired.listen((account) {
+      if (state.account != account) return;
+      _revision++;
+      state = state.copyWith(
+        loading: false,
+        careerAuthorized: false,
+        careerState: 'authorizationInvalid',
+        v: const PlatformAuthView(state: 'sessionExpired', label: '登录已失效'),
+      );
+    });
+  }
+
+  late final StreamSubscription<String> _expiry;
+  int _revision = 0;
+
+  @override
+  void dispose() {
+    _expiry.cancel();
+    super.dispose();
+  }
 
   final ApiClient _api;
   bool _inFlight = false;
@@ -265,9 +295,11 @@ class UnifiedAuthController extends StateNotifier<UnifiedAuthView> {
   bool get busy => _inFlight;
 
   Future<void> refresh() async {
+    final revision = ++_revision;
     state = state.copyWith(loading: true);
     try {
       final resp = await _api.getUnifiedAuthStatus();
+      if (!mounted || revision != _revision) return;
       final data = resp.data;
       if (data is Map) {
         state = UnifiedAuthView.fromJson(Map<String, dynamic>.from(data));
@@ -276,7 +308,7 @@ class UnifiedAuthController extends StateNotifier<UnifiedAuthView> {
     } catch (_) {
       // 状态查询失败不改变已有视图，避免把网络抖动误判成未登录。
     }
-    state = state.copyWith(loading: false);
+    if (mounted && revision == _revision) state = state.copyWith(loading: false);
   }
 
   Future<AuthCaptchaView?> fetchCaptcha(String platform) async {
@@ -293,6 +325,8 @@ class UnifiedAuthController extends StateNotifier<UnifiedAuthView> {
   }
 
   Future<UnifiedLoginOutcome> login({
+    bool includeCareer = false,
+    bool renewCasOnly = false,
     required String username,
     required String password,
     String? vPassword,
@@ -305,6 +339,7 @@ class UnifiedAuthController extends StateNotifier<UnifiedAuthView> {
     _inFlight = true;
     try {
       final resp = await _api.unifiedLogin(
+        includeCareer: includeCareer, renewCasOnly: renewCasOnly,
         username: username,
         password: password,
         vPassword: vPassword,
@@ -329,7 +364,7 @@ class UnifiedAuthController extends StateNotifier<UnifiedAuthView> {
     }
   }
 
-  /// 六天周期到点后的统一重新认证（只重新认证数智人大）。
+  /// 七天周期到点后的统一重新认证（只重新认证数智人大）。
   Future<UnifiedLoginOutcome> reauthenticate({
     required String password,
     String myCaptcha = '',
@@ -366,14 +401,23 @@ class UnifiedAuthController extends StateNotifier<UnifiedAuthView> {
     String captcha = '',
   }) async {
     try {
+      final account = state.account;
       final resp = await _api.reauthPlatform(
+        username: account,
         platform: platform,
         password: password,
         captcha: captcha,
       );
       final data = resp.data;
       if (data is Map && data['ok'] == true) {
-        unawaited(refresh());
+        if (!mounted || state.account != account) return (false, '账号已切换');
+        _revision++;
+        state = state.copyWith(
+          loading: false,
+          v: const PlatformAuthView(state: 'authenticated', label: '已登录', sessionSaved: true),
+          careerAuthorized: true,
+          careerState: 'authenticated',
+        );
         return (true, '已重新登录');
       }
       final message = data is Map ? (data['message']?.toString() ?? '') : '';

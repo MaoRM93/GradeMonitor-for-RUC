@@ -1,11 +1,12 @@
 /// 统一登录卡片。
 ///
 /// 一个入口、一个学号框、一套或两套密码、两套独立验证码、一个登录按钮。
-/// 首次启动引导、设置页账号登录、六天周期后的重新认证都复用这一个组件，
+/// 首次启动引导、设置页账号登录、七天周期后的重新认证都复用这一个组件，
 /// 保证不存在“不同页面使用不同认证逻辑”的情况。
 library;
 
 import 'dart:async';
+import 'career_choice.dart';
 import '../../core/service/notification_service.dart';
 import '../../core/service/platform_info.dart';
 import '../../widgets/toast_host.dart';
@@ -24,13 +25,14 @@ enum UnifiedLoginCardMode {
   /// 常规登录：两套密码 + 两套验证码。
   login,
 
-  /// 六天周期到点后的重新认证：重新认证两个平台。
+  /// 七天周期到点后的重新认证：仅重新认证数智人大。
   reauth,
 }
 
 class UnifiedLoginCard extends ConsumerStatefulWidget {
   const UnifiedLoginCard({
     super.key,
+    this.includeCareer = false,
     this.mode = UnifiedLoginCardMode.login,
     this.initialAccount = '',
     this.vSessionActive = false,
@@ -38,6 +40,7 @@ class UnifiedLoginCard extends ConsumerStatefulWidget {
     this.onSuccess,
   });
 
+  final bool includeCareer;
   final UnifiedLoginCardMode mode;
   final String initialAccount;
 
@@ -45,7 +48,7 @@ class UnifiedLoginCard extends ConsumerStatefulWidget {
   final bool vSessionActive;
   final bool compact;
 
-  /// 双平台认证成功后回调；[allOk] 表示两个平台都成功。
+  /// 数智会话提交后回调；[allOk] 表示两个平台都成功。
   final void Function(UnifiedLoginOutcome outcome, bool allOk)? onSuccess;
 
   @override
@@ -89,10 +92,11 @@ class _UnifiedLoginCardState extends ConsumerState<UnifiedLoginCard> {
         }
       });
     }
-    // 两套验证码相互独立地加载，任一失败都不影响另一个。
+    // 只有明确选择职业讲座才准备微人大会话。
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       unawaited(_loadCaptcha('my'));
-      unawaited(_loadCaptcha('v'));
+      if (widget.includeCareer) unawaited(_loadCaptcha('v'));
     });
   }
 
@@ -171,7 +175,7 @@ class _UnifiedLoginCardState extends ConsumerState<UnifiedLoginCard> {
         auth.loadRecord().account != record.account)
       return;
     setState(() {
-      _sharedPassword = record.passwordsShared;
+      _sharedPassword = !widget.includeCareer || record.passwordsShared;
       _passwordCtrl.text = saved.my;
       if (!_sharedPassword) _vPasswordCtrl.text = saved.v ?? '';
     });
@@ -203,6 +207,8 @@ class _UnifiedLoginCardState extends ConsumerState<UnifiedLoginCard> {
 
     final controller = ref.read(unifiedAuthProvider.notifier);
     final outcome = await controller.login(
+      includeCareer: widget.includeCareer,
+      renewCasOnly: _isReauth,
       username: account,
       password: password,
       vPassword: _sharedPassword ? null : vPassword,
@@ -218,23 +224,30 @@ class _UnifiedLoginCardState extends ConsumerState<UnifiedLoginCard> {
       _outcome = outcome;
       _formError = outcome.fatal;
     });
-    if (outcome.allOk) {
+    if (outcome.canContinue) {
+      if (widget.includeCareer && !outcome.vOk) {
+        await showCareerRollback(
+          context,
+          outcome.vMessage.isEmpty ? '职业平台授权未完成' : outcome.vMessage,
+        );
+        if (!mounted) return;
+      }
       try {
         final notifications = NotificationService();
         if (!await notifications.areAndroidNotificationsEnabled() &&
             !await notifications.requestAndroidPermission()) {
-          ToastHost().show('请在系统设置中开启通知，以便收到六天到期提醒。');
+          ToastHost().show('请在系统设置中开启通知，以便收到登录到期前的提醒。');
         }
       } catch (_) {
         ToastHost().show('请检查系统通知权限，以便收到到期提醒。');
       }
-      if (mounted) widget.onSuccess?.call(outcome, true);
+      if (mounted) widget.onSuccess?.call(outcome, outcome.allOk);
     } else {
       for (final c in [_myCaptchaCtrl, _vCaptchaCtrl]) {
         c.clear();
       }
       unawaited(_loadCaptcha("my"));
-      unawaited(_loadCaptcha("v"));
+      if (widget.includeCareer) unawaited(_loadCaptcha("v"));
     }
   }
 
@@ -281,7 +294,9 @@ class _UnifiedLoginCardState extends ConsumerState<UnifiedLoginCard> {
               const Text('校外可使用学校 VPN'),
               TextButton(
                 onPressed: () async {
-                  final opened = await openExternalUrl('https://rvpn.ruc.edu.cn');
+                  final opened = await openExternalUrl(
+                    'https://rvpn.ruc.edu.cn',
+                  );
                   if (!opened && mounted) ToastHost().show('无法打开链接');
                 },
                 child: const Text(
@@ -303,7 +318,10 @@ class _UnifiedLoginCardState extends ConsumerState<UnifiedLoginCard> {
               FilteringTextInputFormatter.allow(RegExp(r'[0-9A-Za-z]')),
             ],
           ),
-          ...[const SizedBox(height: 10), _sharedPasswordToggle(scheme)],
+          if (widget.includeCareer) ...[
+            const SizedBox(height: 10),
+            _sharedPasswordToggle(scheme),
+          ],
           const SizedBox(height: 10),
           if (_sharedPassword)
             _passwordField(
@@ -342,7 +360,7 @@ class _UnifiedLoginCardState extends ConsumerState<UnifiedLoginCard> {
               onRefresh: () => _loadCaptcha('my'),
             ),
           ],
-          if (_vCaptcha?.required != false) ...[
+          if (widget.includeCareer && _vCaptcha?.required != false) ...[
             const SizedBox(height: 10),
             _captchaRow(
               scheme: scheme,
@@ -650,15 +668,16 @@ class _UnifiedLoginCardState extends ConsumerState<UnifiedLoginCard> {
               ? scheme.onSurface.withValues(alpha: .7)
               : scheme.primary,
         ),
-        const SizedBox(height: 6),
-        _statusRow(
-          scheme: scheme,
-          label: '微平台',
-          value: vValue,
-          valueColor: _submitting || !vOkDisplay
-              ? scheme.onSurface.withValues(alpha: .7)
-              : scheme.primary,
-        ),
+        if (widget.includeCareer) const SizedBox(height: 6),
+        if (widget.includeCareer)
+          _statusRow(
+            scheme: scheme,
+            label: '微平台',
+            value: vValue,
+            valueColor: _submitting || !vOkDisplay
+                ? scheme.onSurface.withValues(alpha: .7)
+                : scheme.primary,
+          ),
         if (!hasFatal &&
             outcome != null &&
             !outcome.myOk &&
@@ -668,10 +687,17 @@ class _UnifiedLoginCardState extends ConsumerState<UnifiedLoginCard> {
         ],
         if (!hasFatal &&
             outcome != null &&
+            widget.includeCareer &&
             !outcome.vOk &&
             outcome.vMessage.isNotEmpty) ...[
           const SizedBox(height: 8),
-          _messageCard(scheme, '微平台：${outcome.vMessage}', isError: true),
+          _messageCard(
+            scheme,
+            outcome.canContinue
+                ? '数智已登录。职业规划讲座已关闭，可稍后在设置-高级内开启。'
+                : '微平台：${outcome.vMessage}',
+            isError: !outcome.canContinue,
+          ),
         ],
       ],
     );

@@ -88,6 +88,11 @@ final ValueNotifier<AuthDeepLinkTarget?> authDeepLinkSignal =
 
 /// 请求跳转到统一重新认证页面。
 void requestAuthDeepLink(AuthDeepLinkTarget target) {
+  // 兼容旧版本的微账号通知，不触发全局认证门禁。
+  if (target.route == 'reminder' || target.platform == 'v') {
+    requestNav(AppNavTarget.settings);
+    return;
+  }
   authDeepLinkSignal.value = null;
   authDeepLinkSignal.value = target;
   requestNav(AppNavTarget.reauth);

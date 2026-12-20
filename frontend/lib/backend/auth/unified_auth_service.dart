@@ -1,15 +1,16 @@
 /// 统一认证协调器。
 ///
 /// 职责：
-/// - 对外只暴露一个登录入口（学号 + 一套或两套密码 + 两套独立验证码）。
+/// - 默认只登录数智人大，选择职业讲座时再同时登录微人大。
 /// - 数智人大（CAS）与微人大（v.ruc）使用**完全独立**的 [HttpSession]、验证码上下文与凭据存储。
-/// - 两平台均通过才提交登录状态。
-/// - 以双平台主动登录成功时间为基准维护 144 小时（6 天）重新认证周期。
+/// - 职业授权回调失败时保留已验证的数智会话，微人大可单独补登录。
+/// - 以数智主动登录成功时间为基准维护 168 小时（7 天）重新认证周期。
 library;
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 
 import 'package:grademonitor/backend/auth/career_oauth_service.dart';
 import 'package:grademonitor/backend/auth/cas_login.dart';
@@ -28,7 +29,22 @@ final AppLogger _logger = AppLogger('backend.auth.unified');
 /// 统一认证协调器（进程内单例）。
 class UnifiedAuthService {
   UnifiedAuthService({CareerOAuthService? career})
-    : career = career ?? CareerOAuthService();
+    : career = career ?? CareerOAuthService() {
+    this.career.onVExpired = _markVExpired;
+  }
+
+  final _expired = StreamController<String>.broadcast();
+  Stream<String> get vExpired => _expired.stream;
+  int _vRevision = 0;
+
+  void _markVExpired(String account) {
+    final record = loadRecord();
+    if (record.account != account || !record.vSessionSaved || _vVerifying)
+      return;
+    _vRevision++;
+    saveRecord(record.copyWith(vSessionSaved: false, careerAuthorized: false));
+    _expired.add(account);
+  }
 
   /// 全局实例。
   static final UnifiedAuthService instance = UnifiedAuthService();
@@ -62,7 +78,7 @@ class UnifiedAuthService {
     return UnifiedAuthRecord.fromJsonString(raw);
   }
 
-  /// 是否已到 6 天统一重新认证周期。
+  /// 是否已到 7 天统一重新认证周期。
   ///
   /// 只读持久化记录，不触发任何网络请求；后台任务在每轮开始前调用本方法，
   /// 到期即暂停，绝不因后台成功而续期（续期只能来自用户主动认证）。
@@ -81,11 +97,33 @@ class UnifiedAuthService {
     }
   }
 
-  /// 写入生命周期记录（可重复执行，不产生副作用）。
+  /// 仅在职业授权成功保存后开启，供已挂载的讲座页和设置页同步更新。
+  late final careerEnabled = ValueNotifier<bool>(loadRecord().careerEnabled);
+
+  Future<void> disableCareer() async {
+    _vRevision++;
+    saveRecord(
+      loadRecord().copyWith(
+        careerEnabled: false,
+        vSessionSaved: false,
+        careerAuthorized: false,
+      ),
+    );
+    _vContext?.session.close();
+    _vContext = null;
+    try {
+      await career.clearAll();
+    } catch (_) {
+      _logger.warning('未能清理职业平台安全存储，已停用职业授权');
+    }
+    CredentialsStorage.clearSecret(vPasswordSecret);
+  }
+
   void saveRecord(UnifiedAuthRecord record) {
     SettingsStorage.updateSettings(<String, dynamic>{
       recordKey: jsonEncode(record.toJson()),
     });
+    careerEnabled.value = record.careerEnabled;
   }
 
   // ------------------------------------------------------------ 验证码获取
@@ -173,6 +211,8 @@ class UnifiedAuthService {
   /// 为 false 时使用 [vPassword]，且绝不回退到另一套密码重试，
   /// 以免触发学校账号锁定。
   Future<UnifiedLoginResult> login({
+    bool includeCareer = false,
+    bool renewCasOnly = false,
     required String account,
     required String password,
     String? vPassword,
@@ -182,8 +222,10 @@ class UnifiedAuthService {
     bool remember = true,
   }) {
     final running = _loginFlight;
-    if (running != null) throw StateError('正在登录');
+    if (running != null || _vVerifying) throw StateError('正在登录');
     final flight = _runLogin(
+      includeCareer: includeCareer,
+      renewCasOnly: renewCasOnly,
       account: account,
       password: password,
       vPassword: vPassword,
@@ -199,6 +241,8 @@ class UnifiedAuthService {
   }
 
   Future<UnifiedLoginResult> _runLogin({
+    required bool includeCareer,
+    required bool renewCasOnly,
     required String account,
     required String password,
     String? vPassword,
@@ -230,23 +274,33 @@ class UnifiedAuthService {
       );
     }
     _myVerifying = true;
-    _vVerifying = true;
+    _vVerifying = includeCareer;
+    final previous = loadRecord();
+    final preserve =
+        renewCasOnly &&
+        !includeCareer &&
+        previous.account == trimmed &&
+        previous.careerEnabled;
+    PlatformLoginResult? storageFailure;
     VLoginOutcome? pending;
     try {
-      final vFuture = _loginV(
-        account: trimmed,
-        password: passwordsShared ? password : (vPassword ?? ''),
-        captcha: vCaptcha,
-        stage: (value) => pending = value,
-      );
+      final vFuture = !includeCareer
+          ? Future.value(
+              const PlatformLoginResult(platform: AuthPlatform.v, ok: false),
+            )
+          : _loginV(
+              account: trimmed,
+              password: passwordsShared ? password : (vPassword ?? ''),
+              captcha: vCaptcha,
+              stage: (value) => pending = value,
+            );
       final my = await _loginMy(
         account: trimmed,
         password: password,
         captcha: myCaptcha,
         remember: true,
         beforeCommit: () async {
-          if (!(await vFuture).ok) throw StateError('微未通过');
-          final outcome = pending!;
+          await vFuture;
           // 写入开始后若系统存储中断，下次启动必须重新完成认证。
           saveRecord(
             UnifiedAuthRecord(
@@ -254,37 +308,60 @@ class UnifiedAuthService {
               passwordsShared: passwordsShared,
             ),
           );
-          await career.clearAll();
-          await career.saveVSession(account: trimmed, cookies: outcome.cookies);
-          final token = outcome.careerToken;
-          if (token != null && token.isNotEmpty) {
+          if (!preserve) {
             try {
-              await career.saveAuthorization(account: trimmed, token: token);
+              await career.clearAll();
+              final outcome = pending;
+              if (outcome != null) {
+                await career.saveVSession(
+                  account: trimmed,
+                  cookies: outcome.cookies,
+                );
+                await career.saveAuthorization(
+                  account: trimmed,
+                  token: outcome.careerToken!,
+                );
+              }
             } catch (_) {
-              await career.clearAuthorization();
+              storageFailure = const PlatformLoginResult.failed(
+                AuthPlatform.v,
+                UnifiedAuthError(
+                  UnifiedAuthErrorKind.secureStorage,
+                  platform: AuthPlatform.v,
+                ),
+              );
             }
           }
           final warning = await _persistCredentials(
             account: trimmed,
             password: password,
-            vPassword: vPassword,
-            passwordsShared: passwordsShared,
+            vPassword: pending == null || storageFailure != null
+                ? null
+                : vPassword,
+            passwordsShared: preserve
+                ? previous.passwordsShared
+                : pending == null || passwordsShared,
             remember: true,
           );
           if (warning != null) throw StateError(warning);
         },
       );
-      final v = await vFuture;
+      final v = storageFailure ?? await vFuture;
       _myVerifying = _vVerifying = false;
-      if (my.ok && v.ok) {
+      if (my.ok) {
         saveRecord(
           UnifiedAuthRecord(
             account: trimmed,
-            passwordsShared: passwordsShared,
+            passwordsShared: preserve
+                ? previous.passwordsShared
+                : !v.ok || passwordsShared,
             lastActiveAuthUtc: DateTime.now().toUtc(),
             mySessionSaved: true,
-            vSessionSaved: true,
-            careerAuthorized: career.hasToken,
+            careerEnabled: preserve || v.ok,
+            vSessionSaved: preserve ? previous.vSessionSaved : v.ok,
+            careerAuthorized: preserve
+                ? previous.careerAuthorized
+                : v.ok && career.hasToken,
             migratedLegacy: true,
           ),
         );
@@ -359,6 +436,64 @@ class UnifiedAuthService {
     }
   }
 
+  /// 只修复本轮已登录账号的微人大会话，不更新 CAS、密码或统一认证时间。
+  Future<Map<String, dynamic>> reauthenticateV({
+    required String account,
+    required String password,
+    required String captcha,
+  }) async {
+    final original = loadRecord();
+    bool sameCycle() {
+      final current = loadRecord();
+      return account.isNotEmpty &&
+          account == original.account &&
+          account == current.account &&
+          account == SettingsStorage.publicSettings()['username'] &&
+          current.cycleId == original.cycleId &&
+          !AuthPolicy.isReauthDue(current.lastActiveAuthUtc);
+    }
+
+    const changed = {'ok': false, 'message': '账号或认证周期已变更，请重新登录校园账号'};
+    if (!sameCycle()) return changed;
+    if (_loginFlight != null || _vVerifying) {
+      return {'ok': false, 'message': '正在登录，请稍候'};
+    }
+    _vVerifying = true;
+    final expectedRevision = ++_vRevision;
+    try {
+      late VLoginOutcome pending;
+      final result = await _loginV(
+        account: account,
+        password: password,
+        captcha: captcha,
+        stage: (outcome) => pending = outcome,
+      );
+      if (!result.ok) return result.toJson();
+      if (_vRevision != expectedRevision || !sameCycle()) return changed;
+      final token = pending.careerToken;
+      if (token == null || token.isEmpty) {
+        return {'ok': false, 'message': '未取得职业平台授权，请在校园网下重试'};
+      }
+      await career.saveVSession(account: account, cookies: pending.cookies);
+      if (_vRevision != expectedRevision || !sameCycle()) return changed;
+      await career.saveAuthorization(account: account, token: token);
+      if (_vRevision != expectedRevision || !sameCycle()) return changed;
+      saveRecord(
+        loadRecord().copyWith(
+          careerEnabled: true,
+          vSessionSaved: true,
+          careerAuthorized: true,
+        ),
+      );
+      return result.toJson();
+    } catch (_) {
+      return {'ok': false, 'message': '微平台授权保存失败，请检查系统安全存储'};
+    } finally {
+      _vVerifying = false;
+      _vRevision++;
+    }
+  }
+
   Future<PlatformLoginResult> _loginV({
     required void Function(VLoginOutcome) stage,
     required String account,
@@ -379,8 +514,13 @@ class UnifiedAuthService {
     try {
       if (context == null) {
         final session = VLogin.newSession();
-        context = await VLogin.prepare(session);
-        _vContext = context;
+        try {
+          context = await VLogin.prepare(session);
+          _vContext = context;
+        } catch (_) {
+          session.close();
+          rethrow;
+        }
       }
       final outcome = await VLogin.authenticate(
         context,
@@ -388,24 +528,27 @@ class UnifiedAuthService {
         password: password,
         captcha: captcha,
       );
+      if (outcome.cookies.isEmpty || (outcome.careerToken ?? '').isEmpty) {
+        throw const UnifiedAuthError(
+          UnifiedAuthErrorKind.oauthCallback,
+          platform: AuthPlatform.v,
+        );
+      }
       _vContext = null;
-      if (outcome.cookies.isEmpty) throw StateError('缺少微会话');
       stage(outcome);
       context.session.close();
       return PlatformLoginResult.ok(AuthPlatform.v);
     } on UnifiedAuthError catch (error) {
-      // 验证码/密码类失败后必须重新取验证码，避免复用已失效上下文。
-      if (error.kind.needsFreshCaptcha || error.kind.isCredentialFailure) {
-        _vContext?.session.close();
-        _vContext = null;
-      }
+      // 登录提交后原授权地址和 CSRF 可能已经消耗，重试必须从新会话开始。
+      _vContext?.session.close();
+      _vContext = null;
       return PlatformLoginResult.failed(
         AuthPlatform.v,
         error,
         state: _stateForUnifiedError(error.kind),
       );
     } catch (error) {
-      _logger.warning('微登录异常: $error');
+      _logger.warning('微登录异常: ${error.runtimeType}');
       _vContext?.session.close();
       _vContext = null;
       return PlatformLoginResult.failed(
@@ -444,7 +587,7 @@ class UnifiedAuthService {
       CredentialsStorage.clearSecret(vPasswordSecret);
     } else if ((vPassword ?? '').isNotEmpty) {
       final ok = CredentialsStorage.saveSecret(vPasswordSecret, vPassword!);
-      if (!ok) return '微密码未能写入系统安全存储';
+      if (!ok) CredentialsStorage.clearSecret(vPasswordSecret);
     }
 
     return null;
@@ -466,7 +609,9 @@ class UnifiedAuthService {
         : record.mySessionSaved
         ? PlatformAuthState.authenticated
         : PlatformAuthState.sessionExpired;
-    final vState = _vVerifying
+    final vState = !record.careerEnabled
+        ? PlatformAuthState.signedOut
+        : _vVerifying
         ? PlatformAuthState.verifying
         : record.vSessionSaved
         ? PlatformAuthState.authenticated
@@ -503,10 +648,19 @@ class UnifiedAuthService {
     final record = loadRecord();
     if (record.account.isEmpty || reauthRequired() || _loginFlight != null)
       return snapshot();
-    await career.load();
-    final states = await Future.wait([_probeMy(), _probeV()]);
+    final revision = _vRevision;
+    if (_vVerifying) return snapshot();
+    if (record.careerEnabled) await career.load();
+    final states = await Future.wait([
+      _probeMy(),
+      if (record.careerEnabled)
+        _probeV()
+      else
+        Future.value(PlatformAuthState.signedOut),
+    ]);
     final current = loadRecord();
-    if (current.account != record.account ||
+    if (revision != _vRevision ||
+        current.account != record.account ||
         current.cycleId != record.cycleId ||
         _loginFlight != null ||
         reauthRequired()) {
@@ -520,14 +674,28 @@ class UnifiedAuthService {
     };
     final my = saved(states.first, current.mySessionSaved);
     final v = saved(states.last, current.vSessionSaved);
-    if (my != current.mySessionSaved || v != current.vSessionSaved) {
-      saveRecord(current.copyWith(mySessionSaved: my, vSessionSaved: v));
+    final authorized =
+        v && career.hasToken && career.account == current.account;
+    if (my != current.mySessionSaved ||
+        v != current.vSessionSaved ||
+        authorized != current.careerAuthorized) {
+      saveRecord(
+        current.copyWith(
+          mySessionSaved: my,
+          vSessionSaved: v,
+          careerAuthorized: authorized,
+        ),
+      );
     }
     final base = snapshot();
     return base.copyWith(
       my: base.my.copyWith(state: states.first),
-      v: base.v.copyWith(state: states.last),
-      careerAuthorized: career.hasToken && career.account == record.account,
+      v: base.v.copyWith(
+        state: !record.careerEnabled || v
+            ? states.last
+            : PlatformAuthState.sessionExpired,
+      ),
+      careerAuthorized: authorized,
     );
   }
 
@@ -545,13 +713,16 @@ class UnifiedAuthService {
       final probe = await JwLogin.probeSession(session);
       if (probe == JwLogin.probeOk) return PlatformAuthState.authenticated;
       if (probe == JwLogin.probeExpired) {
-        if (!CasLogin.hasCastgc(session)) return PlatformAuthState.sessionExpired;
+        if (!CasLogin.hasCastgc(session))
+          return PlatformAuthState.sessionExpired;
         try {
           await TeachingAuth.renewAfterProbe(account, version);
           return PlatformAuthState.authenticated;
         } on LoginError catch (error) {
-          if (error.kind == kindCaptchaRequired) return PlatformAuthState.sessionExpired;
-          if (error.kind == kindNetwork) return PlatformAuthState.networkUnavailable;
+          if (error.kind == kindCaptchaRequired)
+            return PlatformAuthState.sessionExpired;
+          if (error.kind == kindNetwork)
+            return PlatformAuthState.networkUnavailable;
           return PlatformAuthState.serverUnavailable;
         }
       }

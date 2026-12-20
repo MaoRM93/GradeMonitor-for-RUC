@@ -77,8 +77,9 @@ void main() {
     }
   });
 
-  test('138 强制重登清理：清空全部旧登录态，同时完整保留成绩、排名与常规设置', () async {
-    // 模拟 137 老用户：已完成引导、已登录、有成绩与排名缓存。
+  test('148 强制重登清理：清空全部旧登录态，同时完整保留成绩、排名与常规设置', () async {
+    ForceReloginMigration.markCompleted(requiredBuild: 147);
+    // 模拟 147 老用户：已完成引导、已登录、有成绩与排名缓存。
     const account = '20240001';
     CacheStorage.setActiveAccount(account);
     SettingsStorage.saveSettings(<String, dynamic>{
@@ -180,19 +181,16 @@ void main() {
     expect(ForceReloginMigration.needsRelogin(), isFalse);
   });
 
-  testWidgets('ForceLoginPage 符合文案、警告图标、无边框、药丸按钮、无“人大”与微验证码失败提示要求', (
-    tester,
-  ) async {
+  testWidgets('升级后必须选择，默认仅请求数智验证码，选择是才请求微验证码', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 900);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
+    final controller = _FakeAuthController();
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [
-          unifiedAuthProvider.overrideWith((_) => _FakeAuthController()),
-        ],
+        overrides: [unifiedAuthProvider.overrideWith((_) => controller)],
         child: MaterialApp(
           theme: AppTheme.lightThemeFor(ThemePreset.classicBlue),
           home: ForceLoginPage(onCompleted: () {}),
@@ -201,22 +199,29 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byIcon(Icons.warning_rounded), findsOneWidget);
-    expect(find.text('您必须重新完成一次登录'), findsOneWidget);
-    expect(
-      find.text(
-        '由于职业规划平台始终没有完成数智化改革任务，为保证您的使用体验，您必须在校园网环境下登录您的数智和微两大平台，两平台账号一致，密码请您根据实际情况勾选是否一致。如密码一致，您只需要输入一次密码和两个验证码后，程序将为您自动登录，您的成绩与进度数据不会丢失。',
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('您是否希望使用职业规划讲座功能'), findsOneWidget);
+    await tester.tap(find.text('下一步'));
+    await tester.pumpAndSettle();
+    expect(find.text('微验证码'), findsNothing);
+    expect(find.text('数智验证码'), findsOneWidget);
+    await tester.tap(find.text('上一步'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('是'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下一步'));
+    await tester.pumpAndSettle();
     expect(find.text('学号'), findsOneWidget);
     expect(find.text('数智与微密码一致'), findsOneWidget);
     expect(find.text('数智验证码'), findsOneWidget);
+    expect(controller.requests, ['my', 'my', 'v']);
     expect(find.text('微验证码'), findsOneWidget);
     expect(find.text('验证码加载失败，请您在校园网下重试。'), findsOneWidget);
     expect(find.text('登录凭据仅保存在本机，用于后台监控。'), findsNothing);
     expect(find.textContaining('人大'), findsNothing);
-    expect(find.textContaining(RegExp('ruc', caseSensitive: false)), findsNothing);
+    expect(
+      find.textContaining(RegExp('ruc', caseSensitive: false)),
+      findsNothing,
+    );
     expect(find.widgetWithText(TextButton, '点击此处↗'), findsOneWidget);
     final loginBtn = find.widgetWithText(FilledButton, '登录');
     expect(loginBtn, findsOneWidget);
@@ -239,6 +244,7 @@ void main() {
 
 class _FakeAuthController extends StateNotifier<UnifiedAuthView>
     implements UnifiedAuthController {
+  final requests = <String>[];
   _FakeAuthController() : super(const UnifiedAuthView());
 
   @override
@@ -249,6 +255,7 @@ class _FakeAuthController extends StateNotifier<UnifiedAuthView>
 
   @override
   Future<AuthCaptchaView?> fetchCaptcha(String platform) async {
+    requests.add(platform);
     if (platform == 'v') return null;
     return AuthCaptchaView(
       platform: platform,
@@ -266,6 +273,8 @@ class _FakeAuthController extends StateNotifier<UnifiedAuthView>
     bool passwordsShared = true,
     String myCaptcha = '',
     String vCaptcha = '',
+    bool includeCareer = false,
+    bool renewCasOnly = false,
     bool rememberMe = true,
   }) async => UnifiedLoginOutcome.failure('mock');
 
@@ -280,6 +289,8 @@ class _FakeAuthController extends StateNotifier<UnifiedAuthView>
   Future<UnifiedLoginOutcome> reauthenticate({
     required String password,
     String myCaptcha = '',
+    bool includeCareer = false,
+    bool renewCasOnly = false,
     bool rememberMe = true,
   }) async => UnifiedLoginOutcome.failure('mock');
 

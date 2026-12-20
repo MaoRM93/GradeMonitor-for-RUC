@@ -11,6 +11,7 @@ import 'package:grademonitor/core/theme/app_theme.dart';
 import 'package:grademonitor/providers/grades_provider.dart';
 import 'package:grademonitor/providers/monitor_provider.dart';
 import 'package:grademonitor/providers/settings_provider.dart';
+import 'package:grademonitor/providers/unified_auth_provider.dart';
 import 'package:grademonitor/views/dashboard/dashboard_page.dart';
 import 'package:grademonitor/views/timetable/timetable_section.dart';
 
@@ -84,7 +85,17 @@ const _rank = RankData(
   bjgms: '40',
 );
 
-Future<void> _pumpDashboard(WidgetTester tester, Size size) async {
+class _DashboardAuth extends UnifiedAuthController {
+  _DashboardAuth() : super(ApiClient());
+  void updateV(String status) {
+    state = UnifiedAuthView(
+      account: 'student',
+      v: PlatformAuthView(state: status),
+    );
+  }
+}
+
+Future<void> _pumpDashboard(WidgetTester tester, Size size, {_DashboardAuth? auth}) async {
   final api = ApiClient();
   api.dio.httpClientAdapter = _StubAdapter();
 
@@ -95,6 +106,7 @@ Future<void> _pumpDashboard(WidgetTester tester, Size size) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        if (auth != null) unifiedAuthProvider.overrideWith((ref) => auth),
         apiClientProvider.overrideWithValue(api),
         webSocketProvider.overrideWithValue(_SilentWebSocketService()),
         monitorProvider.overrideWith(
@@ -173,6 +185,26 @@ void main() {
   // 新版本默认首页为课表；本文件回归经典概览（五张 Bento 统计卡）。
   setUp(() => DashboardPage.debugForceClassicOverview = true);
   tearDown(() => DashboardPage.debugForceClassicOverview = null);
+
+  testWidgets('首页微账号提示只在明确失效时显示，点击不跳转，恢复后消失', (tester) async {
+    final auth = _DashboardAuth()..updateV('networkUnavailable');
+    await _pumpDashboard(tester, const Size(390, 844), auth: auth);
+    const title = '您的微账号登录似乎已经失效';
+    const body = '这可能会影响您使用职业讲座相关功能。请您在校园网下前往设置-账号与登录重新登录。';
+    expect(find.text(title), findsNothing);
+    auth.updateV('sessionExpired');
+    await tester.pump();
+    expect(find.text(title), findsOneWidget);
+    expect(find.text(body), findsOneWidget);
+    await tester.tap(find.text(body));
+    await tester.pump();
+    expect(find.text(title), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    auth.updateV('authenticated');
+    await tester.pump();
+    expect(find.text(title), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('第一行三等分、第二行二等分、两行左右边界对齐', (tester) async {
     await _pumpDashboard(tester, const Size(1100, 1400));

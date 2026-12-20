@@ -70,7 +70,7 @@
         <receiver
             android:name=".ScheduleWidgetProvider"
             android:exported="true"
-            android:label="课表日程">
+            android:label="GradeMonitor 日程">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

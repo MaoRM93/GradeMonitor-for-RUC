@@ -73,13 +73,14 @@ void main() {
       expect(bad.statusCode, 400);
     });
 
-    test('原生报名与原生签到默认关闭', () {
+    test('讲座入口和提醒默认开启，原生签到和课表监控默认关闭', () {
       final defaults = FeatureGatesStorage.defaultGates;
-      expect(defaults['Flag-1106'], isTrue);
+      expect(defaults.containsKey('Flag-1106'), isFalse);
+      expect(defaults['Flag-1105'], isTrue);
       expect(defaults['Flag-1110'], isFalse);
       expect(defaults['Flag-1103'], isNot(false));
       expect(defaults['Flag-1104'], isFalse);
-      expect(defaults['Flag-1107'], isFalse);
+      expect(defaults['Flag-1107'], isTrue);
     });
 
     test('FeatureGateService 读取并应用本地开关', () async {

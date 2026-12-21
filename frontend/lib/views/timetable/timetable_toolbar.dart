@@ -141,7 +141,11 @@ class TimetableToolbar extends StatelessWidget {
           ),
         if (compact)
           Flexible(
-            child: Padding(
+            child: Tooltip(
+              message: '回到今天',
+              child: InkWell(
+                onTap: onToday,
+                child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
               child: Text(
                 '第$week周',
@@ -149,12 +153,12 @@ class TimetableToolbar extends StatelessWidget {
                 textAlign: TextAlign.center,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w500,
                   fontSize: 13,
                 ),
               ),
             ),
-          )
+          )))
         else
           Flexible(
             child: Column(
@@ -169,11 +173,11 @@ class TimetableToolbar extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ),
-                    if (compact && _isCurrentWeek(state)) ...[
+                    if (_isCurrentWeek(state)) ...[
                       const SizedBox(width: 6),
                       const _CurrentWeekChip(),
                     ],
@@ -524,7 +528,7 @@ class _SemesterButton extends StatelessWidget {
                   selected.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                  style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w500),
                 ),
               ),
               Icon(Icons.arrow_drop_down_rounded, size: 18, color: scheme.onSurfaceVariant),
@@ -554,7 +558,7 @@ class _CurrentWeekChip extends StatelessWidget {
         '本周',
         style: theme.textTheme.labelSmall?.copyWith(
           color: scheme.onSecondaryContainer,
-          fontWeight: FontWeight.w600,
+          fontWeight: FontWeight.w500,
         ),
       ),
     );

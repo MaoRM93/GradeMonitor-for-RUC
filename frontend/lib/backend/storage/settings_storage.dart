@@ -65,6 +65,10 @@ class SettingsStorage {
     'desktop_widget_enabled': false,
   };
 
+  /// 不含 `password` 键的默认设置（用于初始化或保存非认证设置，避免误触凭据存储）。
+  static Map<String, dynamic> get defaultSettingsWithoutPassword =>
+      defaultSettings..remove('password');
+
   /// 读取 `settings.json` 原始内容（支持备份恢复，不做密码回填）。
   static Map<String, dynamic> _readRaw() {
     final raw = CacheStorage.readTextWithRecovery(
@@ -163,19 +167,33 @@ class SettingsStorage {
       if (password is String) {
         forgetTemporary();
         if (password.isNotEmpty && settings['remember_me'] == false) {
-          CredentialsStorage.clearPassword();
+          CredentialsStorage.clearPassword(
+            reason: CredentialClearReason.rememberDisabled,
+            source: 'SettingsStorage.saveSettings',
+          );
           _temporaryUser = settings['username'] as String?;
           _temporaryPassword = password;
         } else if (password.isNotEmpty) {
-          if (!CredentialsStorage.savePassword(password)) {
-            CredentialsStorage.clearPassword();
+          if (!CredentialsStorage.savePassword(
+            password,
+            source: 'SettingsStorage.saveSettings',
+          )) {
+            CredentialsStorage.clearPassword(
+              reason: CredentialClearReason.storageFailure,
+              source: 'SettingsStorage.saveSettings',
+            );
             _temporaryUser = settings['username'] as String?;
             _temporaryPassword = password;
           }
         } else {
-          CredentialsStorage.clearPassword();
+          CredentialsStorage.clearPassword(
+            reason: CredentialClearReason.userRequested,
+            source: 'SettingsStorage.saveSettings(empty)',
+          );
         }
       }
+    } else {
+      _logger.debug('普通设置已保存，凭据未变更');
     }
 
     CacheStorage.atomicWriteJson(settingsFile, payload);
@@ -204,8 +222,11 @@ class SettingsStorage {
 
   /// 重置所有设置为默认值（同时清除已保存的密码）。
   static Map<String, dynamic> resetSettings() {
-    saveSettings(defaultSettings);
-    CredentialsStorage.clearPassword();
+    saveSettings(defaultSettingsWithoutPassword);
+    CredentialsStorage.clearPassword(
+      reason: CredentialClearReason.userRequested,
+      source: 'SettingsStorage.resetSettings',
+    );
     return defaultSettings;
   }
 }

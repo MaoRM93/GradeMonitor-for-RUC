@@ -43,18 +43,41 @@ import '../../backend/storage/app_prefs_storage.dart';
 import '../../providers/settings_provider.dart';
 
 enum NavDestination {
-  dashboard(icon: Icons.dashboard_rounded, label: '首页'),
-  grades(icon: Icons.school_rounded, label: '成绩单'),
+  dashboard(
+    icon: Icons.dashboard_rounded,
+    outlinedIcon: Icons.dashboard_outlined,
+    label: '首页',
+  ),
+  grades(
+    icon: Icons.school_rounded,
+    outlinedIcon: Icons.school_outlined,
+    label: '成绩单',
+  ),
   activities(
     icon: Icons.campaign_rounded,
+    outlinedIcon: Icons.campaign_outlined,
     label: '学务中心',
     flag: FeatureGateService.flag1105Activities,
   ),
-  planning(icon: Icons.assignment_rounded, label: '学业发展', beta: true),
-  forwarders(icon: Icons.send_to_mobile_rounded, label: '通知转发'),
-  settings(icon: Icons.settings_rounded, label: '设置');
+  planning(
+    icon: Icons.assignment_rounded,
+    outlinedIcon: Icons.assignment_outlined,
+    label: '学业发展',
+    beta: true,
+  ),
+  forwarders(
+    icon: Icons.send_to_mobile_rounded,
+    outlinedIcon: Icons.send_to_mobile_outlined,
+    label: '通知转发',
+  ),
+  settings(
+    icon: Icons.settings_rounded,
+    outlinedIcon: Icons.settings_outlined,
+    label: '设置',
+  );
 
   final IconData icon;
+  final IconData outlinedIcon;
   final String label;
 
   /// 绑定的功能组开关；为空表示不受开关控制。
@@ -64,10 +87,13 @@ enum NavDestination {
   final bool beta;
   const NavDestination({
     required this.icon,
+    required this.outlinedIcon,
     required this.label,
     this.flag,
     this.beta = false,
   });
+
+  IconData iconFor({required bool selected}) => selected ? icon : outlinedIcon;
 }
 
 const _navigationGroups = <List<NavDestination>>[
@@ -559,22 +585,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
   };
 
   IconData _mobileIcon(NavDestination d, {required bool selected}) =>
-      switch (d) {
-        NavDestination.dashboard =>
-          selected ? Icons.dashboard_rounded : Icons.dashboard_outlined,
-        NavDestination.grades =>
-          selected ? Icons.school_rounded : Icons.school_outlined,
-        NavDestination.activities =>
-          selected ? Icons.campaign_rounded : Icons.campaign_outlined,
-        NavDestination.planning =>
-          selected ? Icons.assignment_rounded : Icons.assignment_outlined,
-        NavDestination.settings =>
-          selected ? Icons.settings_rounded : Icons.settings_outlined,
-        NavDestination.forwarders =>
-          selected
-              ? Icons.send_to_mobile_rounded
-              : Icons.send_to_mobile_outlined,
-      };
+      d.iconFor(selected: selected);
 
   Widget _buildMobileBottomBar({
     required List<NavDestination> destinations,
@@ -640,7 +651,9 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
             .copyWith(
               statusBarColor: Colors.transparent,
               systemNavigationBarColor: railSurface,
-              systemNavigationBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+              systemNavigationBarIconBrightness: isDark
+                  ? Brightness.light
+                  : Brightness.dark,
               statusBarIconBrightness: isDark
                   ? Brightness.light
                   : Brightness.dark,
@@ -754,7 +767,8 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                                                     destinations: group,
                                                     current: effectiveDest,
                                                     onColor: railOnSurface,
-                                                    groupColor: colorScheme.surface,
+                                                    groupColor:
+                                                        colorScheme.surface,
                                                     selectedColor:
                                                         selectedSurface,
                                                     onSelect:
@@ -786,7 +800,8 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                                                   .withValues(alpha: .48),
                                             ),
                                             child: ValueListenableBuilder<bool>(
-                                              valueListenable: UpdateService.isBetaBuild,
+                                              valueListenable:
+                                                  UpdateService.isBetaBuild,
                                               builder: (_, beta, _) => Stack(
                                                 alignment: Alignment.center,
                                                 children: [
@@ -796,7 +811,9 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                                                     maintainSize: true,
                                                     maintainAnimation: true,
                                                     maintainState: true,
-                                                    child: const Text('Release'),
+                                                    child: const Text(
+                                                      'Release',
+                                                    ),
                                                   ),
                                                   if (beta) const Text('Beta'),
                                                 ],
@@ -815,7 +832,9 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                           child: ColoredBox(
                             color: Theme.of(context).scaffoldBackgroundColor,
                             child: effectiveDest == NavDestination.dashboard
-                                ? const EmbeddedContentNavigator(child: DashboardPage())
+                                ? const EmbeddedContentNavigator(
+                                    child: DashboardPage(),
+                                  )
                                 : _buildPage(effectiveDest),
                           ),
                         ),
@@ -911,7 +930,11 @@ class _NavItem extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Row(
               children: [
-                Icon(destination.icon, size: 20, color: textColor),
+                Icon(
+                  destination.iconFor(selected: selected),
+                  size: 20,
+                  color: textColor,
+                ),
                 const SizedBox(width: 13),
                 Flexible(
                   child: Text(
@@ -920,7 +943,7 @@ class _NavItem extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 14,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
                       color: textColor,
                     ),
                   ),
@@ -1027,7 +1050,7 @@ class _MobileNavItemState extends State<_MobileNavItem> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 11,
-                fontWeight: widget.selected ? FontWeight.w700 : FontWeight.w500,
+                fontWeight: widget.selected ? FontWeight.w500 : FontWeight.w400,
                 color: fg,
               ),
             ),

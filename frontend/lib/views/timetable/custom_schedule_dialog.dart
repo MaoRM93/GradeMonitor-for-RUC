@@ -220,7 +220,7 @@ class _CustomScheduleDialogState extends State<CustomScheduleDialog> {
                 if (FeatureGateService.instance.isEnabled(FeatureGateService.flag1115CustomScheduleWeeks)) ...[
                   Row(
                   children: [
-                    Text('周次', style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600)),
+                    Text('周次', style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w500)),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -291,7 +291,7 @@ class _CustomScheduleDialogState extends State<CustomScheduleDialog> {
                                 '$w',
                                 style: theme.textTheme.labelMedium?.copyWith(
                                   color: _weeks.contains(w) ? scheme.onPrimary : scheme.onSurface,
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
                             ),

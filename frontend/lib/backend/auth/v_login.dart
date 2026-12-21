@@ -323,7 +323,14 @@ class VLogin {
       throw _classifyFailure(response);
     }
 
-    final body = response.json;
+    // 失败时服务端可能直接返回 HTML 错误页而不是 JSON，解析失败必须回到
+    // 分类逻辑，否则「验证码错误」会变成 FormatException 而无法重试。
+    Object? body;
+    try {
+      body = response.json;
+    } on FormatException {
+      throw _classifyFailure(response);
+    }
     final redirectRaw = body is Map ? body['redirect_uri'] : null;
     if (redirectRaw is! String || redirectRaw.isEmpty) {
       throw _classifyFailure(response);
@@ -381,6 +388,74 @@ class VLogin {
       UnifiedAuthErrorKind.oauthCallback,
       platform: AuthPlatform.v,
       message: '职业平台授权未完成，请稍后在校园网下重新登录微人大',
+    );
+  }
+
+  /// 自动验证码登录：准备授权上下文 → 识别验证码 → 提交，整链自动完成。
+  ///
+  /// 每轮都重新 [prepare]：验证码、CSRF 与授权地址必须成对使用，换图时
+  /// 旧的一组已作废。[recognise] 返回空串表示这一张读不出来，直接换下一张，
+  /// 不计为密码错误；密码错误、账号锁定等照常抛出分类后的 [UnifiedAuthError]。
+  static Future<VLoginOutcome> loginWithSolver(
+    HttpSession session, {
+    required String account,
+    required String password,
+    required String Function(String imageDataUrl) recognise,
+    int attempts = 3,
+  }) async {
+    if (attempts < 1) {
+      throw const UnifiedAuthError(
+        UnifiedAuthErrorKind.vCaptcha,
+        platform: AuthPlatform.v,
+      );
+    }
+    Object? lastError;
+    for (var attempt = 1; attempt <= attempts; attempt++) {
+      VAuthContext context;
+      try {
+        context = await prepare(session);
+      } catch (error) {
+        lastError = error;
+        _logger.warning('第 $attempt 次微登录准备失败: ${error.runtimeType}');
+        continue;
+      }
+      var code = '';
+      if (context.captchaRequired) {
+        try {
+          code = recognise(context.captchaImage ?? '').trim();
+        } catch (error) {
+          _logger.warning('第 $attempt 次微验证码识别异常: ${error.runtimeType}');
+          code = '';
+        }
+        if (code.isEmpty) {
+          _logger.info('第 $attempt 次微验证码识别不可用，换一张');
+          continue;
+        }
+      }
+      try {
+        final outcome = await authenticate(
+          context,
+          account: account,
+          password: password,
+          captcha: code,
+        );
+        _logger.info('微人大自动登录成功（第 $attempt 次）');
+        return outcome;
+      } on UnifiedAuthError catch (error) {
+        lastError = error;
+        if (error.kind == UnifiedAuthErrorKind.vCaptcha &&
+            attempt < attempts) {
+          _logger.info('第 $attempt 次微验证码被拒（识别结果 $code），换一张重试');
+          continue;
+        }
+        rethrow;
+      }
+    }
+    if (lastError is UnifiedAuthError) throw lastError;
+    throw const UnifiedAuthError(
+      UnifiedAuthErrorKind.vCaptcha,
+      platform: AuthPlatform.v,
+      message: '自动识别验证码失败，请手动登录微人大',
     );
   }
 

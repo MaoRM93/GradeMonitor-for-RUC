@@ -36,6 +36,9 @@ class CoreGpaResult {
 class CoreGpaUtil {
   CoreGpaUtil._();
 
+  /// 核心绩筛选规则版本（用于核心排名缓存失效校验）。
+  static const String coreRuleVersion = 'core-gpa-v1';
+
   /// kclbname 白名单（逐字原样，勿增删改）。
   /// 历次用户拍板：2026-10-20 曾整类排除'思想政治理论课'，当日改为——
   /// **恢复该类别，改为剔除所有 PF 制（两级制）课程**（先筛类别、再筛 PF）。

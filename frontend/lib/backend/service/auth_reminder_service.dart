@@ -5,6 +5,7 @@ import '../storage/app_prefs_storage.dart';
 import 'dart:async';
 import '../../core/service/nav_signal.dart';
 
+import 'package:grademonitor/backend/auth/auth_auto_refresh.dart';
 import 'package:grademonitor/backend/auth/unified_auth_models.dart';
 import 'package:grademonitor/backend/auth/unified_auth_service.dart';
 import 'package:grademonitor/backend/service/schedule/schedule_widget_bridge.dart';
@@ -27,7 +28,10 @@ class AuthReminderService {
 
   static const reauthTitle = '数智人大登录即将到期';
   static const reauthBody = '登录满 7 天后将暂停监控，请前往设置重新登录数智人大。';
-  static const _hours = [144, 156];
+  static final _hours = [
+    AuthPolicy.reminderLead.inHours,
+    AuthPolicy.lateReminderLead.inHours,
+  ];
   static String _key(int slot) => 'scheduled_auth_reminder_$slot';
 
   final UnifiedAuthService _auth;
@@ -57,18 +61,37 @@ class AuthReminderService {
     if (last == null || deliverOverride != null) return;
     for (var i = 0; i < _hours.length; i++) {
       final due = last.add(Duration(hours: _hours[i]));
-      if (await _notifications.scheduleAuth(
-        due,
-        reauthTitle,
-        reauthBody,
-        slot: i,
-      )) {
-        AppPrefsStorage.write(_key(i), record.cycleId);
+      try {
+        if (await _notifications.scheduleAuth(
+          due,
+          reauthTitle,
+          reauthBody,
+          slot: i,
+        )) {
+          AppPrefsStorage.write(_key(i), record.cycleId);
+        } else {
+          // 预约失败时清掉旧周期标记，确保下次 check() 仍可兜底提醒。
+          AppPrefsStorage.write(_key(i), '');
+        }
+      } catch (error) {
+        AppPrefsStorage.write(_key(i), '');
+        _logger.warning('预约认证提醒失败(slot=$i): ${error.runtimeType}');
       }
     }
   }
 
   Future<AuthCheckResult> check({bool allowNotify = true}) async {
+    // 若当前已有进行中的主动刷新，先等待其完成再读取最新周期，避免旧周期误提醒。
+    if (_auth.isAutoRefreshInFlight) {
+      try {
+        final res = await _auth.autoRefreshIfDue();
+        if (res.status == AutoRefreshStatus.skipped && res.reason == 'locked') {
+          return AuthCheckResult.ok;
+        }
+      } catch (error) {
+        _logger.warning('等待主动刷新完成失败: ${error.runtimeType}');
+      }
+    }
     final record = _auth.loadRecord();
     final now = clock().toUtc();
     final last = record.lastActiveAuthUtc;
@@ -165,9 +188,26 @@ class AuthReminderService {
     final delay = target.difference(now);
     if (delay > const Duration(days: 30)) return;
     _dueTimer = Timer(delay, () {
-      if (_auth.loadRecord().cycleId != record.cycleId) return;
-      unawaited(check());
+      unawaited(_onDueTimer(record.cycleId));
     });
+  }
+
+  /// 独立提醒定时器触发时，先与主动刷新协调，再按最新周期检查提醒。
+  Future<void> _onDueTimer(String? scheduledCycleId) async {
+    if (_auth.loadRecord().cycleId != scheduledCycleId) return;
+    final now = clock().toUtc();
+    if (!UnifiedAuthService.reauthRequired(nowUtc: now)) {
+      try {
+        final res = await _auth.autoRefreshIfDue();
+        if (res.status == AutoRefreshStatus.skipped && res.reason == 'locked') {
+          return;
+        }
+      } catch (error) {
+        _logger.warning('提醒定时器协调主动刷新失败: ${error.runtimeType}');
+      }
+    }
+    if (_auth.loadRecord().cycleId != scheduledCycleId) return;
+    await check();
   }
 
   /// 当前是否有待触发的应用内提醒定时器（测试/诊断用）。

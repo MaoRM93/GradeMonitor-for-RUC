@@ -26,6 +26,7 @@ import '../../providers/settings_provider.dart';
 import '../../providers/unified_auth_provider.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../widgets/android_keep_alive_guide.dart';
+import '../../widgets/collapsing_top_bar.dart';
 import '../../widgets/course_guide_dialog.dart';
 import '../../widgets/feature_gate.dart';
 import '../../widgets/glass_card.dart';
@@ -282,10 +283,14 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
 
   /// 首页历史池：默认把成绩、排名、选课、系统、课表等优先事件排在前面，
   /// 只有不存在优先事件或用户显式选择“讲座”时才展示讲座通知。
-  List<NotificationCenterEntry> _filterHistory(List<NotificationCenterEntry> pool) {
+  List<NotificationCenterEntry> _filterHistory(
+    List<NotificationCenterEntry> pool,
+  ) {
     final List<NotificationCenterEntry> filtered;
     if (_eventFilter == 'all') {
-      final important = pool.where((e) => _priorityTypes.contains(e.type)).toList();
+      final important = pool
+          .where((e) => _priorityTypes.contains(e.type))
+          .toList();
       filtered = important.isNotEmpty ? important : pool;
     } else {
       filtered = pool.where((e) => e.type == _eventFilter).toList();
@@ -325,9 +330,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
         } else if (gradesError != null) {
           ToastHost().show('排名已更新，成绩查询失败，请稍后再试');
         } else {
-          ToastHost().show(
-            _hasNewChange(resp.data) ? '查询成功' : '查询成功，没有新的变动',
-          );
+          ToastHost().show(_hasNewChange(resp.data) ? '查询成功' : '查询成功，没有新的变动');
         }
       }
     } catch (_) {
@@ -403,7 +406,11 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
       FeatureGateService.flag1103Timetable,
     );
     if (!timetableOn) return true;
-    return AppPrefsStorage.readBool(AppPrefsStorage.classicOverview);
+    // 经典概览已废弃：曾回退的用户强制升级至新版概览。
+    if (AppPrefsStorage.readBool(AppPrefsStorage.classicOverview)) {
+      AppPrefsStorage.write(AppPrefsStorage.classicOverview, false);
+    }
+    return false;
   }
 
   @override
@@ -430,7 +437,9 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     final showTimetable =
         !viewOnly &&
         !classic &&
-        FeatureGateService.instance.isEnabled(FeatureGateService.flag1103Timetable);
+        FeatureGateService.instance.isEnabled(
+          FeatureGateService.flag1103Timetable,
+        );
 
     return Scaffold(
       body: SafeArea(
@@ -445,29 +454,31 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                 final topPad = compact ? 24.0 : metrics.topPad;
                 final bottomPad = compact ? 16.0 : metrics.bottomPad;
 
-                final children = <Widget>[
-                  // 第一条：标题与紧凑成绩监控栏。
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Text(
-                        '首页',
-                        style: TextStyle(
-                          fontSize: compact ? 26 : 28,
-                          fontWeight: FontWeight.w700,
-                          color: colorScheme.onSurface,
+                final bodyChildren = <Widget>[
+                  if (!compact) ...[
+                    // 桌面端：标题与紧凑成绩监控栏。
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Text(
+                          '首页',
+                          style: TextStyle(
+                            fontSize: 28,
+                            fontWeight: FontWeight.w500,
+                            color: colorScheme.onSurface,
+                          ),
                         ),
-                      ),
-                      const FeatureGate(
-                        flag: FeatureGateService.flag1005DashboardCourseGuide,
-                        child: Padding(
-                          padding: EdgeInsets.only(left: 12),
-                          child: CourseGuideButton(dense: true),
+                        const FeatureGate(
+                          flag: FeatureGateService.flag1005DashboardCourseGuide,
+                          child: Padding(
+                            padding: EdgeInsets.only(left: 12),
+                            child: CourseGuideButton(dense: true),
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  SizedBox(height: compact ? 10 : 14),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                  ],
                   FeatureGate(
                     flag: FeatureGateService.flag1001Monitor,
                     child: _buildMonitorCard(
@@ -488,7 +499,10 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                         ],
                       ),
                     ),
-                  if (!viewOnly || ref.watch(unifiedAuthProvider.select((view) => view.showVExpiry)))
+                  if (!viewOnly ||
+                      ref.watch(
+                        unifiedAuthProvider.select((view) => view.showVExpiry),
+                      ))
                     // 第二条：最新动态或微账号失效提示。
                     FeatureGate(
                       flag: FeatureGateService.flag1003LatestCard,
@@ -546,24 +560,57 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                 );
 
                 final Widget content;
-                if (showTimetable && !compact) {
+                if (compact) {
+                  final topInset = MediaQuery.paddingOf(context).top;
+                  content = CustomScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    slivers: [
+                      SliverPersistentHeader(
+                        pinned: true,
+                        delegate: CollapsingTopBarDelegate(
+                          title: '首页',
+                          topInset: topInset,
+                          horizontalPadding: hPad,
+                          backgroundColor: Theme.of(
+                            context,
+                          ).scaffoldBackgroundColor,
+                          titleColor: colorScheme.onSurface,
+                          expandedHeight: 64,
+                          collapsedHeight: 48,
+                          expandedFontSize: 26,
+                          collapsedFontSize: 18,
+                          expandedBottomOffset: 8,
+                          titleTrailing: const FeatureGate(
+                            flag:
+                                FeatureGateService.flag1005DashboardCourseGuide,
+                            child: Padding(
+                              padding: EdgeInsets.only(left: 12),
+                              child: CourseGuideButton(dense: true),
+                            ),
+                          ),
+                        ),
+                      ),
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(hPad, 4, hPad, bottomPad),
+                        sliver: SliverList.list(children: bodyChildren),
+                      ),
+                    ],
+                  );
+                } else if (showTimetable) {
                   // 桌面端：课表填满剩余高度，不再整页滚动。
                   content = Padding(
                     padding: padding,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: children,
+                      children: bodyChildren,
                     ),
                   );
                 } else {
                   content = SingleChildScrollView(
-                    physics: compact
-                        ? const AlwaysScrollableScrollPhysics()
-                        : null,
                     padding: padding,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: children,
+                      children: bodyChildren,
                     ),
                   );
                 }
@@ -573,7 +620,9 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                   return RefreshIndicator(
                     onRefresh: _queryOnce,
                     color: colorScheme.primary,
-                    child: content is SingleChildScrollView
+                    child:
+                        (content is SingleChildScrollView ||
+                            content is CustomScrollView)
                         ? content
                         : SingleChildScrollView(
                             physics: const AlwaysScrollableScrollPhysics(),
@@ -629,13 +678,15 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
       scrollWithParent: compact,
       overlays: activityOverlays,
       onExportIcs: _exportTimetableIcs,
-      onToggleFullscreen: () => _openTimetableFullscreen(activityOverlays, compact: compact),
+      onToggleFullscreen: () =>
+          _openTimetableFullscreen(activityOverlays, compact: compact),
     );
   }
 
   Future<void> _openTimetableFullscreen(
-    List<TimetableOverlayItem> overlays, {required bool compact}
-  ) async {
+    List<TimetableOverlayItem> overlays, {
+    required bool compact,
+  }) async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         fullscreenDialog: true,
@@ -711,20 +762,26 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
         for (final e in combinedActivities)
           if (seenUids.add(e.uid)) e,
       ];
-      final path = TimetableIcsExporter(
-        accountHash: timetableAccountHash(state.account),
-      ).exportToDirectory(
-        snapshot,
-        directory: exportDir,
-        semesterId: snapshot.semesterId,
-        includeCustom: true,
-        includeActivities: true,
-        customItems: customItems,
-        activities: uniqueActivities,
-        now: DateTime.now().toUtc(),
-      );
+      final path =
+          TimetableIcsExporter(
+            accountHash: timetableAccountHash(state.account),
+          ).exportToDirectory(
+            snapshot,
+            directory: exportDir,
+            semesterId: snapshot.semesterId,
+            includeCustom: true,
+            includeActivities: true,
+            customItems: customItems,
+            activities: uniqueActivities,
+            now: DateTime.now().toUtc(),
+          );
       if (Platform.isMacOS) {
-        unawaited(Process.run('open', <String>['-R', path]).catchError((_) => ProcessResult(0, 1, '', '')));
+        unawaited(
+          Process.run('open', <String>[
+            '-R',
+            path,
+          ]).catchError((_) => ProcessResult(0, 1, '', '')),
+        );
       }
       return '已导出至 $path';
     } catch (_) {
@@ -741,9 +798,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
       return empty;
     }
     final state = ref.watch(activityControllerProvider);
-    final enrolledAids = <String>{
-      for (final item in state.myItems) item.aid,
-    };
+    final enrolledAids = <String>{for (final item in state.myItems) item.aid};
     final list = <TimetableOverlayItem>[];
     for (final a in state.activities) {
       if (!a.isRegistered && !enrolledAids.contains(a.aid)) continue;
@@ -776,15 +831,13 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
   }) {
     final colorScheme = Theme.of(context).colorScheme;
     final running = status.isRunning;
-    final statusColor =
-        running ? AppTheme.success : colorScheme.onSurface.withValues(alpha: .55);
+    final statusColor = running
+        ? AppTheme.success
+        : colorScheme.onSurface.withValues(alpha: .55);
 
     return Container(
       margin: EdgeInsets.only(top: compact ? 0 : 4, bottom: compact ? 2 : 6),
-      padding: EdgeInsets.symmetric(
-        horizontal: 0,
-        vertical: compact ? 8 : 9,
-      ),
+      padding: EdgeInsets.symmetric(horizontal: 0, vertical: compact ? 8 : 9),
       child: compact
           ? Row(
               crossAxisAlignment: CrossAxisAlignment.center,
@@ -799,7 +852,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 15,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.w500,
                         color: statusColor,
                       ),
                     ),
@@ -812,7 +865,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 15,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.w500,
                         color: colorScheme.onSurface,
                       ),
                     ),
@@ -855,12 +908,11 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                         viewOnly ? '成绩查询' : (running ? '成绩监控运行中' : '成绩监控已停止'),
                         style: TextStyle(
                           fontSize: 15.5,
-                          fontWeight: FontWeight.w700,
+                          fontWeight: FontWeight.w500,
                           color: viewOnly ? colorScheme.onSurface : statusColor,
                         ),
                       ),
-                      if (!viewOnly)
-                        _QueryCountBadge(status: status),
+                      if (!viewOnly) _QueryCountBadge(status: status),
                     ],
                   ),
                 ),
@@ -908,15 +960,23 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     if (ref.watch(unifiedAuthProvider.select((view) => view.showVExpiry))) {
       return GlassCard(
         borderRadius: embeddedTimetableCardRadius,
-        padding: EdgeInsets.symmetric(horizontal: compact ? 16 : 22, vertical: 14),
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 16 : 22,
+          vertical: 14,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('您的微账号登录似乎已经失效', style: Theme.of(context).textTheme.titleMedium),
+            Text(
+              '您的微账号登录似乎已经失效',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
             const SizedBox(height: 4),
             Text(
               '这可能会影响您使用职业讲座相关功能。请您在校园网下前往设置-账号与登录重新登录。',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+              style: Theme.of(
+                context,
+              ).textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
             ),
           ],
         ),
@@ -936,8 +996,8 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
       final hint = settings.username.isEmpty
           ? '暂无动态'
           : latest == null
-              ? '暂无动态'
-              : '最新课程  ${latest.kcname}';
+          ? '暂无动态'
+          : '最新课程  ${latest.kcname}';
       return GlassCard(
         borderRadius: embeddedTimetableCardRadius,
         padding: EdgeInsets.symmetric(
@@ -961,8 +1021,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                   ),
                 ),
               ),
-              if (pool.isNotEmpty)
-                _historyTypeMenu(cs, pool, tinyColor),
+              if (pool.isNotEmpty) _historyTypeMenu(cs, pool, tinyColor),
             ],
           ),
         ),
@@ -1021,7 +1080,9 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
       if (normalizedType == 'activity' || normalizedType == 'activities') {
         requestNav(AppNavTarget.activities);
       } else if (normalizedType == 'timetable') {
-        if (FeatureGateService.instance.isEnabled(FeatureGateService.flag1118MonitorDevNotice)) {
+        if (FeatureGateService.instance.isEnabled(
+          FeatureGateService.flag1118MonitorDevNotice,
+        )) {
           ToastHost().show('紧锣密鼓开发中，敬请期待！');
         }
         unawaited(ref.read(timetableControllerProvider.notifier).refresh());
@@ -1049,7 +1110,12 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                 height: 26,
                 child: Row(
                   children: [
-                    _historyTypeMenu(cs, pool, tinyColor, current: normalizedType),
+                    _historyTypeMenu(
+                      cs,
+                      pool,
+                      tinyColor,
+                      current: normalizedType,
+                    ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
@@ -1065,8 +1131,8 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                         tooltip: '上一条',
                         color: cs.onSurface.withValues(alpha: .6),
                         onTap: () => setState(() {
-                          _historyIndex = (index - 1 + filtered.length) %
-                              filtered.length;
+                          _historyIndex =
+                              (index - 1 + filtered.length) % filtered.length;
                         }),
                       ),
                       Text(
@@ -1074,7 +1140,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                         style: TextStyle(
                           fontSize: 11.5,
                           color: tinyColor,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                       _IconTap(
@@ -1104,7 +1170,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: compact ? 17 : 18,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: FontWeight.w500,
                   color: cs.onSurface,
                 ),
               ),
@@ -1133,7 +1199,9 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
       final title = (legacy['title'] ?? legacy['type'] ?? '最新动态').toString();
       final message = (legacy['message'] ?? legacy['body'] ?? '').toString();
       final type = (legacy['type'] ?? 'grades').toString();
-      final atRaw = (legacy['at'] ?? legacy['time'] ?? legacy['timestamp'] ?? '').toString();
+      final atRaw =
+          (legacy['at'] ?? legacy['time'] ?? legacy['timestamp'] ?? '')
+              .toString();
       final at = atRaw.isEmpty ? DateTime.now().toIso8601String() : atRaw;
       return <NotificationCenterEntry>[
         NotificationCenterEntry(
@@ -1183,7 +1251,9 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     final now = DateTime.now();
     String two(int n) => n.toString().padLeft(2, '0');
     final hm = '${two(local.hour)}:${two(local.minute)}';
-    if (local.year == now.year && local.month == now.month && local.day == now.day) {
+    if (local.year == now.year &&
+        local.month == now.month &&
+        local.day == now.day) {
       return '今天 $hm';
     }
     return '${two(local.month)}-${two(local.day)} $hm';
@@ -1200,10 +1270,9 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     for (final e in pool) {
       if (!types.contains(e.type)) types.add(e.type);
     }
-    final currentFilter =
-        _eventFilter == 'all' || !types.contains(_eventFilter)
-            ? 'all'
-            : _eventFilter;
+    final currentFilter = _eventFilter == 'all' || !types.contains(_eventFilter)
+        ? 'all'
+        : _eventFilter;
     final label = currentFilter == 'all'
         ? (current == null ? _eventLabel('grades') : _eventLabel(current))
         : _eventLabel(currentFilter);
@@ -1224,10 +1293,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
       itemBuilder: (context) => [
         const PopupMenuItem<String>(value: 'all', child: Text('全部')),
         for (final t in types)
-          PopupMenuItem<String>(
-            value: t,
-            child: Text(_eventLabel(t)),
-          ),
+          PopupMenuItem<String>(value: t, child: Text(_eventLabel(t))),
       ],
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -1242,7 +1308,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
               label,
               style: TextStyle(
                 fontSize: 11.5,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w500,
                 color: color,
               ),
             ),
@@ -1257,12 +1323,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
   /// 单门成绩正文：绩点 / 平时成绩 / 期末成绩 / 加权成绩
   String _entryLine(_LatestEntry e, {required bool withName}) {
     final prefix = withName ? '${e.name}： ' : '';
-    return '$prefix${joinMeta([
-      '绩点：${e.gpa}',
-      '平时成绩：${_dashIfEmpty(e.daily)}',
-      '期末成绩：${_dashIfEmpty(e.finalScore)}',
-      '加权成绩：${_dashIfEmpty(e.weighted)}',
-    ])}';
+    return '$prefix${joinMeta(['绩点：${e.gpa}', '平时成绩：${_dashIfEmpty(e.daily)}', '期末成绩：${_dashIfEmpty(e.finalScore)}', '加权成绩：${_dashIfEmpty(e.weighted)}'])}';
   }
 
   String _dashIfEmpty(String v) => v.trim().isEmpty ? '-' : v.trim();
@@ -1582,10 +1643,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               // 左侧留 6 份，保证“修读课程”这类四字标签在最小窗口下不被截断
-              Expanded(
-                flex: 6,
-                child: _statHeader(tile, cs, compact: compact),
-              ),
+              Expanded(flex: 6, child: _statHeader(tile, cs, compact: compact)),
               const SizedBox(width: 16),
               Expanded(
                 flex: 5,
@@ -1628,7 +1686,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: compact ? 13.5 : _statLabelSize,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               height: 1.1,
               color: cs.onSurfaceVariant,
             ),
@@ -1739,7 +1797,7 @@ class _TagChip extends StatelessWidget {
     ),
     child: Text(
       text,
-      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color),
+      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: color),
     ),
   );
 }
@@ -1820,10 +1878,7 @@ class _ControlButton extends StatelessWidget {
       onTap: onTap,
       borderRadius: AppShape.inner,
       child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 10,
-        ),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
@@ -1846,7 +1901,7 @@ class _ControlButton extends StatelessWidget {
               label,
               style: TextStyle(
                 fontSize: 13,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w500,
                 color: color,
               ),
             ),
@@ -1873,7 +1928,6 @@ class _LatestEntry {
   });
 }
 
-
 /// 最近成功查询时间：当日显示 HH:mm，跨日显示 MM-dd HH:mm。
 String timeLabelOf(String raw) {
   final dt = DateTime.tryParse(raw);
@@ -1882,7 +1936,9 @@ String timeLabelOf(String raw) {
   final now = DateTime.now();
   String two(int n) => n.toString().padLeft(2, '0');
   final hm = '${two(local.hour)}:${two(local.minute)}';
-  if (local.year == now.year && local.month == now.month && local.day == now.day) {
+  if (local.year == now.year &&
+      local.month == now.month &&
+      local.day == now.day) {
     return hm;
   }
   return '${two(local.month)}-${two(local.day)} $hm';
@@ -1911,7 +1967,7 @@ class _QueryCountBadge extends StatelessWidget {
         '查询 ${status.totalQueries} 次',
         style: TextStyle(
           fontSize: 11.5,
-          fontWeight: FontWeight.w600,
+          fontWeight: FontWeight.w500,
           color: cs.primary,
         ),
       ),
@@ -1969,7 +2025,11 @@ class _TextTap extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
         child: Text(
           label,
-          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: color),
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w500,
+            color: color,
+          ),
         ),
       ),
     ),

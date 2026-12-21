@@ -300,7 +300,7 @@ class UnifiedAuthApi {
     if (!_auth.loadRecord().careerEnabled)
       return {'authorized': false, 'state': 'signedOut'};
     await _auth.career.load();
-    final state = await _auth.career.checkStatus();
+    var state = await _auth.career.checkStatus();
     if (LoginManager.automaticRenewal &&
         state == PlatformAuthState.authorizationInvalid) {
       // 授权失效时优先用仍然有效的微人大会话静默重建。
@@ -311,6 +311,11 @@ class UnifiedAuthApi {
           'authorized': true,
           'recovered': true,
         };
+      }
+      // 微人大会话本身也过期了：用已保存密码 + 本地验证码识别重建会话，
+      // 授权会在重建链路里一并完成，成功后再确认一次。
+      if (await _auth.renewVSilently()) {
+        state = await _auth.career.checkStatus();
       }
     }
     return <String, dynamic>{

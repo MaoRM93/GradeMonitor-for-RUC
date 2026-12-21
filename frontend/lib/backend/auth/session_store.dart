@@ -21,6 +21,41 @@ import 'package:grademonitor/core/service/android_platform_service.dart';
 
 final AppLogger _logger = AppLogger('backend.auth.session_store');
 
+/// 可注入的会话安全存储后端（用于测试隔离，禁止回退到正式系统存储）。
+abstract class SessionStorageBackend {
+  bool save(Map<String, dynamic> payload);
+  Map<String, dynamic>? load();
+  bool clear();
+}
+
+/// 纯内存会话存储后端（供自动化测试与隔离模拟使用）。
+class InMemorySessionBackend implements SessionStorageBackend {
+  Map<String, dynamic>? payload;
+  int saveCalls = 0;
+  int loadCalls = 0;
+  int clearCalls = 0;
+
+  @override
+  bool save(Map<String, dynamic> payload) {
+    saveCalls++;
+    this.payload = Map<String, dynamic>.from(payload);
+    return true;
+  }
+
+  @override
+  Map<String, dynamic>? load() {
+    loadCalls++;
+    return payload == null ? null : Map<String, dynamic>.from(payload!);
+  }
+
+  @override
+  bool clear() {
+    clearCalls++;
+    payload = null;
+    return true;
+  }
+}
+
 /// 登录会话持久化存储。
 class SessionStore {
   SessionStore._();
@@ -28,6 +63,44 @@ class SessionStore {
   static const String sessionFileName = 'session.json';
   static const String keychainService = 'GradeMonitor';
   static const String keychainAccount = 'session-cookies';
+
+  /// 测试专用会话安全存储后端覆盖；设置后完全绕过平台钥匙串 / DPAPI / Keystore / 文件。
+  static SessionStorageBackend? testBackendOverride;
+
+  /// 最近一次会话读取状态与变更元数据（不含 Cookie 或账号明文）。
+  static CredentialReadState lastReadState = CredentialReadState.missing;
+  static DateTime? lastStateChangeUtc;
+  static String? lastStateError;
+  static String? lastChangeSource;
+  static CredentialClearReason? lastClearReason;
+
+  static void _recordState({
+    CredentialReadState? readState,
+    String? source,
+    CredentialClearReason? reason,
+    String? error,
+  }) {
+    if (readState != null) {
+      lastReadState = readState;
+    }
+    lastStateChangeUtc = DateTime.now().toUtc();
+    if (source != null && source.isNotEmpty) {
+      lastChangeSource = source;
+    }
+    if (reason != null) {
+      lastClearReason = reason;
+    }
+    lastStateError = error;
+  }
+
+  static void _guardTestStorage(String op) {
+    if (testBackendOverride == null &&
+        (CredentialsStorage.blockRealStorage ||
+            CacheStorage.testDataDirOverride != null)) {
+      _logger.warning('测试环境未配置会话安全存储隔离，已拒绝执行 $op');
+      throw StateError('测试环境未配置会话安全存储隔离，已拒绝访问正式系统安全存储 ($op)');
+    }
+  }
 
   static Map<String, dynamic>? _cache;
   static bool _loaded = false;
@@ -38,6 +111,18 @@ class SessionStore {
   static void resetMemoryCache() {
     _cache = null;
     _loaded = false;
+  }
+
+  /// 重置测试隔离覆盖与状态元数据。
+  static void resetTestOverrides() {
+    testBackendOverride = null;
+    memoryOnly = false;
+    lastReadState = CredentialReadState.missing;
+    lastStateChangeUtc = null;
+    lastStateError = null;
+    lastChangeSource = null;
+    lastClearReason = null;
+    resetMemoryCache();
   }
 
   // ---------------------------------------------------------------- 加解密
@@ -163,6 +248,7 @@ class SessionStore {
     String loginMode = '',
     String username = '',
     List<StoredCookie>? cookies,
+    String source = '',
   }) {
     final jwMap = _toStringMap(sessionCookies['jw']);
     final casMap = _toStringMap(sessionCookies['cas']);
@@ -177,10 +263,31 @@ class SessionStore {
       if (cookies != null && cookies.isNotEmpty)
         'cookies': cookies.map((c) => c.toJson()).toList(),
     };
+    final override = testBackendOverride;
+    if (override != null) {
+      _cache = payload;
+      _loaded = true;
+      final ok = override.save(payload);
+      if (ok) {
+        _recordState(
+          readState: CredentialReadState.present,
+          source: source.isEmpty ? 'test_backend' : source,
+        );
+      }
+      return ok;
+    }
+    _guardTestStorage('save');
+
     _cache = payload;
     _loaded = true;
 
-    if (memoryOnly) return true;
+    if (memoryOnly) {
+      _recordState(
+        readState: CredentialReadState.present,
+        source: source.isEmpty ? 'memory_only' : source,
+      );
+      return true;
+    }
     final plain = jsonEncode(payload);
     final path = _dataFile(sessionFileName);
 
@@ -195,8 +302,20 @@ class SessionStore {
             file.deleteSync();
           }
         } catch (_) {}
+        _recordState(
+          readState: CredentialReadState.present,
+          source: source.isEmpty ? 'save' : source,
+        );
+        _logger.info(
+          '会话保存成功，平台=android，模式=$loginMode，来源=${source.isEmpty ? "unknown" : source}',
+        );
         return true;
       }
+      _recordState(
+        readState: CredentialReadState.unavailable,
+        source: source,
+        error: 'android_keystore_write_failed',
+      );
       _logger.warning('Android Keystore 写会话失败，拒绝降级为明文 Base64');
       return false;
     }
@@ -209,6 +328,13 @@ class SessionStore {
             file.deleteSync();
           }
         } catch (_) {}
+        _recordState(
+          readState: CredentialReadState.present,
+          source: source.isEmpty ? 'save' : source,
+        );
+        _logger.info(
+          '会话保存成功，平台=macos，模式=$loginMode，来源=${source.isEmpty ? "unknown" : source}',
+        );
         return true;
       }
     }
@@ -218,9 +344,21 @@ class SessionStore {
       if (blob != null && blob.isNotEmpty) {
         try {
           _writeBytesRestricted(path, blob);
+          _recordState(
+            readState: CredentialReadState.present,
+            source: source.isEmpty ? 'save' : source,
+          );
+          _logger.info(
+            '会话保存成功，平台=windows，模式=$loginMode，来源=${source.isEmpty ? "unknown" : source}',
+          );
           return true;
         } catch (e) {
-          _logger.warning('写会话文件失败: $e');
+          _recordState(
+            readState: CredentialReadState.readFailed,
+            source: source,
+            error: e.runtimeType.toString(),
+          );
+          _logger.warning('写会话文件失败: ${e.runtimeType}');
           return false;
         }
       }
@@ -230,15 +368,38 @@ class SessionStore {
     try {
       final encoded = ascii.encode(base64.encode(utf8.encode(plain)));
       _writeBytesRestricted(path, Uint8List.fromList(encoded));
+      _recordState(
+        readState: CredentialReadState.present,
+        source: source.isEmpty ? 'save' : source,
+      );
       return true;
     } catch (e) {
-      _logger.warning('写会话文件失败: $e');
+      _recordState(
+        readState: CredentialReadState.readFailed,
+        source: source,
+        error: e.runtimeType.toString(),
+      );
+      _logger.warning('写会话文件失败: ${e.runtimeType}');
       return false;
     }
   }
 
   /// 读取会话；不存在或损坏返回 `null`。
   static Map<String, dynamic>? load() {
+    final override = testBackendOverride;
+    if (override != null) {
+      final payload = override.load();
+      _cache = payload;
+      _loaded = true;
+      _recordState(
+        readState: payload != null
+            ? CredentialReadState.present
+            : CredentialReadState.missing,
+      );
+      return payload;
+    }
+    _guardTestStorage('load');
+
     if (_loaded) {
       return _cache;
     }
@@ -263,6 +424,13 @@ class SessionStore {
       if (!file.existsSync()) {
         if (Platform.isMacOS && !macItemNotFound) {
           _loaded = false;
+          _recordState(
+            readState: CredentialReadState.tempUnavailable,
+            error: 'keychain_session_temp_unavailable',
+          );
+          _logger.warning('会话读取失败，钥匙串暂时不可用');
+        } else {
+          _recordState(readState: CredentialReadState.missing);
         }
         return null;
       }
@@ -270,7 +438,11 @@ class SessionStore {
       Uint8List raw;
       try {
         raw = file.readAsBytesSync();
-      } catch (_) {
+      } catch (e) {
+        _recordState(
+          readState: CredentialReadState.readFailed,
+          error: e.runtimeType.toString(),
+        );
         return null;
       }
 
@@ -293,12 +465,21 @@ class SessionStore {
     try {
       final decoded = jsonDecode(plain);
       if (decoded is! Map) {
+        _recordState(
+          readState: CredentialReadState.corrupted,
+          error: 'session_not_map',
+        );
         return null;
       }
       final payload = Map<String, dynamic>.from(decoded);
       _cache = payload;
+      _recordState(readState: CredentialReadState.present);
       return payload;
     } catch (_) {
+      _recordState(
+        readState: CredentialReadState.corrupted,
+        error: 'session_json_decode_failed',
+      );
       _logger.warning('会话数据无法解析，按未登录处理');
       return null;
     }
@@ -307,14 +488,34 @@ class SessionStore {
   /// 清除会话（退出登录时调用）。
   static bool memoryOnly = false;
 
-  static bool clear() {
+  static bool clear({
+    CredentialClearReason reason = CredentialClearReason.unknown,
+    String source = '',
+  }) {
+    final override = testBackendOverride;
+    if (override != null) {
+      memoryOnly = false;
+      _cache = null;
+      _loaded = true;
+      final ok = override.clear();
+      _recordState(
+        readState: CredentialReadState.missing,
+        source: source.isEmpty ? 'test_backend' : source,
+        reason: reason,
+      );
+      return ok;
+    }
+    _guardTestStorage('clear');
+
     memoryOnly = false;
     _cache = null;
     _loaded = true;
 
     var ok = true;
     if (Platform.isAndroid) {
-      ok = AndroidPlatformService.instance.deleteSecureSync(keychainAccount) && ok;
+      ok =
+          AndroidPlatformService.instance.deleteSecureSync(keychainAccount) &&
+          ok;
     } else if (Platform.isMacOS) {
       try {
         final result = Process.runSync('security', const <String>[
@@ -344,18 +545,47 @@ class SessionStore {
       ok = false;
       _logger.warning('删除会话文件失败: ${e.runtimeType}');
     }
+    _recordState(
+      readState: CredentialReadState.missing,
+      source: source.isEmpty ? 'clear' : source,
+      reason: reason,
+      error: ok ? null : 'clear_session_failed',
+    );
+    _logger.info(
+      '会话清除${ok ? "成功" : "失败"}，原因=${reason.name}，来源=${source.isEmpty ? "unknown" : source}',
+    );
     return ok;
   }
 
   /// 异步清除已保存会话（确保 Android Keystore 等异步清理结果可被上层核验）。
-  static Future<bool> clearSessionAsync() async {
+  static Future<bool> clearSessionAsync({
+    CredentialClearReason reason = CredentialClearReason.unknown,
+    String source = '',
+  }) async {
+    final override = testBackendOverride;
+    if (override != null) {
+      memoryOnly = false;
+      _cache = null;
+      _loaded = true;
+      final ok = override.clear();
+      _recordState(
+        readState: CredentialReadState.missing,
+        source: source.isEmpty ? 'test_backend' : source,
+        reason: reason,
+      );
+      return ok;
+    }
+    _guardTestStorage('clearSessionAsync');
+
     memoryOnly = false;
     _cache = null;
     _loaded = true;
 
     var ok = true;
     if (Platform.isAndroid) {
-      ok = await AndroidPlatformService.instance.deleteSecure(keychainAccount) && ok;
+      ok =
+          await AndroidPlatformService.instance.deleteSecure(keychainAccount) &&
+          ok;
       try {
         final path = _dataFile(sessionFileName);
         final file = File(path);
@@ -366,9 +596,18 @@ class SessionStore {
         ok = false;
         _logger.warning('删除会话文件失败: ${e.runtimeType}');
       }
+      _recordState(
+        readState: CredentialReadState.missing,
+        source: source.isEmpty ? 'clearSessionAsync' : source,
+        reason: reason,
+        error: ok ? null : 'android_delete_session_failed',
+      );
+      _logger.info(
+        '会话清除${ok ? "成功" : "失败"}，原因=${reason.name}，来源=${source.isEmpty ? "unknown" : source}',
+      );
       return ok;
     }
-    return clear();
+    return clear(reason: reason, source: source);
   }
 
   /// 把已保存的 cookie 灌进 [HttpSession]。
@@ -416,6 +655,7 @@ class SessionStore {
     HttpSession session, {
     String loginMode = '',
     String username = '',
+    String source = '',
   }) {
     final snap = snapshot(session);
     final exported = session.exportCookies();
@@ -424,6 +664,7 @@ class SessionStore {
       loginMode: loginMode,
       username: username,
       cookies: exported,
+      source: source,
     );
   }
 
@@ -495,7 +736,10 @@ class SessionStore {
   }
 
   /// 清除已保存的会话（等价于 [clear]）。
-  static bool clearSession() => clear();
+  static bool clearSession({
+    CredentialClearReason reason = CredentialClearReason.unknown,
+    String source = '',
+  }) => clear(reason: reason, source: source);
 
   /// 本地是否存在已保存的会话。
   static bool hasSession() {

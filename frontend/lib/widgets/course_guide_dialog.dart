@@ -90,7 +90,7 @@ class _CourseGuideDialog extends StatelessWidget {
                 '查看选课指南',
                 style: TextStyle(
                   fontSize: 19,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w500,
                   color: cs.onSurface,
                 ),
               ),
@@ -169,7 +169,7 @@ class _GuideLinkTile extends StatelessWidget {
                   title,
                   style: TextStyle(
                     fontSize: 14,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                     color: cs.onSurface,
                   ),
                 ),

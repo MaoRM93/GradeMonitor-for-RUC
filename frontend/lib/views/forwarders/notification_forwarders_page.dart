@@ -323,7 +323,7 @@ class _NotificationForwardersPageState
                 child: Text(
                   title,
                   style: const TextStyle(
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w500,
                     fontSize: 17,
                   ),
                 ),
@@ -411,7 +411,7 @@ class _NotificationForwardersPageState
               if (!showBackButton) ...[
                 const Text(
                   '通知转发',
-                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
+                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.w500),
                 ),
                 const SizedBox(height: 20),
               ],
@@ -539,7 +539,7 @@ class _NotificationForwardersPageState
                 child: Text(
                   'Android 端 GradeMonitor 现已推出',
                   style: TextStyle(
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w500,
                     fontSize: 17,
                   ),
                 ),

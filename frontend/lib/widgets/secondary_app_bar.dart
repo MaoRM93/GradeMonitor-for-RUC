@@ -3,9 +3,10 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 
 class SecondaryAppBar extends StatelessWidget implements PreferredSizeWidget {
-  const SecondaryAppBar({super.key, this.title});
+  const SecondaryAppBar({super.key, this.title, this.actions});
 
   final String? title;
+  final List<Widget>? actions;
 
   @override
   Size get preferredSize => const Size.fromHeight(kToolbarHeight);
@@ -22,6 +23,7 @@ class SecondaryAppBar extends StatelessWidget implements PreferredSizeWidget {
             centerTitle: false,
             title: title == null ? null : Text(title!),
             titleSpacing: 4,
+            actions: actions,
             forceMaterialTransparency: true,
             leadingWidth: 60,
             leading: Padding(

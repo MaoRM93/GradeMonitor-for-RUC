@@ -344,8 +344,72 @@ class _ActivityDetailActionRow extends StatelessWidget {
   }
 
   Future<void> _primary(BuildContext context, RegistrationState state) async {
-    if (state == RegistrationState.full) {
-      if (!controller.monitorEnabled) return;
+    if (state != RegistrationState.available) {
+      await toggleLectureReminder(context, controller, activity);
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('确认报名？'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(activity.name, style: const TextStyle(fontWeight: FontWeight.w500)),
+            const SizedBox(height: 8),
+            Text('时间：${activity.startTime?.toLocal().toString().substring(0, 16) ?? '待定'}'),
+            const SizedBox(height: 4),
+            Text('地点：${activity.location.isEmpty ? '待定' : activity.location}'),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认报名'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final result = await controller.register(activity);
+    ToastHost().show(result.message);
+  }
+
+  Future<void> _confirmCancel(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('确认退报？'),
+        content: Text('退报 ${activity.name} 后，名额可能被他人取得。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认退报'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final result = await controller.cancel(activity);
+    ToastHost().show(result.message);
+  }
+}
+
+Future<void> toggleLectureReminder(BuildContext context, ActivityController controller, SchoolActivity activity) async {
+    if (!controller.monitorEnabled) {
+      ToastHost().show('讲座订阅提醒暂未开启');
+      return;
+    }
+    if (activity.effectiveRegistrationState == RegistrationState.full) {
       if (controller.isWaitlistOn(activity.aid)) {
         controller.removeWaitlist(activity.aid);
         ToastHost().show('已取消候补提醒');
@@ -395,65 +459,7 @@ class _ActivityDetailActionRow extends StatelessWidget {
       }
       return;
     }
-    if (state != RegistrationState.available) {
-      if (controller.monitorEnabled) {
-        final on = controller.isReminderOn(activity.aid);
-        controller.setReminder(activity.aid, enabled: !on);
-      }
-      return;
-    }
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('确认报名？'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(activity.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-            const SizedBox(height: 8),
-            Text('时间：${activity.startTime?.toLocal().toString().substring(0, 16) ?? '待定'}'),
-            const SizedBox(height: 4),
-            Text('地点：${activity.location.isEmpty ? '待定' : activity.location}'),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('确认报名'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !context.mounted) return;
-    final result = await controller.register(activity);
-    ToastHost().show(result.message);
-  }
-
-  Future<void> _confirmCancel(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('确认退报？'),
-        content: Text('退报 ${activity.name} 后，名额可能被他人取得。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('确认退报'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !context.mounted) return;
-    final result = await controller.cancel(activity);
-    ToastHost().show(result.message);
-  }
+    final on = controller.isReminderOn(activity.aid);
+    controller.setReminder(activity.aid, enabled: !on);
+    ToastHost().show(on ? '已取消讲座提醒' : '已开启讲座提醒');
 }

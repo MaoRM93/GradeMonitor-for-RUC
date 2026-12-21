@@ -17,6 +17,8 @@ import 'package:grademonitor/core/theme/app_theme.dart';
 import 'package:grademonitor/providers/unified_auth_provider.dart';
 import 'package:grademonitor/views/auth/force_login_page.dart';
 
+import 'support/test_storage_isolation.dart';
+
 class _MemoryCredentialBackend implements CredentialBackend {
   final Map<String, String> secrets = <String, String>{};
   String? password;
@@ -55,10 +57,8 @@ void main() {
 
   setUp(() {
     tempDir = Directory.systemTemp.createTempSync('force_relogin_test_');
-    CacheStorage.testDataDirOverride = tempDir.path;
-    CacheStorage.resetDataDirCache();
+    TestStorageIsolation.install(dataDir: tempDir.path);
     CacheStorage.setActiveAccount(null);
-    SessionStore.resetMemoryCache();
     TeachingAuth.reset();
     prevPrefsPath = AppPrefsStorage.debugFilePath;
     AppPrefsStorage.debugFilePath = '${tempDir.path}/app_prefs.json';
@@ -68,9 +68,7 @@ void main() {
   tearDown(() {
     AppPrefsStorage.debugFilePath = prevPrefsPath;
     AppPrefsStorage.reload();
-    SessionStore.resetMemoryCache();
-    CacheStorage.testDataDirOverride = null;
-    CacheStorage.resetDataDirCache();
+    TestStorageIsolation.uninstall(clearDataDirOverride: true);
     CacheStorage.setActiveAccount(null);
     if (tempDir.existsSync()) {
       tempDir.deleteSync(recursive: true);

@@ -156,6 +156,7 @@ class DeveloperAuthService {
           headers: <String, String>{
             'Accept': 'application/vnd.github+json',
             'Authorization': 'Bearer $token',
+            'User-Agent': 'GradeMonitor',
             'X-GitHub-Api-Version': '2022-11-28',
           },
           responseType: ResponseType.plain,
@@ -173,8 +174,7 @@ class DeveloperAuthService {
 
     final statusCode = response.statusCode ?? 0;
     final rawText = (response.data ?? '').toString();
-    final snippet =
-        rawText.length > 200 ? rawText.substring(0, 200) : rawText;
+    final snippet = rawText.length > 200 ? rawText.substring(0, 200) : rawText;
 
     if (statusCode == 401) {
       throw const DeveloperAuthError(rejectMessage, statusCode: 401);
@@ -238,14 +238,21 @@ class DeveloperAuthService {
   ) async {
     final cleanMngId = mngId.trim();
     final cleanAccount = account.trim();
-    final cleanToken = token.trim();
+    var cleanToken = token.trim();
+    if (cleanToken.toLowerCase().startsWith('bearer ')) {
+      cleanToken = cleanToken.substring(7).trim();
+    } else if (cleanToken.toLowerCase().startsWith('token ')) {
+      cleanToken = cleanToken.substring(6).trim();
+    }
+    cleanToken = cleanToken.replaceAll(RegExp(r'\s+'), '');
 
     if (cleanAccount.isEmpty || cleanToken.isEmpty) {
       throw const DeveloperAuthError(rejectMessage, statusCode: 401);
     }
 
-    final manager =
-        cleanMngId.isNotEmpty ? _lookup(cleanMngId) : _lookup(cleanAccount);
+    final manager = cleanMngId.isNotEmpty
+        ? _lookup(cleanMngId)
+        : _lookup(cleanAccount);
     if (manager == null) {
       _logger.info('开发者登录被拒：LoginMngID 未命中注册表');
       throw const DeveloperAuthError(rejectMessage, statusCode: 401);
@@ -265,25 +272,22 @@ class DeveloperAuthService {
     }
 
     if (!CredentialsStorage.saveSecret(_secretToken, cleanToken)) {
-      throw const DeveloperAuthError(
-        '无法安全保存登录信息，请检查系统钥匙串权限。',
-        statusCode: 500,
-      );
+      if (!CredentialsStorage.secureStorageSupported) {
+        throw const DeveloperAuthError(
+          '当前平台暂不支持安全凭据存储，无法保存开发者登录状态。',
+          statusCode: 500,
+        );
+      }
+      throw const DeveloperAuthError('无法安全保存登录信息，请检查系统钥匙串权限。', statusCode: 500);
     }
 
     final savedMetadata =
         CredentialsStorage.saveSecret(_secretLogin, actualLogin) &&
-            CredentialsStorage.saveSecret(_secretMngId, manager.mngId) &&
-            CredentialsStorage.saveSecret(
-              _secretUserId,
-              manager.userId.toString(),
-            );
+        CredentialsStorage.saveSecret(_secretMngId, manager.mngId) &&
+        CredentialsStorage.saveSecret(_secretUserId, manager.userId.toString());
     if (!savedMetadata) {
       logout();
-      throw const DeveloperAuthError(
-        '无法安全保存登录信息，请检查系统钥匙串权限。',
-        statusCode: 500,
-      );
+      throw const DeveloperAuthError('无法安全保存登录信息，请检查系统钥匙串权限。', statusCode: 500);
     }
 
     _verifiedUserId = manager.userId;

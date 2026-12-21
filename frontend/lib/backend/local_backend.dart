@@ -9,6 +9,8 @@ import 'package:cryptography/cryptography.dart';
 import 'package:dio/dio.dart';
 
 import '../core/logger/app_logger.dart';
+import '../providers/grades_provider.dart';
+import '../views/scheme/scheme_core.dart';
 import 'auth/cas_login.dart';
 import 'auth/jw_login.dart';
 import 'auth/login_manager.dart';
@@ -91,9 +93,18 @@ class LocalBackend {
   Map<String, dynamic> _gradesCache = <String, dynamic>{};
   Map<String, dynamic>? _rankCache;
 
+  // 核心排名独立内存缓存与并发去重（与普通排名完全隔离，不落盘、不触发通知）
+  String? _coreRankCacheKey;
+  Map<String, dynamic>? _coreRankCacheData;
+  final Map<String, Future<Map<String, dynamic>>> _inFlightCoreRank =
+      <String, Future<Map<String, dynamic>>>{};
+
   void _clearInMemoryAcademicCache() {
     _gradesCache = <String, dynamic>{};
     _rankCache = null;
+    _coreRankCacheKey = null;
+    _coreRankCacheData = null;
+    _inFlightCoreRank.clear();
   }
 
   // 验证码会话池（与取码时的 HttpSession 绑定，TTL 180s）
@@ -437,6 +448,9 @@ class LocalBackend {
       return LocalApiResponse(200, _handleGetLatestChange());
     }
     if (method == 'GET' && path == '/api/rank') {
+      if (query['scope'] == 'core') {
+        return LocalApiResponse(200, await _handleGetCoreRank());
+      }
       return LocalApiResponse(200, _handleGetRank());
     }
 
@@ -911,16 +925,14 @@ class LocalBackend {
     reloadAccountCache: _initCache,
   );
 
-  Future<Map<String, dynamic>> _handleUnifiedStatus() =>
-      _unifiedApi.status();
+  Future<Map<String, dynamic>> _handleUnifiedStatus() => _unifiedApi.status();
 
   Future<Map<String, dynamic>> _handleUnifiedCaptcha(
     Map<String, dynamic> body,
   ) => _unifiedApi.captcha(body);
 
-  Future<Map<String, dynamic>> _handleUnifiedLogin(
-    Map<String, dynamic> body,
-  ) => _unifiedApi.login(body);
+  Future<Map<String, dynamic>> _handleUnifiedLogin(Map<String, dynamic> body) =>
+      _unifiedApi.login(body);
 
   Future<Map<String, dynamic>> _handleUnifiedReauth(
     Map<String, dynamic> body,
@@ -947,13 +959,11 @@ class LocalBackend {
   Future<Map<String, dynamic>> _handleCareerProfile() =>
       _unifiedApi.careerProfile();
 
-  Future<Map<String, dynamic>> _handleCareerEnroll(
-    Map<String, dynamic> body,
-  ) => _unifiedApi.careerEnroll(body);
+  Future<Map<String, dynamic>> _handleCareerEnroll(Map<String, dynamic> body) =>
+      _unifiedApi.careerEnroll(body);
 
-  Future<Map<String, dynamic>> _handleCareerRemove(
-    Map<String, dynamic> body,
-  ) => _unifiedApi.careerRemove(body);
+  Future<Map<String, dynamic>> _handleCareerRemove(Map<String, dynamic> body) =>
+      _unifiedApi.careerRemove(body);
 
   Future<Map<String, dynamic>> _handleCareerStatus() =>
       _unifiedApi.careerStatus();
@@ -962,7 +972,8 @@ class LocalBackend {
 
   Map<String, dynamic> _handleGetGrades() {
     _requireGate('Flag-1070', '成绩数据');
-    if (!AccountLifecycleService.instance.hasActiveAccount || _gradesCache.isEmpty) {
+    if (!AccountLifecycleService.instance.hasActiveAccount ||
+        _gradesCache.isEmpty) {
       return const <String, dynamic>{'data': <dynamic>[], 'message': '暂无成绩数据'};
     }
     final courseList = _gradesCache.values.toList();
@@ -992,6 +1003,154 @@ class LocalBackend {
       return const <String, dynamic>{'data': null, 'message': '暂无排名数据'};
     }
     return <String, dynamic>{'data': _rankCache};
+  }
+
+  String _computeCoreGradesDigest(List<Map<String, dynamic>> rawGrades) {
+    final entries = <String>[
+      for (final row in rawGrades)
+        '${row['kth'] ?? ''}|${row['kcbh'] ?? ''}|${row['jczy010id'] ?? ''}|'
+            '${row['kclbname'] ?? ''}|${row['zcjname1'] ?? ''}|'
+            '${row['xf'] ?? ''}|${row['jd'] ?? ''}',
+    ]..sort();
+    return crypto.sha256
+        .convert(utf8.encode(entries.join('\n')))
+        .toString()
+        .substring(0, 24);
+  }
+
+  /// 核心绩排名查询（独立于普通排名缓存与监控通知）。
+  ///
+  /// - 仅在用户主动切换至「核心绩课程」范围时按需调用。
+  /// - 严格复用 `CoreGpaUtil.isValidForCalc` 生成 `jczy010id` 排除集合。
+  /// - 任一课程缺少 `jczy010id` 或存在计入/排除冲突，或官方统计口径与本地不一致时，
+  ///   明确返回 `verified: false`，绝不回退普通排名或提交空排除列表。
+  Future<Map<String, dynamic>> _handleGetCoreRank() async {
+    _requireGate('Flag-1071', '排名数据');
+    final lifecycle = AccountLifecycleService.instance;
+    final settings = SettingsStorage.loadSettings();
+    final username = settings['username']?.toString() ?? '';
+    final password = settings['password']?.toString() ?? '';
+    if (!lifecycle.hasActiveAccount ||
+        !TeachingAuth.canQuery(username, password)) {
+      throw LocalApiException(401, '请先登录');
+    }
+
+    final rawGrades = _gradesCache.values
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList(growable: false);
+    if (rawGrades.isEmpty) {
+      return const <String, dynamic>{
+        'data': null,
+        'verified': false,
+        'reason': '暂无成绩数据',
+      };
+    }
+
+    final courses = rawGrades
+        .map((row) => GradeCourse.fromJson(row))
+        .toList(growable: false);
+    final localCore = CoreGpaUtil.analyze(courses);
+    if (localCore.courses.isEmpty || localCore.gpa == null) {
+      return const <String, dynamic>{
+        'data': null,
+        'verified': false,
+        'reason': '暂无有效核心课程',
+      };
+    }
+
+    final accountHash = CacheStorage.accountHash(username);
+    final cachedSemesters =
+        CacheStorage.loadRankSemesters(account: username)?.semesters ??
+        const <String>[];
+    final gradesDigest = _computeCoreGradesDigest(rawGrades);
+    final cacheKey = crypto.sha256
+        .convert(
+          utf8.encode(
+            '$accountHash|${CoreGpaUtil.coreRuleVersion}|'
+            '${cachedSemesters.join(",")}|$gradesDigest',
+          ),
+        )
+        .toString();
+
+    if (_coreRankCacheKey == cacheKey && _coreRankCacheData != null) {
+      return _coreRankCacheData!;
+    }
+
+    final existing = _inFlightCoreRank[cacheKey];
+    if (existing != null) {
+      return existing;
+    }
+
+    final epoch = lifecycle.sessionEpoch;
+    final cacheEpoch = lifecycle.cacheEpoch;
+
+    final future = () async {
+      final result = await RankService(username, password).fetchLatestCoreRank(
+        rawGrades: rawGrades,
+        isIncluded: (row) =>
+            CoreGpaUtil.isValidForCalc(GradeCourse.fromJson(row)),
+      );
+      if (!_started ||
+          !lifecycle.isValid(
+            sessionEpoch: epoch,
+            cacheEpoch: cacheEpoch,
+            expectedAccount: username,
+          )) {
+        throw LocalApiException(409, '账号状态已变更');
+      }
+
+      if (!result.exclusion.canQuery) {
+        _log.warning('核心排名排除列表无法安全生成: ${result.exclusion.errorReason}');
+        return <String, dynamic>{
+          'data': null,
+          'verified': false,
+          'reason': '暂时无法核对核心排名',
+          'detail': result.exclusion.errorReason,
+        };
+      }
+
+      final data = result.rank;
+
+      final verification = RankService.verifyCoreRankStats(
+        data,
+        expectedCount: localCore.courses.length,
+        expectedSumXf: localCore.sumXf,
+        expectedSumJd: localCore.sumJd,
+        expectedGpa: localCore.gpa,
+      );
+      if (!verification.verified) {
+        _log.warning('核心排名统计口径校验未通过: ${verification.mismatchReason}');
+        return <String, dynamic>{
+          'data': null,
+          'verified': false,
+          'reason': '暂时无法核对核心排名',
+          'detail': verification.mismatchReason,
+        };
+      }
+
+      final payload = <String, dynamic>{'data': data, 'verified': true};
+      // 仅在仍处于同一账号/会话/缓存版本时写入核心排名独立缓存。
+      if (_started &&
+          lifecycle.isValid(
+            sessionEpoch: epoch,
+            cacheEpoch: cacheEpoch,
+            expectedAccount: username,
+          )) {
+        _coreRankCacheKey = cacheKey;
+        _coreRankCacheData = payload;
+      }
+      return payload;
+    }();
+
+    _inFlightCoreRank[cacheKey] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightCoreRank[cacheKey], future)) {
+        _inFlightCoreRank.remove(cacheKey);
+      }
+    }
   }
 
   // ---------- Settings 处理 ----------
@@ -1092,10 +1251,21 @@ class LocalBackend {
 
   /// 设置页可调整的本地业务模块开关：仅允许 1103–1118，不涉及远程闸门。
   static const Set<String> _localBusinessGateIds = <String>{
-    'Flag-1103', 'Flag-1104', 'Flag-1105',
-    'Flag-1107', 'Flag-1108', 'Flag-1109', 'Flag-1110',
-    'Flag-1111', 'Flag-1112', 'Flag-1113', 'Flag-1114',
-    'Flag-1115', 'Flag-1116', 'Flag-1117', 'Flag-1118',
+    'Flag-1103',
+    'Flag-1104',
+    'Flag-1105',
+    'Flag-1107',
+    'Flag-1108',
+    'Flag-1109',
+    'Flag-1110',
+    'Flag-1111',
+    'Flag-1112',
+    'Flag-1113',
+    'Flag-1114',
+    'Flag-1115',
+    'Flag-1116',
+    'Flag-1117',
+    'Flag-1118',
   };
 
   Future<Map<String, dynamic>> _handleLocalSetFeatures(
@@ -1159,10 +1329,7 @@ class LocalBackend {
       current.addAll(gates);
       final saved = FeatureGatesStorage.saveGates(current);
       unawaited(NewMonitorScheduler.instance.reschedule());
-      return <String, dynamic>{
-        'success': true,
-        'gates': saved,
-      };
+      return <String, dynamic>{'success': true, 'gates': saved};
     }
 
     final id = body['id']?.toString() ?? '';
@@ -1173,10 +1340,7 @@ class LocalBackend {
     _rejectLockedGates(<String>[id]);
     final saved = FeatureGatesStorage.setGate(id, value);
     unawaited(NewMonitorScheduler.instance.reschedule());
-    return <String, dynamic>{
-      'success': true,
-      'gates': saved,
-    };
+    return <String, dynamic>{'success': true, 'gates': saved};
   }
 
   Future<Map<String, dynamic>> _handleDeveloperPublishGates(
@@ -1926,9 +2090,7 @@ class LocalBackend {
       }
       final oldRank = CacheStorage.loadLocalRank(account: username);
       final rs = RankService(username, password);
-      final newRank = await rs.fetchLatestRank(
-        forceRefreshSemesters: true,
-      );
+      final newRank = await rs.fetchLatestRank(forceRefreshSemesters: true);
       if (!queryStillValid()) {
         return <String, dynamic>{
           'success': false,

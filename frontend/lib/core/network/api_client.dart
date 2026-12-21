@@ -221,16 +221,20 @@ class ApiClient {
     bool rememberMe = true,
   }) async {
     return _raiseOnError(
-      await dio.post(ApiPath.unifiedLogin, data: {
-        'include_career': includeCareer, 'renew_cas_only': renewCasOnly,
-        'username': username,
-        'password': password,
-        if (!passwordsShared) 'v_password': vPassword ?? '',
-        'passwords_shared': passwordsShared,
-        'my_captcha': myCaptcha,
-        'v_captcha': vCaptcha,
-        'remember_me': rememberMe,
-      }),
+      await dio.post(
+        ApiPath.unifiedLogin,
+        data: {
+          'include_career': includeCareer,
+          'renew_cas_only': renewCasOnly,
+          'username': username,
+          'password': password,
+          if (!passwordsShared) 'v_password': vPassword ?? '',
+          'passwords_shared': passwordsShared,
+          'my_captcha': myCaptcha,
+          'v_captcha': vCaptcha,
+          'remember_me': rememberMe,
+        },
+      ),
     );
   }
 
@@ -241,11 +245,14 @@ class ApiClient {
     bool rememberMe = true,
   }) async {
     return _raiseOnError(
-      await dio.post(ApiPath.unifiedReauth, data: {
-        'password': password,
-        'my_captcha': myCaptcha,
-        'remember_me': rememberMe,
-      }),
+      await dio.post(
+        ApiPath.unifiedReauth,
+        data: {
+          'password': password,
+          'my_captcha': myCaptcha,
+          'remember_me': rememberMe,
+        },
+      ),
     );
   }
 
@@ -257,12 +264,15 @@ class ApiClient {
     String captcha = '',
   }) async {
     return _raiseOnError(
-      await dio.post(ApiPath.unifiedPlatform, data: {
-        'username': username,
-        'platform': platform,
-        'password': password,
-        'captcha': captcha,
-      }),
+      await dio.post(
+        ApiPath.unifiedPlatform,
+        data: {
+          'username': username,
+          'platform': platform,
+          'password': password,
+          'captcha': captcha,
+        },
+      ),
     );
   }
 
@@ -307,19 +317,20 @@ class ApiClient {
     required List<Map<String, dynamic>> answers,
   }) async {
     return _raiseOnError(
-      await dio.post(ApiPath.careerPracticeEnroll, data: {
-        'activity_id': activityId,
-        'answers': answers,
-      }),
+      await dio.post(
+        ApiPath.careerPracticeEnroll,
+        data: {'activity_id': activityId, 'answers': answers},
+      ),
     );
   }
 
   /// 取消报名（type 固定 guiding，由后端组装）。
   Future<Response> careerPracticeRemove(String activityId) async {
     return _raiseOnError(
-      await dio.post(ApiPath.careerPracticeRemove, data: {
-        'activity_id': activityId,
-      }),
+      await dio.post(
+        ApiPath.careerPracticeRemove,
+        data: {'activity_id': activityId},
+      ),
     );
   }
 
@@ -346,6 +357,9 @@ class ApiClient {
     UpdateService().reportQuery();
     return dio.get(ApiPath.grades);
   }
+
+  Future<Response> getCoreRank() =>
+      dio.get(ApiPath.rank, queryParameters: {'scope': 'core'});
 
   Future<Response> getRank() async {
     UpdateService().reportQuery();
@@ -434,17 +448,22 @@ class ApiClient {
 
   /// 本地通知中心历史（仅进程内后端，不含网络请求）。
   Future<Response> getNotificationHistory({String? type, int limit = 30}) =>
-      dio.get(ApiPath.notifications, queryParameters: {
-        if (type != null && type.isNotEmpty) 'type': type,
-        'limit': limit,
-      });
+      dio.get(
+        ApiPath.notifications,
+        queryParameters: {
+          if (type != null && type.isNotEmpty) 'type': type,
+          'limit': limit,
+        },
+      );
 
   /// 标记通知已读；[all] 为 true 时全部标记。
-  Future<Response> markNotificationsRead({List<String>? ids, bool all = false}) =>
-      dio.post(ApiPath.notificationsRead, data: {
-        if (ids != null) 'ids': ids,
-        'all': all,
-      });
+  Future<Response> markNotificationsRead({
+    List<String>? ids,
+    bool all = false,
+  }) => dio.post(
+    ApiPath.notificationsRead,
+    data: {if (ids != null) 'ids': ids, 'all': all},
+  );
 
   /// 设置本地业务功能组开关（仅限 1103–1112，无需开发者解锁）。
   Future<Response> setLocalFeatureGates(Map<String, bool> gates) =>

@@ -22,6 +22,8 @@ import 'core/service/android_platform_service.dart';
 import 'core/service/backend_service.dart';
 import 'core/service/feature_gate_service.dart';
 import 'core/service/nav_signal.dart';
+import 'backend/auth/auth_auto_refresh.dart';
+import 'backend/auth/unified_auth_service.dart';
 import 'backend/service/auth_reminder_service.dart';
 import 'core/service/platform_info.dart';
 import 'backend/auth/legacy_auth_migration.dart';
@@ -84,7 +86,9 @@ Future<void> androidBackgroundMain() async {
     }
     try {
       // 无头引擎可能没有运行检测任务，先恢复账号，避免误清空系统队列。
-      CacheStorage.setActiveAccount(SettingsStorage.publicSettings()['username']?.toString());
+      CacheStorage.setActiveAccount(
+        SettingsStorage.publicSettings()['username']?.toString(),
+      );
       await ScheduleCoordinator.instance.syncAll(syncSucceeded: true);
     } catch (e) {
       log.warning('后台同步日程快照与提醒失败: ${e.runtimeType}');
@@ -262,7 +266,8 @@ Future<void> _initializeBackgroundServices(AppLogger log) async {
                 ),
               );
               if (isDesktopPlatform) {
-                if (!await windowManager.isVisible()) await windowManager.show();
+                if (!await windowManager.isVisible())
+                  await windowManager.show();
                 await windowManager.focus();
               }
               return;
@@ -303,9 +308,13 @@ Future<void> _initializeBackgroundServices(AppLogger log) async {
         'teachingWeek=$teachingWeek, accountHash=$accountHash',
       );
       if (Platform.isMacOS && route == 'schedule') {
-        unawaited(ScheduleCoordinator.instance.syncSnapshotOnly().catchError(
-          (Object error) { log.warning('刷新课表小组件失败: $error'); },
-        ));
+        unawaited(
+          ScheduleCoordinator.instance.syncSnapshotOnly().catchError((
+            Object error,
+          ) {
+            log.warning('刷新课表小组件失败: $error');
+          }),
+        );
       }
       requestScheduleDeepLink(
         ScheduleDeepLinkTarget(
@@ -330,8 +339,9 @@ Future<void> _initializeBackgroundServices(AppLogger log) async {
       final settings = SettingsStorage.loadSettings();
       final desktopWidgetEnabled =
           settings['desktop_widget_enabled'] as bool? ?? false;
-      await ScheduleWidgetBridge.instance
-          .setDesktopWidgetEnabled(desktopWidgetEnabled);
+      await ScheduleWidgetBridge.instance.setDesktopWidgetEnabled(
+        desktopWidgetEnabled,
+      );
     }
     unawaited(
       ScheduleCoordinator.instance.syncAll().catchError((Object e) {
@@ -340,13 +350,8 @@ Future<void> _initializeBackgroundServices(AppLogger log) async {
     );
     ScheduleCoordinator.instance.startForegroundReminderTimer();
 
-    // 启动时校验统一认证状态：已到期则补发一次重新登录提醒并登记下次提醒。
-    unawaited(
-      AuthReminderService.instance.check().catchError((Object e) {
-        log.warning('启动校验认证提醒失败: ${e.runtimeType}');
-        return AuthCheckResult.none;
-      }),
-    );
+    // 启动时按统一顺序执行：先补偿 120 小时主动刷新，再按最新周期检查提醒。
+    unawaited(_checkAuthRefreshAndReminder(log, scene: '启动'));
   } catch (e, stack) {
     log.error('后台服务初始化失败', e, stack);
   }
@@ -409,6 +414,31 @@ Future<_InitialWindowSize> _resolveInitialWindowSize(AppLogger log) async {
   }
 }
 
+/// 统一执行顺序：先检查 120 小时主动刷新，再按最新周期校验 6 / 6.5 / 7 天提醒。
+Future<void> _checkAuthRefreshAndReminder(
+  AppLogger log, {
+  required String scene,
+}) async {
+  if (!UnifiedAuthService.reauthRequired()) {
+    try {
+      final refresh = await UnifiedAuthService.instance.autoRefreshIfDue();
+      // 其他实例正在主动刷新时，跳过本次检查以免按旧周期误弹提醒。
+      if (refresh.status == AutoRefreshStatus.skipped &&
+          refresh.reason == 'locked') {
+        log.info('$scene检测到其他实例正在主动刷新，跳过旧周期提醒检查');
+        return;
+      }
+    } catch (e) {
+      log.warning('$scene主动续期失败: ${e.runtimeType}');
+    }
+  }
+  try {
+    await AuthReminderService.instance.check();
+  } catch (e) {
+    log.warning('$scene校验认证提醒失败: ${e.runtimeType}');
+  }
+}
+
 /// 从本地设置读取，决定是否显示托盘图标
 Future<bool> _shouldShowTray(AppLogger log) async {
   try {
@@ -468,12 +498,8 @@ class _GradeMonitorAppState extends State<GradeMonitorApp>
       unawaited(
         ScheduleCoordinator.instance.syncAll().catchError((Object _) {}),
       );
-      // 恢复前台：补发已到期但未投递的认证提醒。
-      unawaited(
-        AuthReminderService.instance.check().catchError((Object _) {
-          return AuthCheckResult.none;
-        }),
-      );
+      // 恢复前台：先补偿错过的主动刷新窗口，再按最新周期检查提醒。
+      unawaited(_checkAuthRefreshAndReminder(AppLogger('main'), scene: '恢复前台'));
     }
   }
 

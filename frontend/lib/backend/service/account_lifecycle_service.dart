@@ -28,9 +28,8 @@ class LogoutResult {
     required this.settings,
   });
 
-  String get message => success
-      ? '已退出登录'
-      : '已退出当前登录态，但部分本地清理未完成（${failedSteps.join(', ')}）';
+  String get message =>
+      success ? '已退出登录' : '已退出当前登录态，但部分本地清理未完成（${failedSteps.join(', ')}）';
 }
 
 /// 账号生命周期与会话版本中心（进程内单例）。
@@ -167,13 +166,26 @@ class AccountLifecycleService {
       purgeCaptchaSessions();
       return true;
     });
-    await runStep('session_store', () => SessionStore.clearSessionAsync());
+    await runStep(
+      'session_store',
+      () => SessionStore.clearSessionAsync(
+        reason: CredentialClearReason.userLogout,
+        source: 'AccountLifecycleService.logout',
+      ),
+    );
     await runStep(
       'credentials_password',
-      () => CredentialsStorage.clearPasswordAsync(),
+      () => CredentialsStorage.clearPasswordAsync(
+        reason: CredentialClearReason.userLogout,
+        source: 'AccountLifecycleService.logout',
+      ),
     );
     await runStep('credentials_v_password', () async {
-      return CredentialsStorage.clearSecret(UnifiedAuthService.vPasswordSecret);
+      return CredentialsStorage.clearSecret(
+        UnifiedAuthService.vPasswordSecret,
+        reason: CredentialClearReason.userLogout,
+        source: 'AccountLifecycleService.logout',
+      );
     });
 
     // 4.1 统一认证生命周期：取消认证提醒、清空账号记录与职业规划授权。

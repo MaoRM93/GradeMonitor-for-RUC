@@ -143,19 +143,18 @@ void main() {
       }
     });
 
-    test('普通只读服务不支持报名写入', () async {
+    test('已配置传输的服务可发起原生报名请求', () async {
       final t = _FakeTransport((method, path, params, bytes) async => _json({'code': 1, 'data': <dynamic>[]}));
-      String? seen;
       ActivityService? built;
       built = ActivityService(
         transport: t,
         storeDir: tmp.path,
         clock: () => fixedNow,
-        onRequest: (method, path) => seen = '$method $path',
       );
       expect(built.nativeWritesAvailable, isTrue);
-      final a = ActivityDemoData.activities().first;
+      final a = SchoolActivity(aid: '7', name: '测试');
       final r = await built.register(a);
+      expect(t.calls, ['POST /Regist/Info']);
       expect(r.isUnsupported, isFalse);
     });
 
@@ -696,8 +695,6 @@ void main() {
   group('海报大小限制 20 MiB', () {
     test('允许 6 MiB 以上且 20 MiB 以内海报加载，拒绝超过 20 MiB 海报', () async {
       expect(ActivityService.maxPosterBytes, 20 * 1024 * 1024);
-      final sevenMib = Uint8List(7 * 1024 * 1024);
-      final overTwentyMib = Uint8List(20 * 1024 * 1024 + 1);
       final t = _FakeTransport((method, path, params, bytes) async {
         if (method == 'BYTES') {
           if (path.contains('7mib')) return ActivityHttpResp(statusCode: 200, body: 'x' * (7 * 1024 * 1024));

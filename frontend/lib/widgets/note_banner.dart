@@ -22,6 +22,7 @@ class NoteBanner extends StatefulWidget {
     this.emphasisText,
     this.emphasisColor,
     this.onVisibilityChanged,
+    this.margin,
   }) : warning = true;
 
   const NoteBanner.info({
@@ -35,6 +36,7 @@ class NoteBanner extends StatefulWidget {
     this.emphasisText,
     this.emphasisColor,
     this.onVisibilityChanged,
+    this.margin,
   }) : warning = false;
 
   /// 永久/单次隐藏的记录 key（各横条必须唯一）
@@ -70,6 +72,9 @@ class NoteBanner extends StatefulWidget {
   /// 主要用于多个可关闭横条组成的区域，使父组件能在全部隐藏后回收它们
   /// 与相邻内容之间的间距。
   final ValueChanged<bool>? onVisibilityChanged;
+
+  /// 仅在横条可见时生效的外边距（隐藏后不占空隙）。
+  final EdgeInsetsGeometry? margin;
 
   @override
   State<NoteBanner> createState() => _NoteBannerState();
@@ -143,6 +148,7 @@ class _NoteBannerState extends State<NoteBanner> {
 
     return Container(
       width: double.infinity,
+      margin: widget.margin,
       padding: const EdgeInsets.fromLTRB(14, 10, 10, 11),
       decoration: BoxDecoration(
         color: widget.warning ? mainColor.withValues(alpha: .08) : cs.surface,
@@ -168,7 +174,7 @@ class _NoteBannerState extends State<NoteBanner> {
                   style: TextStyle(
                     fontSize: 14,
                     height: 1.15,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w500,
                     color: widget.warning
                         ? AppTheme.error.withValues(alpha: .95)
                         : cs.primary,
@@ -222,7 +228,7 @@ class _NoteBannerState extends State<NoteBanner> {
               style: TextStyle(
                 fontSize: 14,
                 height: 1.55,
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w500,
                 color: widget.emphasisColor ?? mainColor,
               ),
             ),
@@ -257,7 +263,7 @@ class _NoteBannerState extends State<NoteBanner> {
             text: linkText,
             recognizer: recognizer,
             style: TextStyle(
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               color: mainColor,
               decoration: TextDecoration.underline,
               decorationColor: mainColor,

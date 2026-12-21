@@ -18,9 +18,11 @@ import '../storage/settings_storage.dart';
 import 'dart:io';
 
 import 'package:grademonitor/backend/auth/cas_login.dart';
+import 'package:grademonitor/backend/auth/captcha_autofill.dart';
 import 'package:grademonitor/backend/auth/jw_login.dart';
 import 'package:grademonitor/backend/auth/oauth.dart';
 import 'package:grademonitor/backend/auth/session_store.dart';
+import 'package:grademonitor/backend/auth/silent_renewal.dart';
 import 'package:grademonitor/backend/utils/http_session.dart';
 import 'package:grademonitor/core/logger/app_logger.dart';
 import 'package:html/parser.dart' as html_parser;
@@ -111,10 +113,17 @@ class LoginError implements Exception {
 
 /// RUC 登录多入口管理、传统 v.ruc OAuth 登录与会话恢复。
 class LoginManager {
-  // 密码重登和职业平台重新授权保持关闭。CAS 仅复用已有票据。
-  static const automaticRenewal = false;
+  /// 允许在会话失效时用已保存密码 + 本地验证码识别自动重登。
+  ///
+  /// 只覆盖 CAS（数智人大）与 v.ruc（微人大）两条入口；教务直连（jw）
+  /// 的验证码识别准确率不足，始终需要人工输入。
+  static const automaticRenewal = true;
 
-  static bool canRenewCas(String user, UnifiedAuthRecord record, {DateTime? nowUtc}) =>
+  static bool canRenewCas(
+    String user,
+    UnifiedAuthRecord record, {
+    DateTime? nowUtc,
+  }) =>
       user.isNotEmpty &&
       record.account == user &&
       record.myLoginMode == modeCas &&
@@ -123,7 +132,10 @@ class LoginManager {
   static bool _withinCasCycle(String user) {
     final settings = SettingsStorage.publicSettings();
     return settings['username'] == user &&
-        canRenewCas(user, UnifiedAuthRecord.fromJsonString(settings['unified_auth']));
+        canRenewCas(
+          user,
+          UnifiedAuthRecord.fromJsonString(settings['unified_auth']),
+        );
   }
 
   LoginManager._();
@@ -557,6 +569,48 @@ class LoginManager {
     }
     return false;
   }
+
+  /// 会话失效后的自动重登。
+  ///
+  /// `cas` 用本地验证码识别补上验证码，因此需要节流：每次失败都会消耗学校
+  /// 账号的登录次数。`jw` / `vruc` 本来就不需要验证码，直接按密码重登。
+  static Future<void> _relogin(
+    HttpSession session,
+    String user,
+    String password,
+    String mode,
+    Map<String, dynamic> settings,
+  ) async {
+    if (!automaticRenewal) {
+      throw LoginError(kindCaptchaRequired, '请在设置中完成验证码登录');
+    }
+    // 后台轮次拿不到明文密码，统一从设置里的安全存储回填值取。
+    final secret = (settings['password'] ?? '').toString();
+    if (secret.isEmpty) {
+      throw LoginError(kindSsoFailed, '请在设置中重新登录');
+    }
+    if (password.isNotEmpty && password != secret) {
+      throw LoginError(kindSsoFailed, '请在设置中重新登录');
+    }
+    if (mode != modeCas) {
+      await _loginByMode(session, user, secret, mode: mode);
+      return;
+    }
+    if (!SilentRenewal.instance.my.allows(user, DateTime.now().toUtc())) {
+      throw LoginError(kindCaptchaRequired, '自动重登过于频繁，请稍后重试');
+    }
+    SilentRenewal.instance.my.note(user, DateTime.now().toUtc());
+    final ok = await CasLogin.loginWithSolver(
+      session,
+      user,
+      secret,
+      recognise: (bytes) => recogniseText(CaptchaSite.cas, bytes),
+      attempts: suggestedAttempts(CaptchaSite.cas),
+    );
+    if (!ok) {
+      throw LoginError(kindCaptchaRequired, '自动识别验证码失败，请手动登录');
+    }
+  }
 }
 
 enum AuthState {
@@ -643,8 +697,9 @@ class TeachingAuth {
     String password,
     String mode,
     String captcha,
-    bool remember, {Future<void> Function()? beforeCommit,}
-  ) async {
+    bool remember, {
+    Future<void> Function()? beforeCommit,
+  }) async {
     if (_interactive) throw StateError('正在登录');
     reset();
     final expected = epoch;
@@ -717,13 +772,7 @@ class TeachingAuth {
       );
       _flight.check(expected);
       if (!restored) {
-        if (!LoginManager.automaticRenewal || LoginManager.modeNeedsCaptcha(mode)) {
-          throw LoginError(kindCaptchaRequired, '请在设置中完成验证码登录');
-        }
-        if (password.isEmpty || settings['password'] != password) {
-          throw LoginError(kindSsoFailed, '请在设置中重新登录');
-        }
-        await LoginManager._loginByMode(session, user, password, mode: mode);
+        await LoginManager._relogin(session, user, password, mode, settings);
         _flight.check(expected);
       }
       if (!restored ||
@@ -763,15 +812,71 @@ class TeachingAuth {
 
   static int get sessionVersion => _flight.version;
 
+  /// 120 小时主动刷新入口：使用已保存凭据执行一次受节流的静默重登。
+  ///
+  /// - 仅在账号未变更、认证周期未变更、无交互式登录进行中时执行。
+  /// - 失败时绝不清除 [SessionStore] 或修改既有设置与认证周期。
+  /// - 遵守 [SilentRenewal] 频率限制。
+  static Future<void> forceRelogin(
+    String user, {
+    String? expectedCycleId,
+  }) async {
+    final settings = SettingsStorage.loadSettings();
+    final activeUser = (settings['username'] ?? '').toString();
+    if (user.isEmpty || activeUser != user || _interactive) {
+      throw StateError('当前登录身份已变化');
+    }
+    if (expectedCycleId != null) {
+      final record = UnifiedAuthRecord.fromJsonString(settings['unified_auth']);
+      if (record.account != user || record.cycleId != expectedCycleId) {
+        throw StateError('当前认证周期已变化');
+      }
+    }
+    final expectedEpoch = epoch;
+    final mode = LoginManager.normalizeMode(settings['login_mode']?.toString());
+    final session = mode == LoginManager.modeCas
+        ? CasLogin.newSession()
+        : JwLogin.newSession();
+    try {
+      await LoginManager._relogin(session, user, '', mode, settings);
+      _flight.check(expectedEpoch);
+      final latestSettings = SettingsStorage.publicSettings();
+      if ((latestSettings['username'] ?? '').toString() != user ||
+          _interactive) {
+        throw StateError('刷新期间登录身份已变化');
+      }
+      if (expectedCycleId != null) {
+        final latestRecord = UnifiedAuthRecord.fromJsonString(
+          latestSettings['unified_auth'],
+        );
+        if (latestRecord.account != user ||
+            latestRecord.cycleId != expectedCycleId) {
+          throw StateError('刷新期间认证周期已变化');
+        }
+      }
+      _store(session, user, mode);
+      _account = user;
+      _flight.current = session.exportCookies();
+      _flight.version++;
+      state.value = AuthState.authenticated;
+    } finally {
+      session.close();
+    }
+  }
+
   /// 状态探测和业务请求共用同一轮恢复，避免旧探测触发重复续期。
   static Future<void> renewAfterProbe(String user, int version) async {
-    if (_interactive || (_account != null && _account != user) ||
+    if (_interactive ||
+        (_account != null && _account != user) ||
         !LoginManager._withinCasCycle(user)) {
       throw StateError('认证周期或账号已变化');
     }
     _account = user;
     final expected = epoch;
-    await _flight.run(() => _restore(user, '', expected, true), rejected: version);
+    await _flight.run(
+      () => _restore(user, '', expected, true),
+      rejected: version,
+    );
     _flight.check(expected);
   }
 
@@ -803,7 +908,8 @@ class TeachingAuth {
   ) async {
     final settings = SettingsStorage.publicSettings();
     final record = UnifiedAuthRecord.fromJsonString(settings['unified_auth']);
-    if (record.account == user && user.isNotEmpty &&
+    if (record.account == user &&
+        user.isNotEmpty &&
         AuthPolicy.isReauthDue(record.lastActiveAuthUtc)) {
       throw LoginError(kindCaptchaRequired, '数智登录已到期，请重新登录');
     }

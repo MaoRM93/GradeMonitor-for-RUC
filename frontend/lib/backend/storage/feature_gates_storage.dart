@@ -82,16 +82,8 @@ class FeatureGatesStorage {
       'group': '仪表板',
     },
     // ---------- 1010–1019 成绩单 ----------
-    'Flag-1010': {
-      'name': '课程搜索',
-      'desc': '成绩单页按课程名称实时过滤的搜索框。',
-      'group': '成绩单',
-    },
-    'Flag-1011': {
-      'name': '学期筛选',
-      'desc': '按学期下拉筛选成绩，含“全部”选项。',
-      'group': '成绩单',
-    },
+    'Flag-1010': {'name': '课程搜索', 'desc': '成绩单页按课程名称实时过滤的搜索框。', 'group': '成绩单'},
+    'Flag-1011': {'name': '学期筛选', 'desc': '按学期下拉筛选成绩，含“全部”选项。', 'group': '成绩单'},
     'Flag-1012': {
       'name': '核心绩范围筛选',
       'desc': '“全部课程 / 核心绩课程”范围切换，复用核心绩白名单集合。',
@@ -217,22 +209,14 @@ class FeatureGatesStorage {
       'desc': '引导页的详细 / 简洁通知模式选择。',
       'group': '引导页',
     },
-    'Flag-1045': {
-      'name': '完成页',
-      'desc': '引导流程收尾的配置摘要与进入主界面。',
-      'group': '引导页',
-    },
+    'Flag-1045': {'name': '完成页', 'desc': '引导流程收尾的配置摘要与进入主界面。', 'group': '引导页'},
     // ---------- 1050–1059 应用外壳与系统集成 ----------
     'Flag-1050': {
       'name': '自绘标题栏',
       'desc': '顶部自绘标题栏：应用名、拖拽区、最小化/最大化/关闭按钮。',
       'group': '应用外壳',
     },
-    'Flag-1051': {
-      'name': '侧边导航',
-      'desc': '左侧导航栏及五个页面切换入口。',
-      'group': '应用外壳',
-    },
+    'Flag-1051': {'name': '侧边导航', 'desc': '左侧导航栏及五个页面切换入口。', 'group': '应用外壳'},
     'Flag-1052': {
       'name': '系统托盘',
       'desc': '菜单栏 / 任务栏托盘图标与右键菜单（开启主界面、退出程序）。',
@@ -392,11 +376,7 @@ class FeatureGatesStorage {
       'desc': '首次查询完成后立即继续，不空等一个完整间隔。',
       'group': '后端监控',
     },
-    'Flag-1095': {
-      'name': '启动通知',
-      'desc': '应用启动时发送一条就绪提示通知。',
-      'group': '后端监控',
-    },
+    'Flag-1095': {'name': '启动通知', 'desc': '应用启动时发送一条就绪提示通知。', 'group': '后端监控'},
     'Flag-1096': {
       'name': '修读进度：子项课程明细',
       'desc': '子项可展开查看已计入的课程、成绩与学分，并按必修/选修/不计成绩分组。',
@@ -509,12 +489,19 @@ class FeatureGatesStorage {
   };
 
   // 正式开放前，仅显式指定编译参数的测试包允许用户自行启用。
-  static const timetableMonitorAvailable =
-      bool.fromEnvironment('ENABLE_TIMETABLE_MONITOR');
+  static const timetableMonitorAvailable = bool.fromEnvironment(
+    'ENABLE_TIMETABLE_MONITOR',
+  );
 
   static const serverModules = {
-    'Flag-1103', 'Flag-1104', 'Flag-1105', 'Flag-1107',
-    'Flag-1108', 'Flag-1109', 'Flag-1111', 'Flag-1112',
+    'Flag-1103',
+    'Flag-1104',
+    'Flag-1105',
+    'Flag-1107',
+    'Flag-1108',
+    'Flag-1109',
+    'Flag-1111',
+    'Flag-1112',
   };
 
   /// 功能组开关完整注册表（唯一事实来源）。
@@ -632,18 +619,12 @@ class FeatureGatesStorage {
     Map<String, bool>? remoteOverrides,
   }) {
     final merged = loadGates();
-    final optedIn = merged['Flag-1104'] == true;
-    for (final id in serverModules) {
-      merged[id] = !defaultGatesOff.contains(id);
-    }
     final overrides = remoteOverrides ?? _remoteOverrides();
     for (final entry in overrides.entries) {
       if (merged.containsKey(entry.key)) {
         merged[entry.key] = entry.value;
       }
     }
-    merged['Flag-1104'] = timetableMonitorAvailable &&
-        optedIn && overrides['Flag-1104'] != false;
     return merged;
   }
 
@@ -652,18 +633,13 @@ class FeatureGatesStorage {
   /// 未知编号视为**开启**：业务代码里写错一个编号不应该把功能静默吞掉，
   /// 宁可失效也不要造成"功能凭空消失"。
   ///
-  /// 优先级：远程覆盖 > 本地 feature_gates.json > 默认 true。
+  /// 优先级：远程覆盖 > 本地 feature_gates.json > 默认值。
   static bool gateEnabled(String gid) {
     final overrides = _remoteOverrides();
-    if (gid == 'Flag-1104') {
-      return timetableMonitorAvailable &&
-          overrides[gid] != false && loadGates()[gid] == true;
-    }
     if (overrides.containsKey(gid)) {
       return overrides[gid]!;
     }
-    if (serverModules.contains(gid)) return !defaultGatesOff.contains(gid);
-    return loadGates()[gid] ?? true;
+    return loadGates()[gid] ?? !defaultGatesOff.contains(gid);
   }
 
   /// 注册表 + 当前生效状态列表，对应 Python 侧 `registry_payload()`。

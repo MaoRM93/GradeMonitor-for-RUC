@@ -1,7 +1,7 @@
 name: grademonitor
 description: "GradeMonitor - 自动查成绩桌面小工具"
 publish_to: 'none'
-version: 111.0.1+148
+version: 111.0.1+153
 
 environment:
   sdk: ^3.12.2

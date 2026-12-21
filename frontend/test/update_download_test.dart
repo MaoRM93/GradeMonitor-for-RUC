@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:grademonitor/core/service/update_verifier.dart';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -85,6 +87,66 @@ void main() {
     expect(await File(path).readAsBytes(), payload);
     expect(rangeRequests, ['bytes=$split-']);
     expect(part.existsSync(), isFalse);
+  });
+
+  test('暂停后从已写入位置继续，取消后清理断点',()async{
+    payload=Uint8List.fromList(List.generate(2097152,(i)=>i%251));
+    final part=File(p.join(tempDir.path,'update.zip.part'));
+    for(final cancel in [false,true]){
+      final task=UpdateDownload();
+      await expectLater(UpdateService().downloadRelease(asset(),task:task,
+        destinationDirectory:tempDir,onProgress:(n,total){
+          if(n>0 && !task.paused) task.pause();
+        }),throwsA(anything));
+      expect(part.lengthSync(),inExclusiveRange(0,payload.length));
+      if(cancel){
+        task.cancel();
+        expect(part.existsSync(),isFalse);
+      }else{
+        final offset=part.lengthSync();
+        final path=await UpdateService().downloadRelease(asset(),task:task,destinationDirectory:tempDir);
+        expect(rangeRequests.last,'bytes=$offset-');
+        expect(File(path).readAsBytesSync(),payload);
+        File(path).deleteSync();
+      }
+    }
+  });
+
+  test('下载中取消不会切换到备用源或遗留文件',()async{
+    final task=UpdateDownload();
+    await expectLater(UpdateService().downloadRelease(asset(),task:task,
+      destinationDirectory:tempDir,onProgress:(n,total)=>task.cancel()),throwsA(anything));
+    expect(tempDir.listSync(),isEmpty);
+  });
+
+  test('主源只返回少量数据时备用源可先完成',()async{
+    payload=Uint8List(1024*1024);
+    final slow=await HttpServer.bind(InternetAddress.loopbackIPv4,0);
+    addTearDown(()=>slow.close(force:true));
+    final hold=Completer<void>();
+    addTearDown(hold.complete);
+    slow.listen((req)async{
+      req.response.contentLength=payload.length;
+      req.response.add([1]);
+      await req.response.flush();
+      await hold.future;
+    });
+    final file=await UpdateService().downloadRelease(ReleaseAsset(name:'update.zip',
+      url:'http://127.0.0.1:${slow.port}/update.zip',size:payload.length,
+      fallbackUrls:[asset().url]),destinationDirectory:tempDir).timeout(const Duration(seconds:5));
+    expect(File(file).readAsBytesSync(),payload);
+  });
+
+  test('完整临时包也必须通过摘要校验',()async{
+    final part=File(p.join(tempDir.path,'update.zip.part'));
+    await part.writeAsBytes(payload);
+    await expectLater(UpdateService().downloadRelease(ReleaseAsset(name:'update.zip',url:asset().url,
+      size:payload.length,digest:'sha256:${'0'*64}'),destinationDirectory:tempDir),throwsA(predicate((e)=>e.toString().contains('SHA-256'))));
+    expect(tempDir.listSync(),isEmpty);
+  });
+
+  test('隐藏签名清单后无残留标题',(){
+    expect(UpdateVerifier.stripManifestBlocks('正文\n\n## 安装包更新签名\n\n```text\ngm-release-v1\nsig=mock\n```'),'正文');
   });
 
   test('parses highest-version Android APK URL from CNB releases HTML', () {

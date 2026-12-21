@@ -271,7 +271,7 @@ class _UnifiedLoginCardState extends ConsumerState<UnifiedLoginCard> {
             _isReauth ? '需要重新登录' : '登录校园账号',
             style: TextStyle(
               fontSize: 17,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               color: scheme.onSurface,
             ),
           ),
@@ -630,7 +630,7 @@ class _UnifiedLoginCardState extends ConsumerState<UnifiedLoginCard> {
             value,
             style: TextStyle(
               fontSize: 13,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               color: valueColor,
             ),
           ),

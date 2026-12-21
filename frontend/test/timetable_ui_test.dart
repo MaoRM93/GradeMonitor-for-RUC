@@ -386,7 +386,7 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(width, 400));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final courses = List.generate(10, (i) =>
-          makeCourse(id: 'w$i', name: '第 $i 门课', weekday: 3, weeks: {1}));
+          makeCourse(id: 'w$i', name: '第 $i 门课', weekday: 3, startHour: 8+i, endHour: 9+i, weeks: {1}));
       final harness = TestHarness.create(account: 'userA', snapshot: buildSnapshot(courses: courses));
       addTearDown(harness.dispose);
       await harness.init('userA');
@@ -451,10 +451,10 @@ void main() {
       expect(find.byTooltip('从教务系统同步课表'), findsOneWidget);
       expect(find.byTooltip('视图'), findsOneWidget);
       // 已在本周时不出现"回到本周"
-      expect(find.text('回到本周'), findsNothing);
+      expect(find.byTooltip('回到本周'), findsNothing);
       expect(find.byIcon(Icons.chevron_left_rounded), findsOneWidget);
       expect(find.byIcon(Icons.chevron_right_rounded), findsOneWidget);
-      expect(find.byIcon(Icons.school_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.calendar_today_rounded), findsOneWidget);
       expect(find.byIcon(Icons.sync_rounded), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -470,7 +470,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('第 3 周'), findsOneWidget);
       expect(find.text('本周'), findsNothing);
-      expect(find.text('回到本周'), findsOneWidget);
+      expect(find.byTooltip('回到本周'), findsOneWidget);
       await tester.tap(find.byTooltip('上一周'));
       await tester.pumpAndSettle();
       expect(h.controller.state.selectedWeek, 2);
@@ -478,11 +478,11 @@ void main() {
       await tester.tap(find.byTooltip('下一周'));
       await tester.pumpAndSettle();
       expect(h.controller.state.selectedWeek, 3);
-      await tester.tap(find.text('回到本周'));
+      await tester.tap(find.byTooltip('回到本周'));
       await tester.pumpAndSettle();
       expect(h.controller.state.selectedWeek, 1);
       expect(find.text('第 1 周'), findsOneWidget);
-      expect(find.text('回到本周'), findsNothing);
+      expect(find.byTooltip('回到本周'), findsNothing);
       expect(find.text('本周'), findsOneWidget);
     });
 
@@ -940,8 +940,11 @@ void main() {
       ).where((m) => m.borderRadius == BorderRadius.circular(14)).toList();
       expect(materials.length, 2);
 
-      // 点击仍可打开编辑日程弹窗
+      // 先查看详情，再进入编辑
       await tester.tap(find.text('小组讨论'));
+      await tester.pumpAndSettle();
+      expect(find.byType(CustomScheduleDetailSheet), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('custom_schedule_detail_edit_button')));
       await tester.pumpAndSettle();
       expect(find.byType(CustomScheduleDialog), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -1069,7 +1072,7 @@ void main() {
       expect(find.byType(CustomScheduleDialog), findsNothing);
       expect(find.text('日期'), findsOneWidget);
       expect(find.text('时间'), findsOneWidget);
-      expect(find.text('明德楼402'), findsOneWidget);
+      expect(find.descendant(of: find.byType(CustomScheduleDetailSheet), matching: find.text('明德楼402')), findsOneWidget);
       expect(find.text('准备 PPT'), findsOneWidget);
       expect(find.byKey(const ValueKey('custom_schedule_detail_edit_button')), findsOneWidget);
 

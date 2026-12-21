@@ -91,7 +91,7 @@ class SectionSwitch<T> extends StatelessWidget {
           style: TextStyle(
             fontFamily: AppTheme.sansFontFamily,
             fontSize: fontSize,
-            fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+            fontWeight: active ? FontWeight.w500 : FontWeight.w400,
             color: active
                 ? cs.primary
                 : cs.onSurface.withValues(alpha: .7),

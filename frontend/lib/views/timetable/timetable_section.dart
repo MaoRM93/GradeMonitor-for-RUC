@@ -451,7 +451,10 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
         onSelectSemester: (id) => controller.selectSemester(id),
         onPreviousWeek: controller.previousWeek,
         onNextWeek: controller.nextWeek,
-        onToday: controller.goToday,
+        onToday: () {
+          if (_deepLinkSelectedDate != null) setState(() => _deepLinkSelectedDate = null);
+          controller.goToday();
+        },
         onRefresh: () async {
           if (controller.repository == null) {
             final user = state.account;
@@ -491,6 +494,28 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
         actionLabel: state.error != null ? '重试' : (canRefresh ? '加载课表' : null),
         onAction: (state.error != null || canRefresh) ? () => controller.refresh() : null,
       );
+    } else if (useDay) {
+      final dayView = TimetableDayView(
+        snapshot: snap,
+        week: state.selectedWeek,
+        nowWall: nowWall,
+        scrollWithParent: widget.scrollWithParent,
+        showNonCurrentWeek: state.showNonCurrentWeek,
+        showCustom: state.showCustom,
+        todayRequestId: state.todayRequestId,
+        overlays: visibleOverlays,
+        selectedDate: _deepLinkSelectedDate,
+        onCourseTap: (c) => showCourseDetailSheet(context, c, week: state.selectedWeek, weekStartDate: snap.weekStartDate),
+        onCustomTap: _handleCustomTap,
+        onActivityTap: _handleActivityTap,
+        onAddCustom: () => openCustomDialog(),
+      );
+      body = widget.plainTable
+          ? Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              child: dayView,
+            )
+          : dayView;
     } else if (widget.plainTable) {
       body = Padding(
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
@@ -508,22 +533,6 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
           onCustomTap: _handleCustomTap,
           onActivityTap: _handleActivityTap,
         ),
-      );
-    } else if (useDay) {
-      body = TimetableDayView(
-        snapshot: snap,
-        week: state.selectedWeek,
-        nowWall: nowWall,
-        scrollWithParent: widget.scrollWithParent,
-        showNonCurrentWeek: state.showNonCurrentWeek,
-        showCustom: state.showCustom,
-        todayRequestId: state.todayRequestId,
-        overlays: visibleOverlays,
-        selectedDate: _deepLinkSelectedDate,
-        onCourseTap: (c) => showCourseDetailSheet(context, c, week: state.selectedWeek, weekStartDate: snap.weekStartDate),
-        onCustomTap: _handleCustomTap,
-        onActivityTap: _handleActivityTap,
-        onAddCustom: () => openCustomDialog(),
       );
     } else {
       final Widget rawGrid = TimetableGrid(

@@ -9,6 +9,7 @@ import 'package:grademonitor/core/theme/app_theme.dart';
 import 'package:grademonitor/core/utils/semester_order.dart';
 import 'package:grademonitor/providers/grades_provider.dart';
 import 'package:grademonitor/views/grades/grades_page.dart';
+import 'package:grademonitor/views/grades/semester_gpa_trend_chart.dart';
 
 class _FakeGrades extends GradesNotifier {
   _FakeGrades(List<GradeCourse> list) : super(ApiClient()) {
@@ -230,5 +231,89 @@ void main() {
         ...SemesterOrder.sortDesc(mixedCourses.map((c) => c.xnxq).toSet()),
       ],
     );
+  });
+
+  testWidgets('移动端整合概览、计算器入口、圆角统一与趋势图交互', (tester) async {
+    await _pumpPage(tester, const Size(390, 844));
+    await tester.pump(const Duration(milliseconds: 700));
+
+    // 1. 单个大圆角概览容器，圆角严格复用 AppShape.outer
+    final overviewContainer = tester.widget<Container>(
+      find.byKey(const ValueKey('grades-compact-overview')),
+    );
+    expect(
+      (overviewContainer.decoration as BoxDecoration).borderRadius,
+      AppShape.outer,
+    );
+
+    // 2. 两列大数字 + 三列紧凑指标 + 趋势图存在
+    expect(find.byKey(const ValueKey('grades-gpa-trend-chart')), findsOneWidget);
+    expect(find.text('平均绩点'), findsOneWidget);
+    expect(find.text('核心绩点'), findsOneWidget);
+    expect(find.text('班级排名'), findsOneWidget);
+    expect(find.text('专业排名'), findsOneWidget);
+    expect(find.text('修读课程'), findsOneWidget);
+
+    // 3. 原独立抽取计算卡片已移除，右上角出现计算器图标
+    expect(find.text('抽取计算'), findsNothing);
+    expect(find.byKey(const ValueKey('grades-calculator-button')), findsOneWidget);
+
+    // 4. 搜索框与下拉框圆角统一为 AppShape.outer 且等高
+    for (final name in ['search', 'semester', 'scope']) {
+      final frame = tester.widget<Container>(
+        find.byKey(ValueKey('grades-$name-frame')),
+      );
+      expect((frame.decoration as BoxDecoration).borderRadius, AppShape.outer);
+    }
+    final searchRect = tester.getRect(find.byKey(const ValueKey('grades-search-frame')));
+    final semRect = tester.getRect(find.byKey(const ValueKey('grades-semester-frame')));
+    final scopeRect = tester.getRect(find.byKey(const ValueKey('grades-scope-frame')));
+    expect(searchRect.height, semRect.height);
+    expect(semRect.height, scopeRect.height);
+
+    // 5. 点击趋势图节点筛选，再次点击取消筛选
+    final nodeFinder = find.byKey(
+      const ValueKey('grades-trend-node-2025-2026学年秋季学期'),
+    );
+    await tester.ensureVisible(nodeFinder);
+    await tester.tap(nodeFinder);
+    await tester.pump();
+    expect(find.text('已筛选：2025-2026学年秋季学期'), findsOneWidget);
+
+    await tester.tap(nodeFinder);
+    await tester.pump();
+    expect(find.text('已筛选：2025-2026学年秋季学期'), findsNothing);
+
+    // 6. 长按节点查看完整学期详情弹窗
+    await tester.longPress(nodeFinder);
+    await tester.pumpAndSettle();
+    expect(find.text('计入学分'), findsOneWidget);
+    expect(find.text('学期绩点'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+
+    // 7. 滚回顶部后点击右上角计算器按钮打开抽取计算弹窗
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 600));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('grades-calculator-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('抽取计算'), findsOneWidget);
+    expect(find.text('选中学期均绩'), findsOneWidget);
+    expect(find.text('核心课均绩'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  test('趋势图简称格式化与稳定纵轴映射', () {
+    expect(SemesterGpaTrendChart.formatShortTerm('2024-2025学年秋季学期'), '24秋');
+    expect(SemesterGpaTrendChart.formatShortTerm('2024-2025学年春季学期'), '25春');
+    expect(SemesterGpaTrendChart.formatShortTerm('2024-2025学年国际小学期'), '25夏');
+
+    final narrowRange = SemesterGpaTrendChart.computeYRange(const [
+      SemesterGpaPoint(term: 'a', count: 5, credits: 10, gpa: 3.70),
+      SemesterGpaPoint(term: 'b', count: 5, credits: 10, gpa: 3.75),
+    ]);
+    expect(narrowRange.max - narrowRange.min, closeTo(1.0, 0.01));
   });
 }

@@ -12,7 +12,7 @@ import 'package:flutter/foundation.dart';
 
 import 'cache_storage.dart';
 
-/// 偏好变更信号：仪表板等页面据此立即刷新布局（经典概览开关）。
+/// 偏好变更信号：仪表板等页面据此立即刷新布局。
 final ValueNotifier<int> appPrefsRevisionProvider = ValueNotifier<int>(0);
 
 class AppPrefsStorage {
@@ -29,6 +29,7 @@ class AppPrefsStorage {
       debugFilePath ?? CacheStorage.getDataFilePath(_fileName);
 
   /// 偏好键常量（集中声明，避免拼写漂移）。
+  /// 已废弃：经典概览不再对外开放，仅保留键名用于启动/读取时强制迁移回新版概览。
   static const String classicOverview = 'dashboard_classic_overview';
   static const String timetableMobileWeek = 'timetable_mobile_week_view';
   static const String timetableMobileTwoColumn = 'timetable_mobile_two_column';
@@ -39,7 +40,8 @@ class AppPrefsStorage {
   static const String timetableShowLectures = 'timetable_show_lectures';
   static const String timetableCommuteMinutes = 'timetable_commute_minutes';
   static const String timetableLastWeek = 'timetable_last_week';
-  static const String timetableShowVacationSemesters = 'timetable_show_vacation_semesters';
+  static const String timetableShowVacationSemesters =
+      'timetable_show_vacation_semesters';
   static const String updateCheckBetaUpdates = 'update_check_beta_updates';
   static const String policyPointsCache = 'policy_points_scores_v1';
   static const String activitiesLayout = 'activities_layout';
@@ -49,7 +51,8 @@ class AppPrefsStorage {
   static const String activitiesPlanWeek = 'activities_plan_week';
   static const String activitiesPlanSemester = 'activities_plan_semester';
   static const String activitiesGoal = 'activities_goal';
-  static const String authMigrationClearedBuild = 'auth_migration_cleared_build';
+  static const String authMigrationClearedBuild =
+      'auth_migration_cleared_build';
   static const String authMigrationCompletedBuild =
       'auth_migration_completed_build';
 

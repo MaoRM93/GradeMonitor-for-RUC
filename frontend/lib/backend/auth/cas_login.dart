@@ -121,22 +121,10 @@ class CasLogin {
     return session.getCookieDict(domain: 'jw.ruc.edu.cn').keys.toList();
   }
 
-  /// 执行 CAS 统一认证登录。
-  ///
-  /// [session] 为 CAS 登录用的 [HttpSession]（同一实例后续会被复用）。
-  /// [rememberMe] 决定 `CASTGC` 是 7 天还是会话级。
-  /// 失败抛出分类后的 [LoginError]。
-  static Future<void> login(
-    HttpSession session,
-    String username,
-    String password,
-    String captcha, {
-    bool rememberMe = true,
-  }) async {
-    if (captcha.isEmpty) {
-      throw LoginError(LoginError.kindCaptchaRequired, 'CAS 登录需要验证码');
-    }
+  // -------------------------------------------------- 登录页 / 验证码 / 提交
 
+  /// 打开 CAS 登录页并提取隐藏字段，返回 `(登录页 URL, execution)`。
+  static Future<(String, String)> _openLoginPage(HttpSession session) async {
     String loginUrl;
     try {
       loginUrl = await _casLoginUrl(session);
@@ -147,7 +135,6 @@ class CasLogin {
       rethrow;
     }
 
-    // 取登录页（刷新 execution）—— 注意顺序：页面 → 验证码 → POST
     HttpSessionResponse page;
     try {
       page = await session.get(loginUrl, timeout: const Duration(seconds: 20));
@@ -158,16 +145,40 @@ class CasLogin {
       rethrow;
     }
 
-    final hidden = _hiddenFields(page.text);
-    final execution = hidden['execution'] ?? '';
+    final execution = _hiddenFields(page.text)['execution'] ?? '';
     if (execution.isEmpty) {
       throw LoginError(
         LoginError.kindMaintenance,
         'CAS 登录页未找到 execution 字段 (HTTP ${page.statusCode})',
       );
     }
+    return (loginUrl, execution);
+  }
 
-    final form = <String, String>{
+  /// 取一张验证码。必须与 [_openLoginPage] 返回的登录页会话配对使用。
+  static Future<Uint8List> _captchaBytes(
+    HttpSession session,
+    String loginUrl,
+  ) async {
+    final resp = await session.get(
+      casCaptcha,
+      timeout: const Duration(seconds: 20),
+      headers: <String, String>{'Referer': loginUrl},
+    );
+    if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) {
+      throw StateError('获取 CAS 验证码失败: HTTP ${resp.statusCode}');
+    }
+    return resp.bodyBytes;
+  }
+
+  static Map<String, String> _loginForm({
+    required String username,
+    required String password,
+    required String captcha,
+    required String execution,
+    required bool rememberMe,
+  }) {
+    return <String, String>{
       'username': username,
       'password': password,
       'authcode': captcha,
@@ -177,7 +188,14 @@ class CasLogin {
       'loginType': '1',
       'submit': '登 录',
     };
+  }
 
+  /// 提交登录表单并跟随跳转链，成功后 jw Cookie 齐全。
+  static Future<void> _submitForm(
+    HttpSession session,
+    String loginUrl,
+    Map<String, String> form,
+  ) async {
     HttpSessionResponse resp;
     try {
       resp = await session.post(
@@ -275,6 +293,92 @@ class CasLogin {
     throw LoginError(
       LoginError.kindSsoFailed,
       'CAS 登录后教务系统未建立完整会话（缺少 $missing，已有 $cookies）',
+    );
+  }
+
+  /// 自动验证码登录：一次流程内完成「取登录页 → 取验证码 → 识别 → 提交」。
+  ///
+  /// 每次重试都会重新取登录页与验证码（`execution` 与验证码必须成对），
+  /// [recognise] 返回空串表示这一张读不出来，直接换下一张，不计为密码错误。
+  /// 返回 `true` 表示 jw Cookie 已齐全；`false` 表示所有尝试都读不出验证码。
+  /// 密码错误、账号锁定、维护等情况照常抛出分类后的 [LoginError]。
+  static Future<bool> loginWithSolver(
+    HttpSession session,
+    String username,
+    String password, {
+    required String Function(Uint8List bytes) recognise,
+    int attempts = 3,
+    bool rememberMe = true,
+  }) async {
+    if (attempts < 1) return false;
+    for (var attempt = 1; attempt <= attempts; attempt++) {
+      final (loginUrl, execution) = await _openLoginPage(session);
+
+      String code;
+      try {
+        code = recognise(await _captchaBytes(session, loginUrl)).trim();
+      } catch (e) {
+        if (e is LoginError) rethrow;
+        _logger.warning('第 $attempt 次验证码获取/识别失败: ${e.runtimeType}');
+        code = '';
+      }
+      if (code.isEmpty) {
+        _logger.info('第 $attempt 次验证码识别不可用，换一张');
+        continue;
+      }
+
+      try {
+        await _submitForm(
+          session,
+          loginUrl,
+          _loginForm(
+            username: username,
+            password: password,
+            captcha: code,
+            execution: execution,
+            rememberMe: rememberMe,
+          ),
+        );
+        _logger.info('自动验证码登录成功（第 $attempt 次）');
+        return true;
+      } on LoginError catch (error) {
+        if (error.kind == LoginError.kindCaptchaInvalid &&
+            attempt < attempts) {
+          _logger.info('第 $attempt 次验证码被拒（识别结果 $code），换一张重试');
+          continue;
+        }
+        rethrow;
+      }
+    }
+    return false;
+  }
+
+  /// 执行 CAS 统一认证登录。
+  ///
+  /// [session] 为 CAS 登录用的 [HttpSession]（同一实例后续会被复用）。
+  /// [rememberMe] 决定 `CASTGC` 是 7 天还是会话级。
+  /// 失败抛出分类后的 [LoginError]。
+  static Future<void> login(
+    HttpSession session,
+    String username,
+    String password,
+    String captcha, {
+    bool rememberMe = true,
+  }) async {
+    if (captcha.isEmpty) {
+      throw LoginError(LoginError.kindCaptchaRequired, 'CAS 登录需要验证码');
+    }
+    final (loginUrl, execution) = await _openLoginPage(session);
+    await _submitForm(
+      session,
+      loginUrl,
+      _loginForm(
+        username: username,
+        password: password,
+        captcha: captcha,
+        execution: execution,
+        rememberMe: rememberMe,
+      ),
     );
   }
 

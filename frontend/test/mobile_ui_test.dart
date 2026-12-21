@@ -8,10 +8,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:grademonitor/backend/auth/login_manager.dart' show AuthState, TeachingAuth;
+import 'package:grademonitor/backend/auth/login_manager.dart'
+    show AuthState, TeachingAuth;
 import 'package:grademonitor/backend/auth/unified_auth_models.dart';
 import 'package:grademonitor/backend/storage/app_prefs_storage.dart';
-import 'package:grademonitor/backend/storage/cache_storage.dart';
 import 'package:grademonitor/backend/storage/settings_storage.dart';
 import 'package:grademonitor/core/network/api_client.dart';
 import 'package:grademonitor/core/network/websocket_service.dart';
@@ -27,6 +27,8 @@ import 'package:grademonitor/views/grades/grades_page.dart';
 import 'package:grademonitor/views/navigation/app_navigation.dart';
 import 'package:grademonitor/views/scheme/scheme_page.dart';
 import 'package:grademonitor/views/settings/settings_page.dart';
+
+import 'support/test_storage_isolation.dart';
 import 'package:grademonitor/widgets/android_keep_alive_guide.dart';
 import 'package:grademonitor/widgets/note_banner.dart';
 
@@ -53,11 +55,15 @@ class _AuthedAdapter implements dio.HttpClientAdapter {
     Future<void>? cancelFuture,
   ) {
     if (options.path.startsWith('/api/developer/')) {
-      return Future.value(dio.ResponseBody.fromString(
-        '{"success":true,"flags":{},"records":[]}',
-        200,
-        headers: {dio.Headers.contentTypeHeader: [dio.Headers.jsonContentType]},
-      ));
+      return Future.value(
+        dio.ResponseBody.fromString(
+          '{"success":true,"flags":{},"records":[]}',
+          200,
+          headers: {
+            dio.Headers.contentTypeHeader: [dio.Headers.jsonContentType],
+          },
+        ),
+      );
     }
     if (options.path.endsWith('/session/status')) {
       return Future.value(
@@ -78,7 +84,7 @@ class _AuthedAdapter implements dio.HttpClientAdapter {
 }
 
 class _StubCampusAuth extends UnifiedAuthController {
-  _StubCampusAuth():super(ApiClient());
+  _StubCampusAuth() : super(ApiClient());
   @override
   Future<void> refresh() async {}
 }
@@ -129,22 +135,29 @@ void main() {
 
   setUpAll(() {
     tempDir = Directory.systemTemp.createTempSync('gm_mobile_ui_test_');
-    CacheStorage.testDataDirOverride = tempDir.path;
+    TestStorageIsolation.install(dataDir: tempDir.path);
     AppPrefsStorage.debugFilePath = '${tempDir.path}/mobile_prefs.json';
     AppPrefsStorage.reload();
     AgreementConsent.accept();
     UiPrefsService.debugFilePath = '${tempDir.path}/ui_prefs.json';
     SettingsStorage.saveSettings(<String, dynamic>{
-      ...SettingsStorage.defaultSettings,
+      ...SettingsStorage.defaultSettingsWithoutPassword,
       'welcome_completed': true,
-      'unified_auth':jsonEncode(UnifiedAuthRecord(account:'2024000001',mySessionSaved:true,vSessionSaved:true,lastActiveAuthUtc:DateTime.now().toUtc()).toJson()),
+      'unified_auth': jsonEncode(
+        UnifiedAuthRecord(
+          account: '2024000001',
+          mySessionSaved: true,
+          vSessionSaved: true,
+          lastActiveAuthUtc: DateTime.now().toUtc(),
+        ).toJson(),
+      ),
       'username': '2024000001',
     });
   });
 
   tearDownAll(() {
-    CacheStorage.testDataDirOverride = null;
-    AppPrefsStorage.debugFilePath=null;
+    TestStorageIsolation.uninstall(clearDataDirOverride: true);
+    AppPrefsStorage.debugFilePath = null;
     AppPrefsStorage.reload();
     UiPrefsService.debugFilePath = null;
     if (tempDir.existsSync()) {
@@ -189,17 +202,14 @@ void main() {
   ProviderScope wrapPhone(Widget child) {
     return ProviderScope(
       overrides: [
-        unifiedAuthProvider.overrideWith((_)=>_StubCampusAuth()),
+        unifiedAuthProvider.overrideWith((_) => _StubCampusAuth()),
         webSocketProvider.overrideWithValue(_SilentWs()),
         monitorProvider.overrideWith((_) => _StubMonitorNotifier()),
         gradesProvider.overrideWith((_) => _StubGradesNotifier(sampleCourses)),
         rankProvider.overrideWith((_) => _StubRankNotifier(sampleRank)),
         settingsProvider.overrideWith((_) => _StubSettingsNotifier()),
       ],
-      child: MaterialApp(
-        theme: AppTheme.lightTheme,
-        home: child,
-      ),
+      child: MaterialApp(theme: AppTheme.lightTheme, home: child),
     );
   }
 
@@ -241,14 +251,19 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final oldBuild = AppPrefsStorage.readInt(
-      AppPrefsStorage.authMigrationCompletedBuild, fallback: 0,
+      AppPrefsStorage.authMigrationCompletedBuild,
+      fallback: 0,
     );
-    AppPrefsStorage.write(AppPrefsStorage.authMigrationCompletedBuild,
-        AuthPolicy.requiredAuthMigrationBuild);
+    AppPrefsStorage.write(
+      AppPrefsStorage.authMigrationCompletedBuild,
+      AuthPolicy.requiredAuthMigrationBuild,
+    );
     addTearDown(() {
       UpdateService.isBetaBuild.value = false;
-      AppPrefsStorage.write(AppPrefsStorage.authMigrationCompletedBuild,
-          oldBuild == 0 ? null : oldBuild);
+      AppPrefsStorage.write(
+        AppPrefsStorage.authMigrationCompletedBuild,
+        oldBuild == 0 ? null : oldBuild,
+      );
     });
     await tester.pumpWidget(wrapPhone(const AppNavigation()));
     await tester.pumpAndSettle();
@@ -281,8 +296,14 @@ void main() {
     developerOptionsEnabled.value = true;
     await tester.pumpAndSettle();
     expect(dev, findsOneWidget);
-    expect(tester.getTopLeft(dev).dy, greaterThan(tester.getTopLeft(find.text('通用')).dy));
-    expect(tester.getBottomLeft(dev).dy, lessThan(tester.getTopLeft(find.text('高级')).dy));
+    expect(
+      tester.getTopLeft(dev).dy,
+      greaterThan(tester.getTopLeft(find.text('通用')).dy),
+    );
+    expect(
+      tester.getBottomLeft(dev).dy,
+      lessThan(tester.getTopLeft(find.text('高级')).dy),
+    );
     expect(find.text('关闭开发者选项'), findsNothing);
     await tester.ensureVisible(dev);
     await tester.tap(dev);
@@ -664,230 +685,287 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-    // 旧导航持久化值 scheme 应迁移到「学业发展」并自动选中方案计算标签。
-    testWidgets('旧导航 scheme 迁移到学业发展并选中方案计算标签', (tester) async {
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
-      AppPrefsStorage.debugFilePath = '${tempDir.path}/app_prefs_nav_test.json';
-      addTearDown(() {
-        AppPrefsStorage.debugFilePath = null;
-        AppPrefsStorage.reload();
-      });
-      await tester.runAsync(() async {
-        AppPrefsStorage.reload();
-        AgreementConsent.accept();
-        AppPrefsStorage.write('navigation_destination', 'scheme');
-        AppPrefsStorage.write(
-          AppPrefsStorage.authMigrationCompletedBuild,
-          AuthPolicy.requiredAuthMigrationBuild,
-        );
-      });
-
-      await tester.pumpWidget(wrapPhone(const AppNavigation()));
-      await tester.pumpAndSettle(const Duration(milliseconds: 300));
-
-      // 迁移后偏好值被改写为新目的地的 name
-      expect(AppPrefsStorage.readString('navigation_destination'), 'planning');
-      // 页面进入学业发展（页面标题可见）
-      expect(find.text('学业发展'), findsWidgets);
-      expect(tester.takeException(), isNull);
-    });
-
-  testWidgets('SettingsPage 顶部含圆角主题横幅，分组按账号/自动检测/显示设置/通用/高级排列并支持账号渠道与Beta更新开关', (tester) async {
+  // 旧导航持久化值 scheme 应迁移到「学业发展」并自动选中方案计算标签。
+  testWidgets('旧导航 scheme 迁移到学业发展并选中方案计算标签', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
-
-    final prevAuth = TeachingAuth.state.value;
-    TeachingAuth.state.value = AuthState.authenticated;
-    final prevAdapter = ApiClient().dio.httpClientAdapter;
-    ApiClient().dio.httpClientAdapter = _AuthedAdapter(prevAdapter);
-    final prevDebugPath = AppPrefsStorage.debugFilePath;
-    final tmp = Directory.systemTemp.createTempSync('settings_beta_pref_');
-    AppPrefsStorage.debugFilePath = '${tmp.path}/prefs.json';
-    AppPrefsStorage.reload();
-    UpdateService().setCurrentVersionForTesting('111.0.0.103');
+    AppPrefsStorage.debugFilePath = '${tempDir.path}/app_prefs_nav_test.json';
     addTearDown(() {
-      ApiClient().dio.httpClientAdapter = prevAdapter;
-      TeachingAuth.state.value = prevAuth;
-      AppPrefsStorage.debugFilePath = prevDebugPath;
+      AppPrefsStorage.debugFilePath = null;
       AppPrefsStorage.reload();
-      if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+    });
+    await tester.runAsync(() async {
+      AppPrefsStorage.reload();
+      AgreementConsent.accept();
+      AppPrefsStorage.write('navigation_destination', 'scheme');
+      AppPrefsStorage.write(
+        AppPrefsStorage.authMigrationCompletedBuild,
+        AuthPolicy.requiredAuthMigrationBuild,
+      );
     });
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          monitorProvider.overrideWith((_) => _StubMonitorNotifier()),
-          settingsProvider.overrideWith(
-            (_) => _StubSettingsNotifier(
-              AppSettings(
-                username: '2024200029',
-                hasPassword: true,
-                loginMode: 'cas',
-              ),
-            ),
-          ),
-        ],
-        child: MaterialApp(
-          theme: AppTheme.lightTheme,
-          home: _settingsWithoutMotion(),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
+    await tester.pumpWidget(wrapPhone(const AppNavigation()));
+    await tester.pumpAndSettle(const Duration(milliseconds: 300));
 
-    // 顶部 ColorOS 风格圆角横幅居中展示版本号，无“版本号：”前缀
-    final banner = find.byKey(const ValueKey('settings_about_banner'));
-    final versionText = find.byKey(const ValueKey('settings_about_version'));
-    expect(banner, findsOneWidget);
-    expect(versionText, findsOneWidget);
-    expect(find.text('111.0.0.103'), findsOneWidget);
-    expect(find.textContaining('版本号：'), findsNothing);
-    expect(
-      (tester.getCenter(versionText).dx - tester.getCenter(banner).dx).abs(),
-      lessThan(2.0),
-    );
-
-    // 顶部“检查更新”按钮：主题色填充 FilledButton，仅文字无 icon
-    final checkBtnFinder = find.byKey(const ValueKey('settings_about_check_update_btn'));
-    expect(checkBtnFinder, findsOneWidget);
-    expect(
-      find.descendant(of: checkBtnFinder, matching: find.text('检查更新')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: checkBtnFinder, matching: find.byType(Icon)),
-      findsNothing,
-    );
-
-    // 主页分组顺序：账号与登录 -> 自动检测 -> 显示设置 -> 通用 -> 高级
-    final accKey = find.byKey(const ValueKey('settings_category_account'));
-    final monKey = find.byKey(const ValueKey('settings_category_monitor'));
-    final dispKey = find.byKey(const ValueKey('settings_category_display'));
-    final genKey = find.byKey(const ValueKey('settings_category_general'));
-    final advKey = find.byKey(const ValueKey('settings_category_advanced'));
-    expect(find.text('账号与登录'), findsOneWidget);
-    expect(find.text('学号、账号验证、退出登录'), findsOneWidget);
-    expect(find.text('自动检测'), findsOneWidget);
-    expect(find.text('监控内容、监控时间、轮询间隔'), findsOneWidget);
-    expect(find.text('显示设置'), findsOneWidget);
-    expect(find.text('主题色、深色模式'), findsOneWidget);
-    expect(find.text('通用'), findsOneWidget);
-    expect(find.text('工作模式、权限'), findsOneWidget);
-    expect(find.text('高级'), findsOneWidget);
-    expect(find.text('功能开关、检测匹配'), findsOneWidget);
-    expect(find.textContaining('·'), findsNothing);
-    expect(find.text('立即检查'), findsNothing);
-    expect(tester.getTopLeft(accKey).dy, lessThan(tester.getTopLeft(monKey).dy));
-    expect(tester.getTopLeft(monKey).dy, lessThan(tester.getTopLeft(dispKey).dy));
-    expect(tester.getTopLeft(dispKey).dy, lessThan(tester.getTopLeft(genKey).dy));
-    expect(tester.getTopLeft(genKey).dy, lessThan(tester.getTopLeft(advKey).dy));
-
-    // 高级设置图标为单齿轮且具有非透明/非表面色圆形底色
-    expect(find.byIcon(Icons.settings_rounded), findsOneWidget);
-    final advCircle = tester.widget<Container>(
-      find.descendant(of: advKey, matching: find.byType(Container)).first,
-    );
-    final advDecoration = advCircle.decoration! as BoxDecoration;
-    expect(advDecoration.color, isNotNull);
-    expect(advDecoration.color, isNot(Colors.transparent));
-
-    // 进入账号子页面，展示学号、登录渠道、切换入口及退出登录
-    await tester.tap(accKey);
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('settings_account_student_id')), findsOneWidget);
-    // 统一登录后账号页展示脱敏学号，不再让用户选择 CAS / 教务直连 / 传统登录
-    expect(find.text('2024200029'), findsNothing);
-    expect(find.text('CAS 统一身份验证'), findsNothing);
-    expect(find.text('传统登录'), findsNothing);
-    expect(find.byKey(const ValueKey('settings_account_my')), findsOneWidget);
-    expect(find.byKey(const ValueKey('settings_account_v')), findsNothing);
-    expect(find.text('数智'), findsOneWidget);
-    expect(find.text('微'), findsNothing);
-    expect(find.textContaining(RegExp('人大|ruc', caseSensitive: false)), findsNothing);
-    expect(
-      find.byKey(const ValueKey('settings_account_passwords_shared')),
-      findsNothing,
-    );
-    expect(find.byKey(const ValueKey('settings_account_clear_credentials')), findsNothing);
-    expect(find.byKey(const ValueKey('settings_account_edit_credentials')), findsNothing);
-    final logout = tester.widget<FilledButton>(
-      find.byKey(const ValueKey('settings_account_logout')),
-    );
-    expect(logout.style!.shape!.resolve({}), isA<StadiumBorder>());
-    expect(logout.style!.backgroundColor!.resolve({}), const Color(0xFFC62828));
-    expect(logout.style!.foregroundColor!.resolve({}), Colors.white);
-    await tester.tap(find.byType(BackButton));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.byKey(const ValueKey('settings_category_notifications')));
-    await tester.pumpAndSettle();
-    expect(find.text('日程提醒'), findsOneWidget);
-    expect(find.text('20分钟'), findsOneWidget);
-    expect(find.text('课程提醒'), findsOneWidget);
-    expect(find.text('职业讲座提醒'), findsOneWidget);
-    expect(find.text('学务活动提醒'), findsOneWidget);
-    expect(find.text('自定义日程提醒'), findsOneWidget);
-    await tester.tap(find.byType(BackButton));
-    await tester.pumpAndSettle();
-
-    // 进入通用子页面，检查更新与“检查 Beta 版更新”开关存在且可持久化
-    await tester.scrollUntilVisible(genKey, 200);
-    await tester.tap(genKey);
-    await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('settings_check_beta_updates')),
-      200,
-    );
-    expect(find.text('立即检查'), findsOneWidget);
-    expect(find.text('检查 Beta 版更新'), findsOneWidget);
-    expect(
-      AppPrefsStorage.readBool(AppPrefsStorage.updateCheckBetaUpdates, fallback: false),
-      isFalse,
-    );
-    await tester.tap(find.byKey(const ValueKey('settings_check_beta_updates')));
-    await tester.pumpAndSettle();
-    expect(
-      AppPrefsStorage.readBool(AppPrefsStorage.updateCheckBetaUpdates, fallback: false),
-      isTrue,
-    );
-    await tester.tap(find.byType(BackButton));
-    await tester.pumpAndSettle();
-
-    // 验证自动检测最短间隔 600 秒
-    await tester.tap(monKey);
-    await tester.pumpAndSettle();
-    expect(find.text('600s'), findsOneWidget);
-    expect(find.text('300s'), findsNothing);
-    await tester.tap(find.byType(BackButton));
-    await tester.pumpAndSettle();
-
-    // 验证高级页含显示寒暑假学期开关
-    await tester.scrollUntilVisible(advKey, 200);
-    await tester.tap(advKey);
-    await tester.pumpAndSettle();
-    expect(find.text('经典概览'), findsOneWidget);
-    expect(find.text('显示寒暑假学期'), findsOneWidget);
-    final enable = find.byKey(const ValueKey('flag-oobe-test_enable'));
-    final preview = find.byKey(const ValueKey('flag-oobe-test_immediate'));
-    await tester.ensureVisible(enable);
-    await tester.tap(enable);
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(preview);
-    await tester.tap(preview);
-    await tester.pumpAndSettle();
-    expect(find.text('选择预览内容'), findsOneWidget);
-    expect(find.text('新版本介绍'), findsNothing);
-    expect(find.text('首次使用'), findsOneWidget);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
-    expect(preview, findsOneWidget);
-    await tester.tap(enable);
-    await tester.pumpAndSettle();
+    // 迁移后偏好值被改写为新目的地的 name
+    expect(AppPrefsStorage.readString('navigation_destination'), 'planning');
+    // 页面进入学业发展（页面标题可见）
+    expect(find.text('学业发展'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'SettingsPage 顶部含圆角主题横幅，分组按账号/自动检测/显示设置/通用/高级排列并支持账号渠道与Beta更新开关',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final prevAuth = TeachingAuth.state.value;
+      TeachingAuth.state.value = AuthState.authenticated;
+      final prevAdapter = ApiClient().dio.httpClientAdapter;
+      ApiClient().dio.httpClientAdapter = _AuthedAdapter(prevAdapter);
+      final prevDebugPath = AppPrefsStorage.debugFilePath;
+      final tmp = Directory.systemTemp.createTempSync('settings_beta_pref_');
+      AppPrefsStorage.debugFilePath = '${tmp.path}/prefs.json';
+      AppPrefsStorage.reload();
+      UpdateService().setCurrentVersionForTesting('111.0.0.103');
+      addTearDown(() {
+        ApiClient().dio.httpClientAdapter = prevAdapter;
+        TeachingAuth.state.value = prevAuth;
+        AppPrefsStorage.debugFilePath = prevDebugPath;
+        AppPrefsStorage.reload();
+        if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            monitorProvider.overrideWith((_) => _StubMonitorNotifier()),
+            settingsProvider.overrideWith(
+              (_) => _StubSettingsNotifier(
+                AppSettings(
+                  username: '2024200029',
+                  hasPassword: true,
+                  loginMode: 'cas',
+                ),
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: _settingsWithoutMotion(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 顶部 ColorOS 风格圆角横幅居中展示版本号，无“版本号：”前缀
+      final banner = find.byKey(const ValueKey('settings_about_banner'));
+      final versionText = find.byKey(const ValueKey('settings_about_version'));
+      expect(banner, findsOneWidget);
+      expect(versionText, findsOneWidget);
+      expect(find.text('111.0.0.103'), findsOneWidget);
+      expect(find.textContaining('版本号：'), findsNothing);
+      expect(
+        (tester.getCenter(versionText).dx - tester.getCenter(banner).dx).abs(),
+        lessThan(2.0),
+      );
+
+      // 顶部“检查更新”按钮：主题色填充 FilledButton，仅文字无 icon
+      final checkBtnFinder = find.byKey(
+        const ValueKey('settings_about_check_update_btn'),
+      );
+      expect(checkBtnFinder, findsOneWidget);
+      expect(
+        find.descendant(of: checkBtnFinder, matching: find.text('检查更新')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: checkBtnFinder, matching: find.byType(Icon)),
+        findsNothing,
+      );
+
+      addTearDown(() => UpdateService.updateAvailable.value = false);
+      UpdateService.updateAvailable.value = true;
+      await tester.pumpAndSettle();
+      final dot = find.byKey(const ValueKey('settings_update_dot'));
+      final upgrade = find.text('升级到新版本');
+      expect(
+        find.descendant(of: checkBtnFinder, matching: upgrade),
+        findsOneWidget,
+      );
+      expect(tester.getCenter(dot).dx, lessThan(tester.getCenter(upgrade).dx));
+      UpdateService.updateAvailable.value = false;
+      await tester.pumpAndSettle();
+      expect(dot, findsNothing);
+      expect(find.widgetWithText(FilledButton, '检查更新'), findsOneWidget);
+
+      // 主页分组顺序：账号与登录 -> 自动检测 -> 显示设置 -> 通用 -> 高级
+      final accKey = find.byKey(const ValueKey('settings_category_account'));
+      final monKey = find.byKey(const ValueKey('settings_category_monitor'));
+      final dispKey = find.byKey(const ValueKey('settings_category_display'));
+      final genKey = find.byKey(const ValueKey('settings_category_general'));
+      final advKey = find.byKey(const ValueKey('settings_category_advanced'));
+      expect(find.text('账号与登录'), findsOneWidget);
+      expect(find.text('学号、账号验证、退出登录'), findsOneWidget);
+      expect(find.text('自动检测'), findsOneWidget);
+      expect(find.text('监控内容、监控时间、轮询间隔'), findsOneWidget);
+      expect(find.text('显示设置'), findsOneWidget);
+      expect(find.text('主题色、深色模式'), findsOneWidget);
+      expect(find.text('通用'), findsOneWidget);
+      expect(find.text('工作模式、权限'), findsOneWidget);
+      expect(find.text('高级'), findsOneWidget);
+      expect(find.text('功能开关、检测匹配'), findsOneWidget);
+      expect(find.textContaining('·'), findsNothing);
+      expect(find.text('立即检查'), findsNothing);
+      expect(
+        tester.getTopLeft(accKey).dy,
+        lessThan(tester.getTopLeft(monKey).dy),
+      );
+      expect(
+        tester.getTopLeft(monKey).dy,
+        lessThan(tester.getTopLeft(dispKey).dy),
+      );
+      expect(
+        tester.getTopLeft(dispKey).dy,
+        lessThan(tester.getTopLeft(genKey).dy),
+      );
+      expect(
+        tester.getTopLeft(genKey).dy,
+        lessThan(tester.getTopLeft(advKey).dy),
+      );
+
+      // 高级设置图标为单齿轮且具有非透明/非表面色圆形底色
+      expect(find.byIcon(Icons.settings_rounded), findsOneWidget);
+      final advCircle = tester.widget<Container>(
+        find.descendant(of: advKey, matching: find.byType(Container)).first,
+      );
+      final advDecoration = advCircle.decoration! as BoxDecoration;
+      expect(advDecoration.color, isNotNull);
+      expect(advDecoration.color, isNot(Colors.transparent));
+
+      // 进入账号子页面，展示学号、登录渠道、切换入口及退出登录
+      await tester.tap(accKey);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('settings_account_student_id')),
+        findsOneWidget,
+      );
+      // 统一登录后账号页展示脱敏学号，不再让用户选择 CAS / 教务直连 / 传统登录
+      expect(find.text('2024200029'), findsNothing);
+      expect(find.text('CAS 统一身份验证'), findsNothing);
+      expect(find.text('传统登录'), findsNothing);
+      expect(find.byKey(const ValueKey('settings_account_my')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings_account_v')), findsNothing);
+      expect(find.text('数智'), findsOneWidget);
+      expect(find.text('微'), findsNothing);
+      expect(
+        find.textContaining(RegExp('人大|ruc', caseSensitive: false)),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('settings_account_passwords_shared')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('settings_account_clear_credentials')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('settings_account_edit_credentials')),
+        findsNothing,
+      );
+      final logout = tester.widget<FilledButton>(
+        find.byKey(const ValueKey('settings_account_logout')),
+      );
+      expect(logout.style!.shape!.resolve({}), isA<StadiumBorder>());
+      expect(
+        logout.style!.backgroundColor!.resolve({}),
+        const Color(0xFFC62828),
+      );
+      expect(logout.style!.foregroundColor!.resolve({}), Colors.white);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey('settings_category_notifications')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('日程提醒'), findsOneWidget);
+      expect(find.text('20分钟'), findsOneWidget);
+      expect(find.text('课程提醒'), findsOneWidget);
+      expect(find.text('职业讲座提醒'), findsOneWidget);
+      expect(find.text('学务活动提醒'), findsOneWidget);
+      expect(find.text('自定义日程提醒'), findsOneWidget);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+
+      // 进入通用子页面，检查更新与“检查 Beta 版更新”开关存在且可持久化
+      await tester.scrollUntilVisible(genKey, 200);
+      await tester.tap(genKey);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('settings_check_beta_updates')),
+        200,
+      );
+      expect(find.text('立即检查'), findsOneWidget);
+      expect(find.text('检查 Beta 版更新'), findsOneWidget);
+      expect(
+        AppPrefsStorage.readBool(
+          AppPrefsStorage.updateCheckBetaUpdates,
+          fallback: false,
+        ),
+        isFalse,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('settings_check_beta_updates')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        AppPrefsStorage.readBool(
+          AppPrefsStorage.updateCheckBetaUpdates,
+          fallback: false,
+        ),
+        isTrue,
+      );
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+
+      // 验证自动检测最短间隔 600 秒
+      await tester.tap(monKey);
+      await tester.pumpAndSettle();
+      expect(find.text('600s'), findsOneWidget);
+      expect(find.text('300s'), findsNothing);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+
+      // 验证高级页含显示寒暑假学期开关
+      await tester.scrollUntilVisible(advKey, 200);
+      await tester.tap(advKey);
+      await tester.pumpAndSettle();
+      expect(find.text('经典概览'), findsOneWidget);
+      expect(find.text('显示寒暑假学期'), findsOneWidget);
+      final enable = find.byKey(const ValueKey('flag-oobe-test_enable'));
+      final preview = find.byKey(const ValueKey('flag-oobe-test_immediate'));
+      await tester.ensureVisible(enable);
+      await tester.tap(enable);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(preview);
+      await tester.tap(preview);
+      await tester.pumpAndSettle();
+      expect(find.text('选择预览内容'), findsOneWidget);
+      expect(find.text('新版本介绍'), findsNothing);
+      expect(find.text('首次使用'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(preview, findsOneWidget);
+      await tester.tap(enable);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('桌面宽屏 SettingsPage 顶部横幅左右铺满且版本号保持水平居中', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
@@ -921,13 +999,18 @@ void main() {
       (tester.getCenter(versionText).dx - tester.getCenter(banner).dx).abs(),
       lessThan(2.0),
     );
-    final checkBtn = find.byKey(const ValueKey('settings_about_check_update_btn'));
+    final checkBtn = find.byKey(
+      const ValueKey('settings_about_check_update_btn'),
+    );
     expect(checkBtn, findsOneWidget);
     final btnSize = tester.getSize(checkBtn);
     expect(btnSize.width, greaterThanOrEqualTo(140));
     expect(btnSize.height, greaterThanOrEqualTo(38));
     final filledBtn = tester.widget<FilledButton>(checkBtn);
-    expect(filledBtn.style?.shape?.resolve(<WidgetState>{}), isA<StadiumBorder>());
+    expect(
+      filledBtn.style?.shape?.resolve(<WidgetState>{}),
+      isA<StadiumBorder>(),
+    );
     expect(tester.takeException(), isNull);
   });
 }

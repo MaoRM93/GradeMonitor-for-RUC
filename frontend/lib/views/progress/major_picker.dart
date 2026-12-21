@@ -100,7 +100,7 @@ class _MajorPickerState extends State<_MajorPicker> {
                     '选择专业',
                     style: TextStyle(
                       fontSize: 18,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w500,
                       color: cs.onSurface,
                     ),
                   ),
@@ -139,7 +139,7 @@ class _MajorPickerState extends State<_MajorPicker> {
             letter,
             style: TextStyle(
               fontSize: 12,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w500,
               color: cs.primary,
               letterSpacing: 1,
             ),
@@ -168,8 +168,7 @@ class _MajorPickerState extends State<_MajorPicker> {
                       style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: selected
-                            ? FontWeight.w700
-                            : FontWeight.w500,
+                            ? FontWeight.w500 : FontWeight.w400,
                         color: cs.onSurface.withValues(alpha: .9),
                       ),
                     ),
@@ -218,7 +217,7 @@ class _MajorPickerState extends State<_MajorPicker> {
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w500,
                     color: cs.onSurface.withValues(alpha: .62),
                   ),
                 ),

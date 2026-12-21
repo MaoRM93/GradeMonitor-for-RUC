@@ -2,13 +2,49 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../core/service/platform_info.dart';
+import '../../core/service/ui_prefs_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/semester_order.dart';
 import '../../providers/grades_provider.dart';
+import '../../providers/monitor_provider.dart';
 import '../../providers/settings_provider.dart';
+import '../../widgets/collapsing_top_bar.dart';
 import '../../widgets/feature_gate.dart';
 import '../../widgets/note_banner.dart';
 import '../scheme/scheme_core.dart';
+import 'semester_gpa_trend_chart.dart';
+
+class _CoreRankResponse {
+  const _CoreRankResponse({this.data, this.verified = false, this.reason});
+
+  final RankData? data;
+  final bool verified;
+  final String? reason;
+}
+
+final _coreRankProvider = FutureProvider.autoDispose<_CoreRankResponse>((
+  ref,
+) async {
+  ref.watch(settingsProvider.select((s) => s.username));
+  ref.watch(gradesProvider);
+  final response = await ref.watch(apiClientProvider).getCoreRank();
+  final body = response.data;
+  if (body is! Map) {
+    return const _CoreRankResponse(reason: '暂时无法核对核心排名');
+  }
+  final verified = body['verified'] == true;
+  final rawData = body['data'];
+  if (!verified || rawData is! Map) {
+    return _CoreRankResponse(
+      verified: false,
+      reason: body['reason']?.toString() ?? '暂时无法核对核心排名',
+    );
+  }
+  return _CoreRankResponse(
+    data: RankData.fromJson(Map<String, dynamic>.from(rawData)),
+    verified: true,
+  );
+});
 
 class GradesPage extends ConsumerStatefulWidget {
   const GradesPage({super.key});
@@ -29,6 +65,9 @@ class _GradesPageState extends ConsumerState<GradesPage> {
 
   /// 移动端是否切换为完整横向表格视图（默认 false = 适配窄屏的卡片列表）
   bool _mobileTableView = false;
+
+  /// 是否隐藏所有具体成绩（默认展示，操作会持久化记住）。
+  bool _hideScores = false;
 
   /// 移动端已展开详情的课程 key 集合
   final Set<String> _expandedCourses = <String>{};
@@ -109,11 +148,35 @@ class _GradesPageState extends ConsumerState<GradesPage> {
   @override
   void initState() {
     super.initState();
-    Future.microtask(() {
+    _hideScores = UiPrefsService.readBoolPref(
+      UiPrefsService.prefGradesHideScores,
+      fallback: false,
+    );
+    Future.microtask(() async {
+      await UiPrefsService.ensureLoaded();
+      final savedHide = UiPrefsService.readBoolPref(
+        UiPrefsService.prefGradesHideScores,
+        fallback: false,
+      );
+      if (mounted && savedHide != _hideScores) {
+        setState(() => _hideScores = savedHide);
+      }
+      if (!mounted) return;
       ref.read(gradesProvider.notifier).fetchGrades();
       ref.read(rankProvider.notifier).fetchRank();
     });
   }
+
+  Future<void> _toggleHideScores() async {
+    final next = !_hideScores;
+    setState(() => _hideScores = next);
+    await UiPrefsService.writeBoolPref(
+      UiPrefsService.prefGradesHideScores,
+      next,
+    );
+  }
+
+  String _maskScore(String value) => _hideScores ? '***' : value;
 
   @override
   void dispose() {
@@ -156,7 +219,10 @@ class _GradesPageState extends ConsumerState<GradesPage> {
     final statSource = hideUnknown
         ? gradesList.where((g) => g.kcname != '未知课程').toList()
         : gradesList;
-    final semesterStats = _semesterStats(statSource);
+    final trendSource = _scopeCore
+        ? statSource.where(CoreGpaUtil.isValidForCalc).toList()
+        : statSource;
+    final semesterStats = _semesterStats(trendSource);
     final calculationTerms = semesterItems.where((term) => term != '全部');
     final calculationCourses = statSource
         .where((course) => _calculationSemesters.contains(course.xnxq))
@@ -168,58 +234,147 @@ class _GradesPageState extends ConsumerState<GradesPage> {
     final hPad = compact ? 16.0 : 28.0;
 
     final headerWidget = Padding(
-      padding: EdgeInsets.fromLTRB(hPad, compact ? 30 : 44, hPad, 12),
+      padding: EdgeInsets.fromLTRB(
+        hPad,
+        compact ? 22 : 44,
+        hPad,
+        compact ? 8 : 12,
+      ),
       child: Row(
         children: [
           Text(
             '成绩单',
             style: TextStyle(
-              fontSize: compact ? 26 : 28,
-              fontWeight: FontWeight.w700,
+              fontSize: compact ? 24 : 28,
+              fontWeight: FontWeight.w500,
               color: colorScheme.onSurface,
             ),
           ),
           const Spacer(),
-          if (compact)
-            TextButton.icon(
+          if (!compact)
+            IconButton(
+              key: const ValueKey('grades-desktop-hide-scores-button'),
+              tooltip: _hideScores ? '显示成绩' : '隐藏成绩',
+              style: IconButton.styleFrom(
+                backgroundColor: AppShape.insetFill(colorScheme),
+                foregroundColor: _hideScores
+                    ? colorScheme.primary
+                    : colorScheme.onSurface.withValues(alpha: .78),
+                shape: const CircleBorder(),
+                fixedSize: const Size.square(38),
+                minimumSize: const Size.square(38),
+                padding: EdgeInsets.zero,
+                iconSize: 20,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: _toggleHideScores,
+              icon: Icon(
+                _hideScores
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined,
+                size: 20,
+              ),
+            ),
+          if (compact) ...[
+            IconButton(
+              key: const ValueKey('grades-hide-scores-button'),
+              tooltip: _hideScores ? '显示成绩' : '隐藏成绩',
+              style: IconButton.styleFrom(
+                backgroundColor: AppShape.insetFill(colorScheme),
+                foregroundColor: _hideScores
+                    ? colorScheme.primary
+                    : colorScheme.onSurface.withValues(alpha: .78),
+                shape: const CircleBorder(),
+                fixedSize: const Size.square(38),
+                minimumSize: const Size.square(38),
+                padding: EdgeInsets.zero,
+                iconSize: 20,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: _toggleHideScores,
+              icon: Icon(
+                _hideScores
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (semesterStats.isNotEmpty)
+              FeatureGate(
+                flag: FeatureGateService.flag1014SemesterStats,
+                fallback: const SizedBox.shrink(),
+                child: IconButton(
+                  key: const ValueKey('grades-calculator-button'),
+                  tooltip: '抽取计算',
+                  style: IconButton.styleFrom(
+                    backgroundColor: AppShape.insetFill(colorScheme),
+                    foregroundColor: _calculationSemesters.isEmpty
+                        ? colorScheme.onSurface.withValues(alpha: .78)
+                        : colorScheme.primary,
+                    shape: const CircleBorder(),
+                    fixedSize: const Size.square(38),
+                    minimumSize: const Size.square(38),
+                    padding: EdgeInsets.zero,
+                    iconSize: 20,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () => _showCalculationSemesterDialog(
+                    calculationTerms.toList(),
+                    statSource: statSource,
+                  ),
+                  icon: Badge(
+                    isLabelVisible: _calculationSemesters.isNotEmpty,
+                    backgroundColor: colorScheme.primary,
+                    smallSize: 6,
+                    child: const Icon(Icons.calculate_outlined, size: 20),
+                  ),
+                ),
+              ),
+            if (semesterStats.isNotEmpty) const SizedBox(width: 8),
+            IconButton(
+              key: const ValueKey('grades-table-view-button'),
+              tooltip: _mobileTableView ? '卡片视图' : '表格视图',
+              style: IconButton.styleFrom(
+                backgroundColor: AppShape.insetFill(colorScheme),
+                foregroundColor: _mobileTableView
+                    ? colorScheme.primary
+                    : colorScheme.onSurface.withValues(alpha: .78),
+                shape: const CircleBorder(),
+                fixedSize: const Size.square(38),
+                minimumSize: const Size.square(38),
+                padding: EdgeInsets.zero,
+                iconSize: 20,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
               onPressed: () =>
                   setState(() => _mobileTableView = !_mobileTableView),
-              style: TextButton.styleFrom(
-                foregroundColor: colorScheme.primary,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                minimumSize: const Size(0, 34),
-              ),
               icon: Icon(
                 _mobileTableView
                     ? Icons.view_agenda_outlined
                     : Icons.table_chart_outlined,
-                size: 17,
-              ),
-              label: Text(
-                _mobileTableView ? '卡片视图' : '表格视图',
-                style: const TextStyle(fontSize: 12.5),
+                size: 20,
               ),
             ),
+          ],
         ],
       ),
     );
 
-    final bannerWidget = Padding(
-      padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 10),
-      child: NoteBanner.warning(
-        persistKey: 'grades_core_gpa',
-        title: '注意',
-        text:
-            '由于学校培养方案持续更新，不同年级、专业的课程类别与培养要求可能存在差异，'
-            '且培养方案中的课程分类与教务系统实际记录的字段可能不完全对应，'
-            '因此本功能的核心绩筛选及平均学分绩点计算结果可能存在一定误差，仅供参考。'
-            '请以学校及学院发布的正式文件和教务系统核算结果为准，'
-            '并自行核验相关课程的纳入范围及计算结果。',
-      ),
+    final bannerWidget = NoteBanner.warning(
+      persistKey: 'grades_core_gpa',
+      margin: EdgeInsets.fromLTRB(hPad, 0, hPad, compact ? 10 : 12),
+      title: '注意',
+      text:
+          '由于学校培养方案持续更新，不同年级、专业的课程类别与培养要求可能存在差异，'
+          '且培养方案中的课程分类与教务系统实际记录的字段可能不完全对应，'
+          '因此本功能的核心绩筛选及平均学分绩点计算结果可能存在一定误差，仅供参考。'
+          '请以学校及学院发布的正式文件和教务系统核算结果为准，'
+          '并自行核验相关课程的纳入范围及计算结果。',
     );
 
     final toolbarWidget = Padding(
-      padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 8),
+      padding: EdgeInsets.fromLTRB(hPad, 0, hPad, compact ? 10 : 12),
       child: LayoutBuilder(
         builder: (context, constraints) {
           return ValueListenableBuilder<Map<String, bool>>(
@@ -260,7 +415,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
               final coreStyle = TextStyle(
                 fontFamily: AppTheme.sansFontFamily,
                 fontSize: compact ? 13 : 14,
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w500,
                 color: colorScheme.primary,
               );
               final searchControl = FeatureGate(
@@ -291,10 +446,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                         fontFamily: AppTheme.sansFontFamily,
                         fontSize: 12,
                       ),
-                      prefixIcon: const Icon(
-                        Icons.search_rounded,
-                        size: 16,
-                      ),
+                      prefixIcon: const Icon(Icons.search_rounded, size: 16),
                       prefixIconConstraints: const BoxConstraints(
                         minWidth: 30,
                         minHeight: 30,
@@ -303,10 +455,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                           ? IconButton(
                               visualDensity: VisualDensity.compact,
                               padding: EdgeInsets.zero,
-                              icon: const Icon(
-                                Icons.clear_rounded,
-                                size: 16,
-                              ),
+                              icon: const Icon(Icons.clear_rounded, size: 16),
                               onPressed: () {
                                 _searchController.clear();
                                 setState(() => _searchQuery = '');
@@ -318,142 +467,133 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                         minHeight: 30,
                       ),
                     ),
-                    onChanged: (value) =>
-                        setState(() => _searchQuery = value),
+                    onChanged: (value) => setState(() => _searchQuery = value),
                   ),
                 ),
               );
 
               if (compact) {
+                const rightControlWidth = 122.0;
+                final hasSearch = enabled(FeatureGateService.flag1010Search);
+                final hasScope = enabled(FeatureGateService.flag1012CoreRange);
+                final hasSemester = enabled(
+                  FeatureGateService.flag1011SemesterFilter,
+                );
+                final hasSort =
+                    enabled(FeatureGateService.flag1015Sort) &&
+                    !_mobileTableView;
+
+                final scopeDropdown = _filterFrame(
+                  key: const ValueKey('grades-scope-frame'),
+                  height: controlHeight,
+                  borderColor: borderColor,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: DropdownButton<String>(
+                      value: _scopeCore ? 'core' : 'all',
+                      style: dropdownStyle,
+                      dropdownColor: AppShape.overlayFill(colorScheme),
+                      elevation: 8,
+                      borderRadius: AppShape.outer,
+                      menuMaxHeight: 300,
+                      isExpanded: true,
+                      underline: const SizedBox(),
+                      isDense: true,
+                      items: [
+                        DropdownMenuItem(
+                          value: 'all',
+                          child: Text(
+                            '全部课程',
+                            style: dropdownStyle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        DropdownMenuItem(
+                          value: 'core',
+                          child: Text(
+                            '核心绩课程',
+                            style: dropdownStyle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                      onChanged: (value) =>
+                          setState(() => _scopeCore = value == 'core'),
+                    ),
+                  ),
+                );
+
+                final semesterDropdown = _filterFrame(
+                  key: const ValueKey('grades-semester-frame'),
+                  height: controlHeight,
+                  borderColor: borderColor,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: DropdownButton<String>(
+                      value: semesterValue,
+                      style: dropdownStyle,
+                      dropdownColor: AppShape.overlayFill(colorScheme),
+                      elevation: 8,
+                      borderRadius: AppShape.outer,
+                      menuMaxHeight: 300,
+                      isExpanded: true,
+                      underline: const SizedBox(),
+                      isDense: true,
+                      items: semesterItems
+                          .map(
+                            (term) => DropdownMenuItem(
+                              value: term,
+                              child: Text(
+                                term == '全部' ? '全部学期' : term,
+                                style: dropdownStyle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (value) =>
+                          setState(() => _semester = value ?? '全部'),
+                    ),
+                  ),
+                );
+
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (enabled(FeatureGateService.flag1010Search)) ...[
-                      searchControl,
-                      const SizedBox(height: 8),
-                    ],
-                    if (enabled(FeatureGateService.flag1011SemesterFilter) ||
-                        enabled(FeatureGateService.flag1012CoreRange))
+                    if (hasSearch || hasScope)
                       Row(
                         children: [
-                          if (enabled(
-                            FeatureGateService.flag1011SemesterFilter,
-                          ))
-                            Expanded(
-                              flex: 3,
-                              child: _filterFrame(
-                                key: const ValueKey('grades-semester-frame'),
+                          if (hasSearch) Expanded(child: searchControl),
+                          if (hasSearch && hasScope) const SizedBox(width: 8),
+                          if (hasScope)
+                            hasSearch
+                                ? SizedBox(
+                                    width: rightControlWidth,
+                                    child: scopeDropdown,
+                                  )
+                                : Expanded(child: scopeDropdown),
+                        ],
+                      ),
+                    if ((hasSearch || hasScope) && (hasSemester || hasSort))
+                      const SizedBox(height: 10),
+                    if (hasSemester || hasSort)
+                      Row(
+                        children: [
+                          if (hasSemester) Expanded(child: semesterDropdown),
+                          if (hasSemester && hasSort) const SizedBox(width: 8),
+                          if (hasSort)
+                            SizedBox(
+                              width: rightControlWidth,
+                              child: _buildMobileSortChip(
+                                colorScheme,
                                 height: controlHeight,
-                                borderColor: borderColor,
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                  ),
-                                  child: DropdownButton<String>(
-                                    value: semesterValue,
-                                    style: dropdownStyle,
-                                    dropdownColor: AppShape.overlayFill(
-                                      colorScheme,
-                                    ),
-                                    elevation: 8,
-                                    borderRadius: AppShape.inner,
-                                    menuMaxHeight: 300,
-                                    isExpanded: true,
-                                    underline: const SizedBox(),
-                                    isDense: true,
-                                    items: semesterItems
-                                        .map(
-                                          (term) => DropdownMenuItem(
-                                            value: term,
-                                            child: Text(
-                                              term == '全部' ? '全部学期' : term,
-                                              style: dropdownStyle,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                          ),
-                                        )
-                                        .toList(),
-                                    onChanged: (value) => setState(
-                                      () => _semester = value ?? '全部',
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          if (enabled(
-                                FeatureGateService.flag1011SemesterFilter,
-                              ) &&
-                              enabled(FeatureGateService.flag1012CoreRange))
-                            const SizedBox(width: 8),
-                          if (enabled(FeatureGateService.flag1012CoreRange))
-                            Expanded(
-                              flex: 2,
-                              child: _filterFrame(
-                                key: const ValueKey('grades-scope-frame'),
-                                height: controlHeight,
-                                borderColor: borderColor,
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                  ),
-                                  child: DropdownButton<String>(
-                                    value: _scopeCore ? 'core' : 'all',
-                                    style: dropdownStyle,
-                                    dropdownColor: AppShape.overlayFill(
-                                      colorScheme,
-                                    ),
-                                    elevation: 8,
-                                    borderRadius: AppShape.inner,
-                                    menuMaxHeight: 300,
-                                    isExpanded: true,
-                                    underline: const SizedBox(),
-                                    isDense: true,
-                                    items: [
-                                      DropdownMenuItem(
-                                        value: 'all',
-                                        child: Text(
-                                          '全部课程',
-                                          style: dropdownStyle,
-                                        ),
-                                      ),
-                                      DropdownMenuItem(
-                                        value: 'core',
-                                        child: Text(
-                                          '核心绩课程',
-                                          style: dropdownStyle,
-                                        ),
-                                      ),
-                                    ],
-                                    onChanged: (value) => setState(
-                                      () => _scopeCore = value == 'core',
-                                    ),
-                                  ),
-                                ),
                               ),
                             ),
                         ],
                       ),
-                    if (enabled(FeatureGateService.flag1013CoreBadge) ||
-                        enabled(FeatureGateService.flag1015Sort)) ...[
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          if (enabled(FeatureGateService.flag1013CoreBadge))
-                            Expanded(
-                              child: Text(
-                                coreLabel,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: coreStyle,
-                              ),
-                            ),
-                          if (enabled(FeatureGateService.flag1015Sort) &&
-                              !_mobileTableView)
-                            _buildMobileSortChip(colorScheme),
-                        ],
-                      ),
-                    ],
                   ],
                 );
               }
@@ -473,7 +613,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                     style: dropdownStyle,
                     dropdownColor: AppShape.overlayFill(colorScheme),
                     elevation: 8,
-                    borderRadius: AppShape.inner,
+                    borderRadius: AppShape.outer,
                     menuMaxHeight: 300,
                     isExpanded: true,
                     alignment: AlignmentDirectional.centerStart,
@@ -513,7 +653,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                     style: dropdownStyle,
                     dropdownColor: AppShape.overlayFill(colorScheme),
                     elevation: 8,
-                    borderRadius: AppShape.inner,
+                    borderRadius: AppShape.outer,
                     menuMaxHeight: 300,
                     isExpanded: true,
                     alignment: AlignmentDirectional.centerStart,
@@ -544,11 +684,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                     height: controlHeight,
                     child: Align(
                       alignment: Alignment.centerLeft,
-                      child: Text(
-                        coreLabel,
-                        maxLines: 1,
-                        style: coreStyle,
-                      ),
+                      child: Text(coreLabel, maxLines: 1, style: coreStyle),
                     ),
                   ),
                 ),
@@ -592,35 +728,63 @@ class _GradesPageState extends ConsumerState<GradesPage> {
       ),
     );
 
-    final statsWidget = semesterStats.isNotEmpty
+    final statsWidget = !compact && semesterStats.isNotEmpty
         ? FeatureGate(
             flag: FeatureGateService.flag1014SemesterStats,
-            child: Column(
-              children: [
-                _buildExtractionCalculator(
-                  colorScheme: colorScheme,
-                  borderColor: borderColor,
-                  terms: calculationTerms.toList(),
-                  averageGpa: calculationGpa,
-                  coreAverageGpa: calculationCoreGpa,
-                  compact: compact,
-                ),
-                _buildSemesterStats(
-                  colorScheme,
-                  semesterStats,
-                  compact: compact,
-                ),
-              ],
+            child: _buildExtractionCalculator(
+              colorScheme: colorScheme,
+              borderColor: borderColor,
+              terms: calculationTerms.toList(),
+              statSource: statSource,
+              averageGpa: calculationGpa,
+              coreAverageGpa: calculationCoreGpa,
+              compact: false,
             ),
           )
         : const SizedBox.shrink();
 
-    // 成绩单顶端紧凑概览：GPA / 班级排名 / 专业排名 / 修读课程。
-    // 查询次数已移入仪表板监控详情；全局指标与学期/核心绩筛选分区展示。
+    // 成绩单顶端概览：多端统一为大圆角整合容器
+    // （趋势折线图 + 平均绩点/核心绩点/专业排名 + 班级排名/修读课程/累计查询）。
     final rankData = ref.watch(rankProvider).asData?.value;
+    final scopedRank = _scopeCore && gradesList.isNotEmpty
+        ? ref.watch(_coreRankProvider)
+        : null;
+    final totalQueries = ref.watch(
+      monitorProvider.select((s) => s.totalQueries),
+    );
+    final trendPoints = [
+      for (final stat in semesterStats.reversed)
+        SemesterGpaPoint(
+          term: stat.term,
+          count: stat.count,
+          credits: stat.credits,
+          gpa: stat.gpa,
+        ),
+    ];
     final compactHeaderWidget = Padding(
-      padding: EdgeInsets.fromLTRB(hPad, 0, hPad, compact ? 8 : 12),
-      child: _buildQuickOverview(rankData, compact: compact),
+      padding: EdgeInsets.fromLTRB(hPad, 0, hPad, compact ? 10 : 12),
+      child: _buildMobileOverview(
+        colorScheme: colorScheme,
+        rankData: _scopeCore ? scopedRank?.asData?.value.data : rankData,
+        overallGpa: rankData?.pjxfjd,
+        coreCount: trendSource.length,
+        rankPending: scopedRank?.isLoading ?? false,
+        rankFailed:
+            _scopeCore &&
+            ((scopedRank?.hasError ?? false) ||
+                (scopedRank?.asData?.value.verified == false)),
+        rankMessage: _scopeCore
+            ? ((scopedRank?.hasError ?? false)
+                  ? '暂时无法核对核心排名'
+                  : scopedRank?.asData?.value.reason)
+            : null,
+        coreText: coreText,
+        totalQueries: totalQueries,
+        trendPoints: trendPoints,
+        selectedTerm: semesterValue,
+        isLoading: gradesAsync.isLoading && gradesList.isEmpty,
+        compact: compact,
+      ),
     );
 
     List<GradeCourse> filterAndSort(List<GradeCourse> grades) {
@@ -691,18 +855,126 @@ class _GradesPageState extends ConsumerState<GradesPage> {
         ? '该学期暂无成绩数据'
         : '暂无成绩数据';
 
-    // 移动端：整页采用 CustomScrollView 统一上下滚动，避免顶部提示/筛选/统计把成绩列表挤成窄缝。
+    // 移动端：整页采用 CustomScrollView 统一上下滚动，顶部导航栏随滚动连续折叠。
     if (compact) {
+      final topInset = MediaQuery.paddingOf(context).top;
+      final mobileTrailing = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            key: const ValueKey('grades-hide-scores-button'),
+            tooltip: _hideScores ? '显示成绩' : '隐藏成绩',
+            style: IconButton.styleFrom(
+              backgroundColor: AppShape.insetFill(colorScheme),
+              foregroundColor: _hideScores
+                  ? colorScheme.primary
+                  : colorScheme.onSurface.withValues(alpha: .78),
+              shape: const CircleBorder(),
+              fixedSize: const Size.square(38),
+              minimumSize: const Size.square(38),
+              padding: EdgeInsets.zero,
+              iconSize: 20,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: _toggleHideScores,
+            icon: Icon(
+              _hideScores
+                  ? Icons.visibility_off_outlined
+                  : Icons.visibility_outlined,
+              size: 20,
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (semesterStats.isNotEmpty) ...[
+            FeatureGate(
+              flag: FeatureGateService.flag1014SemesterStats,
+              fallback: const SizedBox.shrink(),
+              child: IconButton(
+                key: const ValueKey('grades-calculator-button'),
+                tooltip: '抽取计算',
+                style: IconButton.styleFrom(
+                  backgroundColor: AppShape.insetFill(colorScheme),
+                  foregroundColor: _calculationSemesters.isEmpty
+                      ? colorScheme.onSurface.withValues(alpha: .78)
+                      : colorScheme.primary,
+                  shape: const CircleBorder(),
+                  fixedSize: const Size.square(38),
+                  minimumSize: const Size.square(38),
+                  padding: EdgeInsets.zero,
+                  iconSize: 20,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => _showCalculationSemesterDialog(
+                  calculationTerms.toList(),
+                  statSource: statSource,
+                ),
+                icon: Badge(
+                  isLabelVisible: _calculationSemesters.isNotEmpty,
+                  backgroundColor: colorScheme.primary,
+                  smallSize: 6,
+                  child: const Icon(Icons.calculate_outlined, size: 20),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
+          IconButton(
+            key: const ValueKey('grades-table-view-button'),
+            tooltip: _mobileTableView ? '卡片视图' : '表格视图',
+            style: IconButton.styleFrom(
+              backgroundColor: AppShape.insetFill(colorScheme),
+              foregroundColor: _mobileTableView
+                  ? colorScheme.primary
+                  : colorScheme.onSurface.withValues(alpha: .78),
+              shape: const CircleBorder(),
+              fixedSize: const Size.square(38),
+              minimumSize: const Size.square(38),
+              padding: EdgeInsets.zero,
+              iconSize: 20,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () =>
+                setState(() => _mobileTableView = !_mobileTableView),
+            icon: Icon(
+              _mobileTableView
+                  ? Icons.view_agenda_outlined
+                  : Icons.table_chart_outlined,
+              size: 20,
+            ),
+          ),
+        ],
+      );
+
       return Scaffold(
         body: SafeArea(
+          top: false,
           child: CustomScrollView(
             slivers: [
-              SliverToBoxAdapter(child: headerWidget),
+              SliverPersistentHeader(
+                pinned: true,
+                delegate: CollapsingTopBarDelegate(
+                  title: '成绩单',
+                  topInset: topInset,
+                  horizontalPadding: hPad,
+                  backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+                  titleColor: colorScheme.onSurface,
+                  expandedHeight: 64,
+                  collapsedHeight: 50,
+                  expandedFontSize: 24,
+                  collapsedFontSize: 18,
+                  expandedBottomOffset: 8,
+                  trailing: mobileTrailing,
+                  revisionKey: (
+                    _hideScores,
+                    _mobileTableView,
+                    _calculationSemesters.isNotEmpty,
+                    semesterStats.isNotEmpty,
+                  ),
+                ),
+              ),
               SliverToBoxAdapter(child: compactHeaderWidget),
               SliverToBoxAdapter(child: bannerWidget),
               SliverToBoxAdapter(child: toolbarWidget),
-              if (semesterStats.isNotEmpty)
-                SliverToBoxAdapter(child: statsWidget),
               ...gradesAsync.when(
                 data: (grades) {
                   final sorted = filterAndSort(grades);
@@ -730,7 +1002,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                   if (!_mobileTableView) {
                     return [
                       SliverPadding(
-                        padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 24),
+                        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
                         sliver: SliverList.separated(
                           itemCount: sorted.length,
                           separatorBuilder: (_, _) =>
@@ -782,38 +1054,42 @@ class _GradesPageState extends ConsumerState<GradesPage> {
       );
     }
 
-    // 桌面端：保持原有冻结表头 + 数据区独立垂直滚动布局。
+    // 桌面端：整页支持上下滚动，表头滚动至顶部（保留合理间距）后固定，表内数据继续滚动。
     return Scaffold(
       body: SafeArea(
-        child: Column(
-          children: [
-            headerWidget,
-            compactHeaderWidget,
-            bannerWidget,
-            toolbarWidget,
-            if (semesterStats.isNotEmpty) statsWidget,
-            Expanded(
-              child: gradesAsync.when(
-                data: (grades) {
-                  final sorted = filterAndSort(grades);
-                  if (sorted.isEmpty) {
-                    return Center(
-                      child: Text(
-                        emptyMessage(),
-                        style: TextStyle(
-                          color: colorScheme.onSurface.withValues(alpha: .35),
-                          fontSize: 14,
+        child: CustomScrollView(
+          slivers: [
+            SliverToBoxAdapter(child: headerWidget),
+            SliverToBoxAdapter(child: compactHeaderWidget),
+            SliverToBoxAdapter(child: bannerWidget),
+            SliverToBoxAdapter(child: toolbarWidget),
+            if (semesterStats.isNotEmpty)
+              SliverToBoxAdapter(child: statsWidget),
+            ...gradesAsync.when(
+              data: (grades) {
+                final sorted = filterAndSort(grades);
+                if (sorted.isEmpty) {
+                  return [
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(
+                        child: Text(
+                          emptyMessage(),
+                          style: TextStyle(
+                            color: colorScheme.onSurface.withValues(alpha: .35),
+                            fontSize: 14,
+                          ),
                         ),
                       ),
-                    );
-                  }
+                    ),
+                  ];
+                }
 
-                  // 冻结表头：表头表固定，数据表单独垂直滚动（表头不随滚动移动）；
-                  // 两表共用同一组列宽（按可用宽度自适应），保证表头与数据列对齐。
-                  // 外边距 28 与上方警告条、学期统计卡一致，随窗口宽度自适应。
-                  return LayoutBuilder(
+                return [
+                  SliverLayoutBuilder(
                     builder: (context, constraints) {
-                      final available = constraints.maxWidth - hPad * 2 - 2;
+                      final available =
+                          constraints.crossAxisExtent - hPad * 2 - 2;
                       final widths = _adaptiveWidths(available);
                       final tableWidth =
                           widths.fold<double>(0, (a, b) => a + b) +
@@ -821,80 +1097,125 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                       final contentWidth = tableWidth < available
                           ? available
                           : tableWidth;
-                      return Container(
-                        margin: EdgeInsets.fromLTRB(hPad, 4, hPad, 14),
+                      const headerHeight = 56.0;
+                      const pinnedTopGap = 12.0;
+
+                      final headerTable = Container(
+                        height: headerHeight,
                         clipBehavior: Clip.antiAlias,
                         decoration: BoxDecoration(
-                          color: colorScheme.surface,
-                          borderRadius: AppShape.outer,
+                          color: colorScheme.surfaceContainerHigh,
+                          borderRadius: const BorderRadius.vertical(
+                            top: AppShape.largeRadius,
+                          ),
                         ),
                         child: SingleChildScrollView(
                           scrollDirection: Axis.horizontal,
                           child: SizedBox(
                             width: contentWidth,
-                            child: ColoredBox(
-                              color: colorScheme.surface,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  // 表头（固定，不随数据滚动）
-                                  DataTable(
-                                    sortColumnIndex: _sortColumnIndex,
-                                    sortAscending: _sortAscending,
-                                    headingRowColor: WidgetStateProperty.all(
-                                      colorScheme.surfaceContainerHigh,
-                                    ),
-                                    headingTextStyle: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                      color: colorScheme.onSurface,
-                                    ),
-                                    columnSpacing: 8,
-                                    horizontalMargin: 8,
-                                    columns: _headColumnsFor(widths),
-                                    rows: const [],
-                                  ),
-                                  // 数据区（仅该区域垂直滚动，表头恒定在上方）
-                                  Expanded(
-                                    child: SingleChildScrollView(
-                                      child: DataTable(
-                                        headingRowHeight: 0,
-                                        dataRowColor: WidgetStatePropertyAll(
-                                          colorScheme.surface,
-                                        ),
-                                        dataTextStyle: TextStyle(
-                                          fontSize: 12,
-                                          color: colorScheme.onSurface,
-                                        ),
-                                        columnSpacing: 8,
-                                        horizontalMargin: 8,
-                                        columns: _bodyColumnsFor(widths),
-                                        rows: sorted
-                                            .map(
-                                              (course) =>
-                                                  _dataRow(course, colorScheme),
-                                            )
-                                            .toList(),
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                            child: DataTable(
+                              sortColumnIndex: _sortColumnIndex,
+                              sortAscending: _sortAscending,
+                              headingRowHeight: headerHeight,
+                              headingRowColor: WidgetStateProperty.all(
+                                colorScheme.surfaceContainerHigh,
                               ),
+                              headingTextStyle: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: colorScheme.onSurface,
+                              ),
+                              columnSpacing: 8,
+                              horizontalMargin: 8,
+                              columns: _headColumnsFor(widths),
+                              rows: const [],
                             ),
                           ),
                         ),
                       );
+
+                      return SliverMainAxisGroup(
+                        slivers: [
+                          SliverPersistentHeader(
+                            pinned: true,
+                            delegate: _DesktopTableHeaderDelegate(
+                              height: headerHeight + pinnedTopGap,
+                              topGap: pinnedTopGap,
+                              horizontalPadding: hPad,
+                              backgroundColor: Theme.of(
+                                context,
+                              ).scaffoldBackgroundColor,
+                              revisionKey: (
+                                _sortColumnIndex,
+                                _sortAscending,
+                                contentWidth,
+                                colorScheme.surfaceContainerHigh,
+                              ),
+                              child: headerTable,
+                            ),
+                          ),
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 20),
+                            sliver: SliverToBoxAdapter(
+                              child: Container(
+                                clipBehavior: Clip.antiAlias,
+                                decoration: BoxDecoration(
+                                  color: colorScheme.surface,
+                                  borderRadius: const BorderRadius.vertical(
+                                    bottom: AppShape.largeRadius,
+                                  ),
+                                ),
+                                child: SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: SizedBox(
+                                    width: contentWidth,
+                                    child: DataTable(
+                                      headingRowHeight: 0,
+                                      dataRowColor: WidgetStatePropertyAll(
+                                        colorScheme.surface,
+                                      ),
+                                      dataTextStyle: TextStyle(
+                                        fontSize: 12,
+                                        color: colorScheme.onSurface,
+                                      ),
+                                      columnSpacing: 8,
+                                      horizontalMargin: 8,
+                                      columns: _bodyColumnsFor(widths),
+                                      rows: sorted
+                                          .map(
+                                            (course) =>
+                                                _dataRow(course, colorScheme),
+                                          )
+                                          .toList(),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
                     },
-                  );
-                },
-                loading: () => const Center(child: CircularProgressIndicator()),
-                error: (_, _) => Center(
-                  child: Text(
-                    '加载成绩失败',
-                    style: TextStyle(color: colorScheme.error, fontSize: 14),
+                  ),
+                ];
+              },
+              loading: () => const [
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+              ],
+              error: (_, _) => [
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Text(
+                      '加载成绩失败',
+                      style: TextStyle(color: colorScheme.error, fontSize: 14),
+                    ),
                   ),
                 ),
-              ),
+              ],
             ),
           ],
         ),
@@ -948,9 +1269,9 @@ class _GradesPageState extends ConsumerState<GradesPage> {
       alignment: Alignment.center,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        // 输入框是页面上的凹槽：用比组底色更深一阶的色差表示，不用描边。
+        // 输入框与下拉框统一复用内容卡片大圆角规范，以表面色差区分层级。
         color: AppShape.insetFill(Theme.of(context).colorScheme),
-        borderRadius: AppShape.inner,
+        borderRadius: AppShape.outer,
       ),
       child: child,
     );
@@ -965,7 +1286,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
     });
   }
 
-  Widget _buildMobileSortChip(ColorScheme cs) {
+  Widget _buildMobileSortChip(ColorScheme cs, {double height = 40}) {
     const labels = <int, String>{
       0: '按学期',
       1: '按课程',
@@ -977,7 +1298,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
     return PopupMenuButton<int>(
       tooltip: '排序方式',
       clipBehavior: Clip.antiAlias,
-      borderRadius: AppShape.inner,
+      borderRadius: AppShape.outer,
       onSelected: (col) {
         if (col == _sortColumnIndex) {
           _handleSort(col, !_sortAscending);
@@ -1006,28 +1327,34 @@ class _GradesPageState extends ConsumerState<GradesPage> {
           ),
       ],
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        height: height,
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
           color: AppShape.insetFill(cs),
-          borderRadius: AppShape.inner,
+          borderRadius: AppShape.outer,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(
               _sortAscending
                   ? Icons.arrow_upward_rounded
                   : Icons.arrow_downward_rounded,
-              size: 14,
+              size: 15,
               color: cs.primary,
             ),
-            const SizedBox(width: 4),
+            const SizedBox(width: 5),
             Text(
               currentLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: cs.onSurface.withValues(alpha: .78),
+                fontFamily: AppTheme.sansFontFamily,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: cs.onSurface.withValues(alpha: .82),
               ),
             ),
           ],
@@ -1046,7 +1373,10 @@ class _GradesPageState extends ConsumerState<GradesPage> {
   }) {
     final key = '${c.kth}_${c.xnxq}_$index';
     final expanded = _expandedCourses.contains(key);
-    final radius = AppShape.segmented(first: index == 0, last: index == total - 1);
+    final radius = AppShape.segmented(
+      first: index == 0,
+      last: index == total - 1,
+    );
     return Material(
       color: cs.surface,
       borderRadius: radius,
@@ -1076,7 +1406,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 14.5,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: FontWeight.w500,
                             color: cs.onSurface,
                           ),
                         ),
@@ -1101,17 +1431,28 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                         builder: (context) {
                           final gpaText = _gpaDisplay(c);
                           return Text(
-                            gpaText,
-                            style: _gpaStyle(gpaText, cs).copyWith(
-                              fontSize: 17,
-                              fontFeatures: const [FontFeature.tabularFigures()],
-                            ),
+                            _maskScore(gpaText),
+                            style:
+                                (_hideScores
+                                        ? TextStyle(
+                                            fontWeight: FontWeight.w500,
+                                            color: cs.onSurface.withValues(
+                                              alpha: .55,
+                                            ),
+                                          )
+                                        : _gpaStyle(gpaText, cs))
+                                    .copyWith(
+                                      fontSize: 17,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
                           );
                         },
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '加权 ${c.zcj.isEmpty ? '-' : c.zcj}',
+                        '加权 ${_maskScore(c.zcj.isEmpty ? '-' : c.zcj)}',
                         style: TextStyle(
                           fontSize: 11.5,
                           color: cs.onSurface.withValues(alpha: .55),
@@ -1142,11 +1483,11 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                     spacing: 16,
                     runSpacing: 8,
                     children: [
-                      _detailPill(cs, '平时成绩', c.cjxm1),
-                      _detailPill(cs, '期末成绩', c.cjxm3),
-                      _detailPill(cs, '加权成绩', c.zcj),
+                      _detailPill(cs, '平时成绩', _maskScore(c.cjxm1)),
+                      _detailPill(cs, '期末成绩', _maskScore(c.cjxm3)),
+                      _detailPill(cs, '加权成绩', _maskScore(c.zcj)),
                       _detailPill(cs, '学分', c.xf),
-                      _detailPill(cs, '学分绩点', c.jd),
+                      _detailPill(cs, '学分绩点', _maskScore(c.jd)),
                       if (c.kclbname.trim().isNotEmpty)
                         _detailPill(cs, '课程类别', c.kclbname),
                     ],
@@ -1169,7 +1510,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
     final widths = List<double>.from(_minWidths);
     final contentWidth = widths.fold<double>(0, (a, b) => a + b) + _tableChrome;
     return Container(
-      margin: EdgeInsets.fromLTRB(hPad, 4, hPad, 24),
+      margin: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: colorScheme.surface,
@@ -1189,7 +1530,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
               ),
               headingTextStyle: TextStyle(
                 fontSize: 12,
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w500,
                 color: colorScheme.onSurface,
               ),
               dataRowColor: WidgetStatePropertyAll(colorScheme.surface),
@@ -1228,7 +1569,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
           v,
           style: TextStyle(
             fontSize: 13,
-            fontWeight: FontWeight.w600,
+            fontWeight: FontWeight.w500,
             color: cs.onSurface,
           ),
         ),
@@ -1240,91 +1581,22 @@ class _GradesPageState extends ConsumerState<GradesPage> {
     required ColorScheme colorScheme,
     required Color borderColor,
     required List<String> terms,
+    required List<GradeCourse> statSource,
     required double? averageGpa,
     required double? coreAverageGpa,
     bool compact = false,
   }) {
     final gpaText = averageGpa?.toStringAsFixed(2) ?? '-';
     final coreGpaText = coreAverageGpa?.toStringAsFixed(2) ?? '-';
-    final hPad = compact ? 16.0 : 28.0;
-    if (compact) {
-      return Padding(
-        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 8),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: colorScheme.surfaceContainerHigh,
-            borderRadius: AppShape.outer,
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '抽取计算',
-                      style: TextStyle(
-                        fontSize: 13,
-                        height: 1.2,
-                        fontWeight: FontWeight.w700,
-                        color: colorScheme.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '选中学期均绩：$gpaText',
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 1.35,
-                        color: colorScheme.onSurface.withValues(alpha: .72),
-                      ),
-                    ),
-                    const SizedBox(height: 1),
-                    Text(
-                      '核心课均绩：$coreGpaText',
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 1.35,
-                        color: colorScheme.onSurface.withValues(alpha: .72),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              OutlinedButton.icon(
-                onPressed: () => _showCalculationSemesterDialog(terms),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, 34),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  side: BorderSide(color: borderColor),
-                  shape: const StadiumBorder(),
-                ),
-                icon: const Icon(Icons.calendar_month_outlined, size: 15),
-                label: Text(
-                  _calculationSemesters.isEmpty
-                      ? '选择学期'
-                      : '已选 ${_calculationSemesters.length} 学期',
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
     return Padding(
-      padding: const EdgeInsets.fromLTRB(28, 0, 28, 10),
+      padding: const EdgeInsets.fromLTRB(28, 0, 28, 0),
       child: Container(
         height: 56,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 16),
         decoration: BoxDecoration(
-          // 与紧随其后的学期统计卡共用同一层表面，避免抽取栏显得更灰一阶。
+          // 与紧随其后的学期统计卡统一使用内容卡片大圆角与同一层表面色。
           color: colorScheme.surfaceContainerHigh,
-          borderRadius: AppShape.inner,
+          borderRadius: AppShape.outer,
         ),
         child: Row(
           children: [
@@ -1332,20 +1604,19 @@ class _GradesPageState extends ConsumerState<GradesPage> {
               '抽取计算',
               style: TextStyle(
                 fontSize: 13,
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w500,
                 color: colorScheme.onSurface,
               ),
             ),
             const SizedBox(width: 14),
             OutlinedButton.icon(
-              onPressed: () => _showCalculationSemesterDialog(terms),
+              onPressed: () =>
+                  _showCalculationSemesterDialog(terms, statSource: statSource),
               style: OutlinedButton.styleFrom(
                 minimumSize: const Size(0, 36),
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
                 side: BorderSide(color: borderColor),
-                shape: const RoundedRectangleBorder(
-                  borderRadius: AppShape.inner,
-                ),
+                shape: const StadiumBorder(),
               ),
               icon: const Icon(Icons.calendar_month_outlined, size: 16),
               label: const Text('选择学期', style: TextStyle(fontSize: 13)),
@@ -1371,70 +1642,127 @@ class _GradesPageState extends ConsumerState<GradesPage> {
     );
   }
 
-  Future<void> _showCalculationSemesterDialog(List<String> terms) async {
+  Future<void> _showCalculationSemesterDialog(
+    List<String> terms, {
+    required List<GradeCourse> statSource,
+  }) async {
     final pending = Set<String>.of(_calculationSemesters);
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) {
           final scheme = Theme.of(context).colorScheme;
+          final selectedCourses = statSource
+              .where((course) => pending.contains(course.xnxq))
+              .toList();
+          final previewGpa = _weightedGpa(selectedCourses);
+          final previewCoreGpa = CoreGpaUtil.analyze(selectedCourses).gpa;
+          final previewGpaText = previewGpa?.toStringAsFixed(2) ?? '-';
+          final previewCoreText = previewCoreGpa?.toStringAsFixed(2) ?? '-';
           return AlertDialog(
-            backgroundColor: scheme.surfaceContainerHighest,
+            backgroundColor: AppShape.overlayFill(scheme),
             surfaceTintColor: Colors.transparent,
             title: Text(
-              '选择学期',
+              '抽取计算',
               style: TextStyle(
-                fontWeight: FontWeight.w800,
+                fontWeight: FontWeight.w500,
                 color: scheme.onSurface,
               ),
             ),
             content: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420, maxHeight: 420),
+              constraints: const BoxConstraints(maxWidth: 420, maxHeight: 460),
               child: SizedBox(
                 width: double.maxFinite,
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: terms.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 2),
-                  itemBuilder: (context, index) {
-                    final term = terms[index];
-                    final selected = pending.contains(term);
-                    return Material(
-                      color: selected
-                          ? scheme.secondaryContainer
-                          : scheme.surface,
-                      borderRadius: AppShape.inner,
-                      clipBehavior: Clip.antiAlias,
-                      child: CheckboxListTile(
-                        value: selected,
-                        shape: const RoundedRectangleBorder(
-                          borderRadius: AppShape.inner,
-                        ),
-                        controlAffinity: ListTileControlAffinity.leading,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                        ),
-                        title: Text(
-                          term,
-                          style: const TextStyle(
-                            fontFamily: AppTheme.sansFontFamily,
-                            fontSize: 13,
-                          ),
-                        ),
-                        onChanged: (checked) => setDialogState(() {
-                          if (checked ?? false) {
-                            pending.add(term);
-                          } else {
-                            pending.remove(term);
-                          }
-                        }),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
                       ),
-                    );
-                  },
+                      decoration: BoxDecoration(
+                        color: AppShape.insetFill(scheme),
+                        borderRadius: AppShape.outer,
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: _dialogPreviewMetric(
+                              scheme,
+                              '选中学期均绩',
+                              previewGpaText,
+                            ),
+                          ),
+                          Expanded(
+                            child: _dialogPreviewMetric(
+                              scheme,
+                              '核心课均绩',
+                              previewCoreText,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Flexible(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: terms.length,
+                        separatorBuilder: (_, _) =>
+                            const SizedBox(height: AppShape.gapInner),
+                        itemBuilder: (context, index) {
+                          final term = terms[index];
+                          final selected = pending.contains(term);
+                          final itemRadius = AppShape.segmented(
+                            first: index == 0,
+                            last: index == terms.length - 1,
+                          );
+                          return Material(
+                            color: selected
+                                ? scheme.secondaryContainer
+                                : scheme.surface,
+                            borderRadius: itemRadius,
+                            clipBehavior: Clip.antiAlias,
+                            child: CheckboxListTile(
+                              value: selected,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: itemRadius,
+                              ),
+                              controlAffinity: ListTileControlAffinity.leading,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
+                              title: Text(
+                                term,
+                                style: const TextStyle(
+                                  fontFamily: AppTheme.sansFontFamily,
+                                  fontSize: 13,
+                                ),
+                              ),
+                              onChanged: (checked) => setDialogState(() {
+                                if (checked ?? false) {
+                                  pending.add(term);
+                                } else {
+                                  pending.remove(term);
+                                }
+                              }),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
             actions: [
+              if (pending.isNotEmpty)
+                TextButton(
+                  onPressed: () => setDialogState(() => pending.clear()),
+                  child: const Text('清空'),
+                ),
               TextButton(
                 onPressed: () => Navigator.of(dialogContext).pop(),
                 child: const Text('取消'),
@@ -1457,123 +1785,33 @@ class _GradesPageState extends ConsumerState<GradesPage> {
     );
   }
 
-  /// 学期统计卡片：每个学期一张等宽卡片，显示门数 / 学分 / GPA
-  ///
-  /// 只呈现各学期结果，不再显示算法说明、合计概览与 PF 门数；
-  /// 数据口径仍完全来自 [_semesterStats]（PF 制课程不计入学分与 GPA）。
-  Widget _buildSemesterStats(
-    ColorScheme colorScheme,
-    List<_SemesterStat> stats, {
-    bool compact = false,
-  }) {
-    if (compact) {
-      return SizedBox(
-        height: 70,
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          itemCount: stats.length,
-          separatorBuilder: (_, _) => const SizedBox(width: 8),
-          itemBuilder: (context, index) => SizedBox(
-            width: 176,
-            child: _semesterCard(colorScheme, stats[index]),
+  Widget _dialogPreviewMetric(ColorScheme scheme, String label, String value) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 11.5,
+            color: scheme.onSurface.withValues(alpha: .58),
           ),
         ),
-      );
-    }
-    return Padding(
-      // 左右边距 28 与下方成绩表格完全一致，卡片行左右边界与表格对齐
-      padding: const EdgeInsets.fromLTRB(28, 0, 28, 10),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          // 每行放几张：卡片最小宽度 150，其余按可用宽度均分，
-          // 从而每行都铺满 28…宽度-28，且同一行卡片尺寸一致。
-          const gap = 8.0;
-          const minCardWidth = 150.0;
-          final available = constraints.maxWidth;
-          var perRow = ((available + gap) / (minCardWidth + gap)).floor().clamp(
-            1,
-            8,
-          );
-          if (perRow > stats.length) perRow = stats.length;
-          if (perRow < 1) perRow = 1;
-          final cardWidth = (available - gap * (perRow - 1)) / perRow;
-          final rows = <Widget>[];
-          for (var i = 0; i < stats.length; i += perRow) {
-            final chunk = stats.sublist(
-              i,
-              (i + perRow) > stats.length ? stats.length : i + perRow,
-            );
-            rows.add(
-              Padding(
-                padding: EdgeInsets.only(top: i == 0 ? 0 : gap),
-                child: Row(
-                  children: [
-                    for (var j = 0; j < chunk.length; j++) ...[
-                      if (j > 0) const SizedBox(width: gap),
-                      SizedBox(
-                        width: cardWidth,
-                        height: 62,
-                        child: _semesterCard(colorScheme, chunk[j]),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            );
-          }
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: rows,
-          );
-        },
-      ),
+        const SizedBox(height: 2),
+        Text(
+          value,
+          style: TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w500,
+            color: scheme.onSurface,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      ],
     );
   }
 
-  /// 学期统计卡
-  ///
-  /// 这一组横向卡片是并列的独立模块，不是拼合的整体，因此每张卡都用
-  /// 标准圆角（[AppShape.outer]），不做"只有外侧四角大圆角"的分段处理。
-  Widget _semesterCard(ColorScheme colorScheme, _SemesterStat s) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-      decoration: BoxDecoration(
-        borderRadius: AppShape.outer,
-        color: colorScheme.surface,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            s.term,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: colorScheme.onSurface,
-            ),
-          ),
-          const SizedBox(height: 5),
-          // 保持为一行纯文字，避免图标挤占学期摘要的有效空间。
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              '${s.count}门，${s.credits.toStringAsFixed(1)}学分，绩点：${s.gpa == null ? '-' : s.gpa!.toStringAsFixed(2)}',
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: colorScheme.primary,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  // ---------- 成绩表：冻结表头（表头表 + 数据表共用列宽） ----------
 
   DataColumn _headCol(
     String label, {
@@ -1722,19 +1960,37 @@ class _GradesPageState extends ConsumerState<GradesPage> {
         ),
         DataCell(Center(child: Text(course.xf.isEmpty ? '-' : course.xf))),
         DataCell(
-          Center(child: Text(course.cjxm1.isEmpty ? '-' : course.cjxm1)),
+          Center(
+            child: Text(_maskScore(course.cjxm1.isEmpty ? '-' : course.cjxm1)),
+          ),
         ),
         DataCell(
-          Center(child: Text(course.cjxm3.isEmpty ? '-' : course.cjxm3)),
+          Center(
+            child: Text(_maskScore(course.cjxm3.isEmpty ? '-' : course.cjxm3)),
+          ),
         ),
-        DataCell(Center(child: Text(course.zcj.isEmpty ? '-' : course.zcj))),
-        DataCell(Center(child: Text(course.jd.isEmpty ? '-' : course.jd))),
+        DataCell(
+          Center(
+            child: Text(_maskScore(course.zcj.isEmpty ? '-' : course.zcj)),
+          ),
+        ),
+        DataCell(
+          Center(child: Text(_maskScore(course.jd.isEmpty ? '-' : course.jd))),
+        ),
         DataCell(
           Center(
             child: Builder(
               builder: (context) {
                 final gpaText = _gpaDisplay(course);
-                return Text(gpaText, style: _gpaStyle(gpaText, cs));
+                return Text(
+                  _maskScore(gpaText),
+                  style: _hideScores
+                      ? TextStyle(
+                          fontWeight: FontWeight.w500,
+                          color: cs.onSurface.withValues(alpha: .55),
+                        )
+                      : _gpaStyle(gpaText, cs),
+                );
               },
             ),
           ),
@@ -1743,62 +1999,249 @@ class _GradesPageState extends ConsumerState<GradesPage> {
     );
   }
 
-  Widget _buildQuickOverview(RankData? rankData, {required bool compact}) {
-    Widget card(String label, String value, IconData icon, Color color) {
-      return _QuickMetricCard(
-        icon: icon,
-        color: color,
-        label: label,
-        value: value,
-      );
-    }
+  /// 多端整合概览容器：
+  /// 单个大圆角容器内依次展示：
+  /// 1. 顶部紧凑学期绩点趋势折线图（点击筛选 / 长按查看详情）；
+  /// 2. 桌面端单行展示全部 6 项指标；移动端分两行展示（3+3）。
+  Widget _buildMobileOverview({
+    required ColorScheme colorScheme,
+    required RankData? rankData,
+    required String? overallGpa,
+    required int coreCount,
+    required bool rankPending,
+    required bool rankFailed,
+    String? rankMessage,
+    required String coreText,
+    required int totalQueries,
+    required List<SemesterGpaPoint> trendPoints,
+    required String selectedTerm,
+    required bool isLoading,
+    required bool compact,
+  }) {
+    final avgGpa = _maskScore(overallGpa ?? '-');
+    final missingRank = rankPending
+        ? '…'
+        : rankFailed
+        ? '--'
+        : '-';
+    final classRank = _maskScore(rankData?.bjpm ?? missingRank);
+    final majorRank = _maskScore(rankData?.pm ?? missingRank);
+    final courseCount = _scopeCore
+        ? coreCount.toString()
+        : rankData?.countnum ?? '-';
+    final showRankWarning =
+        _scopeCore &&
+        !rankPending &&
+        rankFailed &&
+        (rankMessage ?? '').isNotEmpty;
 
-    final gpa = card('GPA', rankData?.pjxfjd ?? 'N/A', Icons.school_rounded, const Color(0xFF8B5CF6));
-    final classRank = card('班级排名', rankData?.bjpm ?? 'N/A', Icons.groups_rounded, const Color(0xFFF59E0B));
-    final majorRank = card('专业排名', rankData?.pm ?? 'N/A', Icons.emoji_events_rounded, const Color(0xFF6366F1));
-    final courses = card('修读课程', rankData?.countnum ?? 'N/A', Icons.menu_book_rounded, const Color(0xFF10B981));
-
-    return LayoutBuilder(
+    return Container(
       key: const ValueKey('grades-compact-overview'),
-      builder: (context, constraints) {
-        final twoColumns = compact || constraints.maxWidth < 560;
-        if (!twoColumns) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: gpa),
-              const SizedBox(width: 8),
-              Expanded(child: classRank),
-              const SizedBox(width: 8),
-              Expanded(child: majorRank),
-              const SizedBox(width: 8),
-              Expanded(child: courses),
-            ],
-          );
-        }
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHigh,
+        borderRadius: AppShape.outer,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (trendPoints.isNotEmpty) ...[
+            FeatureGate(
+              flag: FeatureGateService.flag1014SemesterStats,
+              fallback: const SizedBox.shrink(),
+              child: SemesterGpaTrendChart(
+                key: ValueKey(_scopeCore),
+                points: trendPoints,
+                selectedTerm: selectedTerm,
+                hideScores: _hideScores,
+                playIntroAnimation: !isLoading,
+                onSelectTerm: (term) => setState(() {
+                  _semester = _semester == term ? '全部' : term;
+                }),
+              ),
+            ),
+            const SizedBox(height: 2),
+          ],
+          if (!compact) ...[
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(child: gpa),
-                const SizedBox(width: 8),
-                Expanded(child: classRank),
+                Expanded(
+                  child: _mobilePrimaryMetric(colorScheme, '平均绩点', avgGpa),
+                ),
+                Expanded(
+                  child: _mobilePrimaryMetric(
+                    colorScheme,
+                    '核心绩点',
+                    _maskScore(coreText),
+                  ),
+                ),
+                Expanded(
+                  child: _mobilePrimaryMetric(
+                    colorScheme,
+                    _scopeCore ? '专业排名（核心）' : '专业排名',
+                    majorRank,
+                  ),
+                ),
+                Expanded(
+                  child: _mobilePrimaryMetric(
+                    colorScheme,
+                    _scopeCore ? '班级排名（核心）' : '班级排名',
+                    classRank,
+                  ),
+                ),
+                Expanded(
+                  child: _mobilePrimaryMetric(
+                    colorScheme,
+                    _scopeCore ? '修读课程（核心）' : '修读课程',
+                    courseCount,
+                  ),
+                ),
+                Expanded(
+                  child: _mobilePrimaryMetric(
+                    colorScheme,
+                    '累计查询',
+                    '$totalQueries',
+                  ),
+                ),
               ],
             ),
-            const SizedBox(height: 8),
+          ] else ...[
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(child: majorRank),
-                const SizedBox(width: 8),
-                Expanded(child: courses),
+                Expanded(
+                  child: _mobilePrimaryMetric(colorScheme, '平均绩点', avgGpa),
+                ),
+                Expanded(
+                  child: _mobilePrimaryMetric(
+                    colorScheme,
+                    '核心绩点',
+                    _maskScore(coreText),
+                  ),
+                ),
+                Expanded(
+                  child: _mobilePrimaryMetric(
+                    colorScheme,
+                    _scopeCore ? '专业排名（核心）' : '专业排名',
+                    majorRank,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: _mobileSecondaryMetric(
+                    colorScheme,
+                    _scopeCore ? '班级排名（核心）' : '班级排名',
+                    classRank,
+                  ),
+                ),
+                Expanded(
+                  child: _mobileSecondaryMetric(
+                    colorScheme,
+                    _scopeCore ? '修读课程（核心）' : '修读课程',
+                    courseCount,
+                  ),
+                ),
+                Expanded(
+                  child: _mobileSecondaryMetric(
+                    colorScheme,
+                    '累计查询',
+                    '$totalQueries',
+                  ),
+                ),
               ],
             ),
           ],
-        );
-      },
+          if (showRankWarning) ...[
+            const SizedBox(height: 6),
+            Text(
+              rankMessage!,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 11,
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _mobilePrimaryMetric(ColorScheme cs, String label, String value) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w400,
+              color: cs.onSurface.withValues(alpha: .58),
+            ),
+          ),
+        ),
+        const SizedBox(height: 2),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            value,
+            maxLines: 1,
+            style: TextStyle(
+              fontSize: 28,
+              height: 1.12,
+              fontWeight: FontWeight.w500,
+              color: cs.onSurface,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _mobileSecondaryMetric(ColorScheme cs, String label, String value) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w400,
+              color: cs.onSurface.withValues(alpha: .54),
+            ),
+          ),
+        ),
+        const SizedBox(height: 2),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            value,
+            maxLines: 1,
+            style: TextStyle(
+              fontSize: 15,
+              height: 1.15,
+              fontWeight: FontWeight.w500,
+              color: cs.onSurface,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -1808,13 +2251,13 @@ class _GradesPageState extends ConsumerState<GradesPage> {
   TextStyle _gpaStyle(String gpa, ColorScheme cs) {
     if (gpa == 'P') {
       return const TextStyle(
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w500,
         color: Color(0xFF10B981),
       );
     }
     if (gpa == 'F') {
       return const TextStyle(
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w500,
         color: Color(0xFFEF4444),
       );
     }
@@ -1831,7 +2274,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
         c = const Color(0xFFEF4444);
       }
     }
-    return TextStyle(fontWeight: FontWeight.w700, color: c);
+    return TextStyle(fontWeight: FontWeight.w500, color: c);
   }
 }
 
@@ -1869,75 +2312,57 @@ class _SemesterStat {
   });
 }
 
-/// 成绩单顶端紧凑指标卡：高度 76–96，数字 28–36，图标与标签克制展示。
-class _QuickMetricCard extends StatelessWidget {
-  const _QuickMetricCard({
-    required this.icon,
-    required this.color,
-    required this.label,
-    required this.value,
+/// 桌面端吸顶表头委托：滚动到顶部后保留 [topGap] 间距并固定，表内数据继续向上滚动。
+class _DesktopTableHeaderDelegate extends SliverPersistentHeaderDelegate {
+  const _DesktopTableHeaderDelegate({
+    required this.height,
+    required this.topGap,
+    required this.horizontalPadding,
+    required this.backgroundColor,
+    required this.revisionKey,
+    required this.child,
   });
 
-  final IconData icon;
-  final Color color;
-  final String label;
-  final String value;
+  final double height;
+  final double topGap;
+  final double horizontalPadding;
+  final Color backgroundColor;
+  final Object revisionKey;
+  final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final compact = isCompactLayout(context);
-    return Container(
-      key: ValueKey('grades-quick-metric-$label'),
-      constraints: BoxConstraints(minHeight: compact ? 76 : 86),
-      padding: EdgeInsets.symmetric(
-        horizontal: compact ? 8 : 14,
-        vertical: compact ? 8 : 10,
-      ),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(compact ? 14 : 18),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Row(
-            children: [
-              Icon(icon, size: compact ? 15 : 17, color: color),
-              SizedBox(width: compact ? 4 : 6),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: compact ? 11.5 : 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: cs.onSurface.withValues(alpha: .62),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              value,
-              maxLines: 1,
-              style: TextStyle(
-                fontSize: compact ? 28 : 34,
-                fontWeight: FontWeight.w800,
-                height: 1.1,
-                color: cs.onSurface,
-              ),
-            ),
-          ),
-        ],
+  double get maxExtent => height;
+
+  @override
+  double get minExtent => height;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) {
+    return ColoredBox(
+      color: backgroundColor,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          horizontalPadding,
+          topGap,
+          horizontalPadding,
+          0,
+        ),
+        child: child,
       ),
     );
+  }
+
+  @override
+  bool shouldRebuild(covariant _DesktopTableHeaderDelegate oldDelegate) {
+    return oldDelegate.height != height ||
+        oldDelegate.topGap != topGap ||
+        oldDelegate.horizontalPadding != horizontalPadding ||
+        oldDelegate.backgroundColor != backgroundColor ||
+        oldDelegate.revisionKey != revisionKey ||
+        oldDelegate.child != child;
   }
 }

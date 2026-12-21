@@ -653,7 +653,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: fontSize,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               color: cs.onPrimary,
             ),
           );
@@ -736,7 +736,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
               '不同意',
               style: TextStyle(
                 fontSize: 15,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w500,
                 color: Colors.white,
               ),
             ),
@@ -908,7 +908,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
           title,
           style: TextStyle(
             fontSize: 28,
-            fontWeight: FontWeight.w700,
+            fontWeight: FontWeight.w500,
             height: 1.3,
             color: cs.onSurface,
           ),
@@ -964,7 +964,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
               '欢迎使用 Grade Monitor',
               style: TextStyle(
                 fontSize: 34,
-                fontWeight: FontWeight.w800,
+                fontWeight: FontWeight.w500,
                 height: 1.25,
                 color: cs.onSurface,
               ),
@@ -1014,15 +1014,15 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
       pPadding: const EdgeInsets.only(bottom: 8),
       h1: base(
         size: 17,
-        weight: FontWeight.w800,
+        weight: FontWeight.w500,
         height: 1.4,
         alpha: .95,
       ).copyWith(letterSpacing: -.2),
       h1Padding: const EdgeInsets.only(top: 4, bottom: 8),
-      h2: base(size: 14.5, weight: FontWeight.w700, height: 1.4, alpha: .92),
+      h2: base(size: 14.5, weight: FontWeight.w500, height: 1.4, alpha: .92),
       h2Padding: const EdgeInsets.only(top: 2, bottom: 6),
-      h3: base(size: 13.5, weight: FontWeight.w700, height: 1.4, alpha: .9),
-      strong: base(weight: FontWeight.w700, alpha: .92),
+      h3: base(size: 13.5, weight: FontWeight.w500, height: 1.4, alpha: .9),
+      strong: base(weight: FontWeight.w500, alpha: .92),
       em: base().copyWith(fontStyle: FontStyle.italic),
       a: TextStyle(
         fontSize: 13,
@@ -1275,7 +1275,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                       mode.name,
                       style: const TextStyle(
                         fontSize: 15,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                     const SizedBox(height: 4),
@@ -1333,7 +1333,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                           '监控时间段',
                           style: TextStyle(
                             fontSize: 15,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: FontWeight.w500,
                             color: cs.onSurface,
                           ),
                         ),
@@ -1351,7 +1351,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                                   _startTime.format(context),
                                   style: const TextStyle(
                                     fontSize: 15,
-                                    fontWeight: FontWeight.w600,
+                                    fontWeight: FontWeight.w500,
                                   ),
                                 ),
                                 onTap: _pickStartTime,
@@ -1370,7 +1370,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                                   _endTime.format(context),
                                   style: const TextStyle(
                                     fontSize: 15,
-                                    fontWeight: FontWeight.w600,
+                                    fontWeight: FontWeight.w500,
                                   ),
                                 ),
                                 onTap: _pickEndTime,
@@ -1392,7 +1392,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                           '轮询间隔',
                           style: TextStyle(
                             fontSize: 15,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: FontWeight.w500,
                             color: cs.onSurface,
                           ),
                         ),
@@ -1430,7 +1430,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                         '监控项目',
                         style: TextStyle(
                           fontSize: 15,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w500,
                           color: cs.onSurface,
                         ),
                       ),
@@ -1584,7 +1584,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                           title,
                           style: TextStyle(
                             fontSize: 15,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: FontWeight.w500,
                             color: cs.onSurface,
                           ),
                         ),
@@ -1651,7 +1651,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
               '显示模式',
               style: TextStyle(
                 fontSize: 14,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w500,
                 color: cs.onSurface,
               ),
             ),
@@ -1719,7 +1719,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
                 meta.title,
                 style: TextStyle(
                   fontSize: 15,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w500,
                   color: cs.onSurface,
                 ),
               ),
@@ -1737,7 +1737,7 @@ class _WelcomeFlowState extends ConsumerState<WelcomeFlow>
       onSelected: (_) => setState(() => _selectedThemeMode = mode),
       label: Text(label),
       labelStyle: TextStyle(
-        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
         color: selected ? cs.primary : cs.onSurface,
       ),
       side: BorderSide.none,

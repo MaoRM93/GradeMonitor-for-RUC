@@ -177,7 +177,7 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
                     '正在修读',
                     style: TextStyle(
                       fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                       color: cs.onSurface.withValues(alpha: .82),
                     ),
                   ),
@@ -192,7 +192,7 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
                   ),
                   child: Text(
                     _expanded ? '收起' : '管理在修',
-                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
                   ),
                 ),
               ],
@@ -233,7 +233,7 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
                 '正在修读',
                 style: TextStyle(
                   fontSize: 14,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w500,
                   color: cs.onSurface.withValues(alpha: .86),
                 ),
               ),
@@ -318,7 +318,7 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
                       course.name,
                       style: TextStyle(
                         fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w500,
                         color: cs.onSurface.withValues(alpha: .88),
                       ),
                     ),
@@ -619,7 +619,7 @@ class _RequirementCategoryDialogState extends State<_RequirementCategoryDialog> 
             entry.key,
             style: TextStyle(
               fontSize: 12,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w500,
               color: cs.primary,
             ),
           ),
@@ -662,7 +662,7 @@ class _RequirementCategoryDialogState extends State<_RequirementCategoryDialog> 
                       '归类',
                       style: TextStyle(
                         fontSize: 17,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.w500,
                         color: cs.onSurface,
                       ),
                     ),
@@ -777,7 +777,7 @@ class _RequirementCategoryDialogState extends State<_RequirementCategoryDialog> 
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 13.5,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                      fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
                       color: selected ? cs.primary : cs.onSurface,
                     ),
                   ),
@@ -866,7 +866,7 @@ class _AddCourseDialogState extends State<_AddCourseDialog> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return AlertDialog(
-      title: const Text('添加在修课程', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+      title: const Text('添加在修课程', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,

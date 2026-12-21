@@ -10,15 +10,21 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 
+import 'package:grademonitor/backend/auth/auth_auto_refresh.dart';
 import 'package:grademonitor/backend/auth/career_oauth_service.dart';
+import 'package:grademonitor/backend/auth/captcha_autofill.dart';
 import 'package:grademonitor/backend/auth/cas_login.dart';
 import 'package:grademonitor/backend/auth/jw_login.dart';
 import 'package:grademonitor/backend/auth/login_manager.dart';
 import 'package:grademonitor/backend/auth/session_store.dart';
+import 'package:grademonitor/backend/auth/silent_renewal.dart';
 import 'package:grademonitor/backend/auth/unified_auth_models.dart';
 import 'package:grademonitor/backend/auth/v_login.dart';
+import 'package:grademonitor/backend/service/auth_reminder_service.dart';
+import 'package:grademonitor/backend/storage/cache_storage.dart';
 import 'package:grademonitor/backend/storage/credentials_storage.dart';
 import 'package:grademonitor/backend/storage/settings_storage.dart';
 import 'package:grademonitor/backend/utils/http_session.dart';
@@ -28,14 +34,30 @@ final AppLogger _logger = AppLogger('backend.auth.unified');
 
 /// 统一认证协调器（进程内单例）。
 class UnifiedAuthService {
-  UnifiedAuthService({CareerOAuthService? career})
-    : career = career ?? CareerOAuthService() {
+  UnifiedAuthService({
+    CareerOAuthService? career,
+    this._clock,
+    this._refreshMyHandler,
+    this._refreshVHandler,
+    this._onRefreshSuccess,
+    this._hasCredentialHandler,
+  }) : career = career ?? CareerOAuthService() {
     this.career.onVExpired = _markVExpired;
   }
+
+  final DateTime Function()? _clock;
+  final Future<void> Function(String user, {String? expectedCycleId})?
+  _refreshMyHandler;
+  final Future<bool> Function(UnifiedAuthRecord record)? _refreshVHandler;
+  final Future<void> Function()? _onRefreshSuccess;
+  final bool Function()? _hasCredentialHandler;
+
+  DateTime _nowUtc() => (_clock?.call() ?? DateTime.now()).toUtc();
 
   final _expired = StreamController<String>.broadcast();
   Stream<String> get vExpired => _expired.stream;
   int _vRevision = 0;
+  DateTime? _lastProbeAt;
 
   void _markVExpired(String account) {
     final record = loadRecord();
@@ -61,8 +83,11 @@ class UnifiedAuthService {
   HttpSession? _mySession;
   VAuthContext? _vContext;
   Future<UnifiedLoginResult>? _loginFlight;
+  Future<AutoRefreshResult>? _autoRefreshFlight;
   bool _myVerifying = false;
   bool _vVerifying = false;
+
+  static const Duration _autoRefreshLockTimeout = Duration(minutes: 2);
 
   /// 数智人大验证码会话是否已就绪。
   bool get hasMyCaptcha => _mySession != null;
@@ -349,13 +374,15 @@ class UnifiedAuthService {
       final v = storageFailure ?? await vFuture;
       _myVerifying = _vVerifying = false;
       if (my.ok) {
+        final now = _nowUtc();
         saveRecord(
           UnifiedAuthRecord(
             account: trimmed,
             passwordsShared: preserve
                 ? previous.passwordsShared
                 : !v.ok || passwordsShared,
-            lastActiveAuthUtc: DateTime.now().toUtc(),
+            lastActiveAuthUtc: now,
+            lastUserAuthUtc: now,
             mySessionSaved: true,
             careerEnabled: preserve || v.ok,
             vSessionSaved: preserve ? previous.vSessionSaved : v.ok,
@@ -640,6 +667,28 @@ class UnifiedAuthService {
     );
   }
 
+  /// 后台/前台共用的一次性续期入口：真正探测并（必要时）静默重建两条会话。
+  ///
+  /// 后台每轮任务都会调用它，因此按 [minInterval] 去重，避免同一时间段内
+  /// 反复探测学校服务；[force] 用于任务已明确报会话失效时立即重试。
+  Future<UnifiedAuthSnapshot> ensureFresh({
+    Duration minInterval = const Duration(minutes: 5),
+    bool force = false,
+  }) async {
+    final now = DateTime.now();
+    final last = _lastProbeAt;
+    if (!force && last != null && now.difference(last) < minInterval) {
+      return snapshot();
+    }
+    _lastProbeAt = now;
+    try {
+      return await refresh();
+    } finally {
+      // 探测失败也记录时间，避免异常路径变成连续重试。
+      _lastProbeAt = DateTime.now();
+    }
+  }
+
   /// 校验并刷新真实会话状态（用于启动、恢复前台、后台任务前）。
   ///
   /// 网络不可用时**不会**把账号判定为失效。
@@ -713,17 +762,27 @@ class UnifiedAuthService {
       final probe = await JwLogin.probeSession(session);
       if (probe == JwLogin.probeOk) return PlatformAuthState.authenticated;
       if (probe == JwLogin.probeExpired) {
-        if (!CasLogin.hasCastgc(session))
-          return PlatformAuthState.sessionExpired;
+        // 有 CASTGC 时先走免验证码续期；CASTGC 也已过期则用已保存密码 +
+        // 本地验证码识别补一次完整登录。两条路径都在 [TeachingAuth] 内按
+        // 频率闸门节流，失败才把状态判为失效。
         try {
           await TeachingAuth.renewAfterProbe(account, version);
           return PlatformAuthState.authenticated;
         } on LoginError catch (error) {
-          if (error.kind == kindCaptchaRequired)
-            return PlatformAuthState.sessionExpired;
-          if (error.kind == kindNetwork)
-            return PlatformAuthState.networkUnavailable;
-          return PlatformAuthState.serverUnavailable;
+          switch (error.kind) {
+            case kindNetwork:
+              return PlatformAuthState.networkUnavailable;
+            case kindMaintenance:
+              return PlatformAuthState.serverUnavailable;
+            case kindCaptchaRequired:
+            case kindCaptchaInvalid:
+            case kindBadCredentials:
+            case kindAccountLocked:
+            case kindSsoFailed:
+              return PlatformAuthState.sessionExpired;
+            default:
+              return PlatformAuthState.serverUnavailable;
+          }
         }
       }
       return PlatformAuthState.networkUnavailable;
@@ -756,9 +815,433 @@ class UnifiedAuthService {
           secure: true,
         );
       });
-      return await VLogin.probe(session);
+      final state = await VLogin.probe(session);
+      if (state != PlatformAuthState.sessionExpired) return state;
+      // 会话已明确失效：先用已保存密码 + 本地识别静默重建，失败才保持失效。
+      if (await renewVSilently()) return PlatformAuthState.authenticated;
+      return state;
     } finally {
       session.close();
+    }
+  }
+
+  // ------------------------------------------------------------ 120h 主动刷新
+
+  /// 到达 120 小时主动刷新窗口时执行一次授权会话刷新。
+  ///
+  /// - 进程内通过 [_autoRefreshFlight] 单飞；
+  /// - 跨 Isolate / 跨进程通过独占锁文件防止重复执行；
+  /// - 主平台（数智人大）成功即重置滚动周期并重新排程 6/6.5/7 天提醒；
+  /// - 明确离线且未完成请求时不消耗本周期尝试机会；
+  /// - 非离线失败时保留原认证时间、原会话及原有提醒，本周期不再重试。
+  /// 当前进程内是否已有主动刷新任务正在执行。
+  bool get isAutoRefreshInFlight => _autoRefreshFlight != null;
+
+  Future<AutoRefreshResult> autoRefreshIfDue() {
+    final running = _autoRefreshFlight;
+    if (running != null) return running;
+    final flight = _runAutoRefresh();
+    _autoRefreshFlight = flight;
+    return flight.whenComplete(() {
+      if (identical(_autoRefreshFlight, flight)) _autoRefreshFlight = null;
+    });
+  }
+
+  String _newLockToken() {
+    final rand = Random.secure().nextInt(1 << 30);
+    return '$pid:${DateTime.now().microsecondsSinceEpoch}:$rand';
+  }
+
+  _AutoRefreshLockHandle? _tryAcquireAutoRefreshLock() {
+    final lockFile = File(
+      CacheStorage.getDataFilePath('auth_auto_refresh.lock'),
+    );
+    try {
+      lockFile.parent.createSync(recursive: true);
+      if (lockFile.existsSync()) {
+        DateTime? modified;
+        try {
+          modified = lockFile.lastModifiedSync();
+        } on FileSystemException {
+          modified = null;
+        }
+        if (modified != null &&
+            DateTime.now().difference(modified) > _autoRefreshLockTimeout) {
+          try {
+            lockFile.deleteSync();
+          } catch (_) {}
+        }
+      }
+      lockFile.createSync(exclusive: true);
+      final token = _newLockToken();
+      lockFile.writeAsStringSync(token, flush: true);
+      return _AutoRefreshLockHandle(lockFile, token);
+    } on FileSystemException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _releaseAutoRefreshLock(_AutoRefreshLockHandle? handle) {
+    if (handle == null) return;
+    try {
+      if (!handle.file.existsSync()) return;
+      final current = handle.file.readAsStringSync().trim();
+      // 仅当锁文件内容与当前持有者令牌一致时才删除，防止过期接管后误删新锁。
+      if (current == handle.token) {
+        handle.file.deleteSync();
+      }
+    } catch (_) {}
+  }
+
+  /// 测试用：验证跨进程锁过期接管与持有者校验。
+  @visibleForTesting
+  String? tryAcquireAutoRefreshLockForTest() =>
+      _tryAcquireAutoRefreshLock()?.token;
+
+  /// 测试用：按令牌释放锁文件。
+  @visibleForTesting
+  void releaseAutoRefreshLockForTest(String token) {
+    _releaseAutoRefreshLock(
+      _AutoRefreshLockHandle(
+        File(CacheStorage.getDataFilePath('auth_auto_refresh.lock')),
+        token,
+      ),
+    );
+  }
+
+  bool _hasMyCredential() {
+    final override = _hasCredentialHandler;
+    if (override != null) return override();
+    final pwd = (SettingsStorage.loadSettings()['password'] ?? '').toString();
+    return pwd.isNotEmpty;
+  }
+
+  bool _isSameCycle(UnifiedAuthRecord expected) {
+    final settings = SettingsStorage.publicSettings();
+    final active = (settings['username'] ?? '').toString();
+    final current = loadRecord();
+    return expected.account.isNotEmpty &&
+        active == expected.account &&
+        current.account == expected.account &&
+        current.cycleId == expected.cycleId &&
+        _loginFlight == null;
+  }
+
+  Future<AutoRefreshResult> _runAutoRefresh() async {
+    if (_loginFlight != null) {
+      return const AutoRefreshResult(
+        status: AutoRefreshStatus.skipped,
+        reason: 'login_in_progress',
+      );
+    }
+    final initialSettings = SettingsStorage.publicSettings();
+    final initialUser = (initialSettings['username'] ?? '').toString();
+    final initialRecord = loadRecord();
+    final now = _nowUtc();
+    final initialDecision = evaluateAutoRefresh(
+      initialRecord,
+      nowUtc: now,
+      activeUsername: initialUser,
+    );
+    if (initialDecision != AutoRefreshDecision.due) {
+      return AutoRefreshResult(
+        status: AutoRefreshStatus.skipped,
+        decision: initialDecision,
+        completedAtUtc: now,
+      );
+    }
+
+    final lockFile = _tryAcquireAutoRefreshLock();
+    if (lockFile == null) {
+      return AutoRefreshResult(
+        status: AutoRefreshStatus.skipped,
+        reason: 'locked',
+        completedAtUtc: now,
+      );
+    }
+
+    try {
+      final settings = SettingsStorage.publicSettings();
+      final activeUser = (settings['username'] ?? '').toString();
+      final record = loadRecord();
+      final attemptAt = _nowUtc();
+      final decision = evaluateAutoRefresh(
+        record,
+        nowUtc: attemptAt,
+        activeUsername: activeUser,
+      );
+      if (decision != AutoRefreshDecision.due) {
+        return AutoRefreshResult(
+          status: AutoRefreshStatus.skipped,
+          decision: decision,
+          completedAtUtc: attemptAt,
+        );
+      }
+
+      if (!_hasMyCredential()) {
+        return AutoRefreshResult(
+          status: AutoRefreshStatus.interactionRequired,
+          decision: decision,
+          reason: 'no_credential',
+          completedAtUtc: attemptAt,
+        );
+      }
+
+      // 先落盘占位标记，防止崩溃或重启导致同周期重复尝试。
+      saveRecord(
+        record.copyWith(
+          lastAutoRefreshUtc: attemptAt,
+          autoRefreshCycle: record.cycleId,
+        ),
+      );
+
+      final expectedCycle = record.cycleId;
+      try {
+        final handler = _refreshMyHandler;
+        if (handler != null) {
+          await handler(record.account, expectedCycleId: expectedCycle);
+        } else {
+          await TeachingAuth.forceRelogin(
+            record.account,
+            expectedCycleId: expectedCycle,
+          );
+        }
+      } catch (error) {
+        if (!_isSameCycle(record)) {
+          return AutoRefreshResult(
+            status: AutoRefreshStatus.skipped,
+            reason: 'state_changed',
+            completedAtUtc: _nowUtc(),
+          );
+        }
+        final kind = _classifyRefreshError(error);
+        if (_isDefinitelyOffline(error, kind)) {
+          // 明确离线且未发出请求时，不消耗本周期刷新机会，留待恢复后补偿。
+          saveRecord(loadRecord().copyWith(clearAutoRefreshCycle: true));
+          _logger.info('主动刷新因明确离线跳过，保留本周期重试机会');
+          return AutoRefreshResult(
+            status: AutoRefreshStatus.offline,
+            decision: decision,
+            errorKind: kind,
+            reason: 'offline',
+            completedAtUtc: _nowUtc(),
+          );
+        }
+        final needsInteraction = const <String>{
+          kindCaptchaRequired,
+          kindCaptchaInvalid,
+          kindBadCredentials,
+          kindAccountLocked,
+          kindSsoFailed,
+        }.contains(kind);
+        _logger.warning('主动刷新未完成，分类=$kind');
+        return AutoRefreshResult(
+          status: needsInteraction
+              ? AutoRefreshStatus.interactionRequired
+              : AutoRefreshStatus.failed,
+          decision: decision,
+          errorKind: kind,
+          completedAtUtc: _nowUtc(),
+        );
+      }
+
+      if (!_isSameCycle(record)) {
+        return AutoRefreshResult(
+          status: AutoRefreshStatus.skipped,
+          reason: 'state_changed',
+          completedAtUtc: _nowUtc(),
+        );
+      }
+
+      bool? vRefreshed;
+      if (record.careerEnabled) {
+        try {
+          final vHandler = _refreshVHandler;
+          if (vHandler != null) {
+            vRefreshed = await vHandler(record);
+          } else {
+            vRefreshed = await _refreshVForAutoRefresh(record);
+          }
+        } catch (error) {
+          vRefreshed = false;
+          _logger.info('辅助平台主动刷新未完成: ${error.runtimeType}');
+        }
+      }
+
+      if (!_isSameCycle(record)) {
+        return AutoRefreshResult(
+          status: AutoRefreshStatus.skipped,
+          reason: 'state_changed',
+          completedAtUtc: _nowUtc(),
+        );
+      }
+
+      final completedAt = _nowUtc();
+      final latest = loadRecord();
+      saveRecord(
+        latest.copyWith(
+          lastActiveAuthUtc: completedAt,
+          lastAutoRefreshUtc: completedAt,
+          lastAutoRefreshOkUtc: completedAt,
+          mySessionSaved: true,
+          clearAutoRefreshCycle: true,
+          clearLastReminder: true,
+        ),
+      );
+      _logger.info('主动刷新成功，认证周期已重置');
+
+      try {
+        final callback = _onRefreshSuccess;
+        if (callback != null) {
+          await callback();
+        } else {
+          await AuthReminderService.instance.onLoginSuccess();
+        }
+      } catch (error) {
+        _logger.warning('主动刷新后重新排程提醒失败: ${error.runtimeType}');
+      }
+
+      return AutoRefreshResult(
+        status: AutoRefreshStatus.refreshed,
+        decision: decision,
+        completedAtUtc: completedAt,
+        vRefreshed: vRefreshed,
+      );
+    } finally {
+      _releaseAutoRefreshLock(lockFile);
+    }
+  }
+
+  bool _isDefinitelyOffline(Object error, String kind) {
+    // 超时可能发生在请求已送达服务器之后，结果未知，绝不能按离线重试。
+    if (error is TimeoutException) return false;
+    if (error is SocketException) return true;
+    if (error is LoginError) {
+      if (kind == kindCampusNetwork) return true;
+      if (kind == kindNetwork) {
+        final msg = error.message.toLowerCase();
+        if (msg.contains('timeout') ||
+            msg.contains('超时') ||
+            msg.contains('429') ||
+            msg.contains('过于频繁') ||
+            msg.contains('ticket') ||
+            msg.contains('暂未建立')) {
+          return false;
+        }
+        return msg.contains('socketexception') ||
+            msg.contains('network unreachable') ||
+            msg.contains('connection refused') ||
+            msg.contains('failed host lookup') ||
+            msg.contains('no route to host') ||
+            msg.contains('offline') ||
+            msg.contains('离线');
+      }
+    }
+    return false;
+  }
+
+  String _classifyRefreshError(Object error) {
+    if (error is LoginError) return error.kind;
+    if (error is TimeoutException) return 'timeout';
+    if (error is SocketException ||
+        error is HttpException ||
+        error is IOException) {
+      return kindNetwork;
+    }
+    return kindUnknown;
+  }
+
+  Future<bool> _refreshVForAutoRefresh(UnifiedAuthRecord record) async {
+    if (_vVerifying || _loginFlight != null) return false;
+    final secret = await _vSecret(record);
+    if (secret.isEmpty) return false;
+    final now = _nowUtc();
+    if (!SilentRenewal.instance.v.allows(record.account, now)) {
+      _logger.info('微人大自动重登过于频繁，跳过辅助平台本次刷新');
+      return false;
+    }
+    SilentRenewal.instance.v.note(record.account, now);
+    return _renewV(record, secret);
+  }
+
+  // ------------------------------------------------------------ 微会话静默续期
+
+  /// 微人大会话失效时，用已保存密码 + 本地验证码识别静默重建会话与职业授权。
+  ///
+  /// 只在当前认证周期内、账号未变更、无进行中的登录时执行；每次重登都会
+  /// 消耗学校账号的登录次数，因此统一由 [SilentRenewal] 节流。
+  /// 返回 `true` 表示微会话与职业令牌都已刷新并写回记录。
+  Future<bool> renewVSilently() async {
+    final record = loadRecord();
+    if (!_canRenewV(record)) return false;
+    final secret = await _vSecret(record);
+    if (secret.isEmpty) return false;
+    final now = DateTime.now().toUtc();
+    if (!SilentRenewal.instance.v.allows(record.account, now)) {
+      _logger.info('微人大自动重登过于频繁，跳过本次续期');
+      return false;
+    }
+    SilentRenewal.instance.v.note(record.account, now);
+    return _renewV(record, secret);
+  }
+
+  bool _canRenewV(UnifiedAuthRecord record) =>
+      record.account.isNotEmpty &&
+      record.careerEnabled &&
+      record.account == SettingsStorage.publicSettings()['username'] &&
+      !AuthPolicy.isReauthDue(record.lastActiveAuthUtc) &&
+      _loginFlight == null &&
+      !_vVerifying;
+
+  Future<String> _vSecret(UnifiedAuthRecord record) async {
+    final saved = await loadSavedPasswords();
+    final v = saved.v;
+    if (v != null && v.isNotEmpty) return v;
+    if (record.passwordsShared && saved.my.isNotEmpty) return saved.my;
+    return '';
+  }
+
+  Future<bool> _renewV(UnifiedAuthRecord record, String secret) async {
+    _vVerifying = true;
+    final session = VLogin.newSession();
+    try {
+      final outcome = await VLogin.loginWithSolver(
+        session,
+        account: record.account,
+        password: secret,
+        recognise: (dataUrl) =>
+            recogniseTextFromDataUrl(CaptchaSite.vruc, dataUrl),
+        attempts: suggestedAttempts(CaptchaSite.vruc),
+      );
+      final token = outcome.careerToken;
+      if (token == null || token.isEmpty) return false;
+      final current = loadRecord();
+      if (current.account != record.account ||
+          current.cycleId != record.cycleId) {
+        return false;
+      }
+      await career.saveVSession(
+        account: record.account,
+        cookies: outcome.cookies,
+      );
+      await career.saveAuthorization(account: record.account, token: token);
+      saveRecord(
+        loadRecord().copyWith(
+          careerEnabled: true,
+          vSessionSaved: true,
+          careerAuthorized: true,
+        ),
+      );
+      _logger.info('微人大静默续期完成');
+      return true;
+    } catch (error) {
+      _logger.info('微人大静默续期未完成: ${error.runtimeType}');
+      return false;
+    } finally {
+      session.close();
+      _vVerifying = false;
     }
   }
 
@@ -856,4 +1339,12 @@ class UnifiedAuthService {
         return PlatformAuthState.signedOut;
     }
   }
+}
+
+/// 跨进程主动刷新文件锁句柄，携带唯一持有者令牌。
+class _AutoRefreshLockHandle {
+  const _AutoRefreshLockHandle(this.file, this.token);
+
+  final File file;
+  final String token;
 }

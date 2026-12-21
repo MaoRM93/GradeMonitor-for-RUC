@@ -325,9 +325,11 @@ bool ScheduleWidgetWindow::CreateAndShow() {
   int y = 0;
   LoadSavedPosition(width, height, x, y);
 
-  // Use WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE so the widget never appears in
-  // the taskbar/Alt+Tab and never steals keyboard focus.
-  DWORD ex_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+  // Use WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE so the widget
+  // renders true per-pixel alpha transparency with anti-aliased rounded
+  // corners via UpdateLayeredWindow, stays out of the taskbar/Alt+Tab, and
+  // never steals keyboard focus.
+  DWORD ex_style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
   DWORD style = WS_POPUP;
 
   hwnd_ = ::CreateWindowExW(ex_style, kWidgetClassName, L"", style, x, y,
@@ -354,7 +356,10 @@ bool ScheduleWidgetWindow::CreateAndShow() {
   RebuildVisibleItemsAndTimer();
   ::ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
   EnforceBottomZOrder();
-  ::InvalidateRect(hwnd_, nullptr, FALSE);
+  RECT rc{};
+  if (::GetClientRect(hwnd_, &rc)) {
+    Paint(nullptr, rc);
+  }
   return true;
 }
 
@@ -378,7 +383,10 @@ void ScheduleWidgetWindow::UpdateSnapshot(
   scroll_offset_ = 0.0f;
   RebuildVisibleItemsAndTimer();
   if (hwnd_ != nullptr && ::IsWindow(hwnd_)) {
-    ::InvalidateRect(hwnd_, nullptr, FALSE);
+    RECT rc{};
+    if (::GetClientRect(hwnd_, &rc)) {
+      Paint(nullptr, rc);
+    }
   }
 }
 
@@ -388,7 +396,10 @@ void ScheduleWidgetWindow::ClearSnapshot() {
   scroll_offset_ = 0.0f;
   RebuildVisibleItemsAndTimer();
   if (hwnd_ != nullptr && ::IsWindow(hwnd_)) {
-    ::InvalidateRect(hwnd_, nullptr, FALSE);
+    RECT rc{};
+    if (::GetClientRect(hwnd_, &rc)) {
+      Paint(nullptr, rc);
+    }
   }
 }
 
@@ -415,73 +426,26 @@ void ScheduleWidgetWindow::EnforceBottomZOrder() {
 
 void ScheduleWidgetWindow::ApplyRoundedCorners() {
   if (hwnd_ == nullptr || !::IsWindow(hwnd_)) return;
-
-  // Match the inner cards exactly, including after a monitor DPI change.
-  RECT rc{};
-  if (!::GetClientRect(hwnd_, &rc)) return;
-  int r = ScalePx(kLogicalCardRadius);
-  HRGN rgn = ::CreateRoundRectRgn(0, 0, rc.right, rc.bottom, r * 2,
-                                  r * 2);
-  if (rgn != nullptr) {
-    if (::SetWindowRgn(hwnd_, rgn, TRUE) == 0) {
-      ::DeleteObject(rgn);
-    }
-  }
+  // Clear any legacy 1-bit HRGN mask so anti-aliased rounded corners are
+  // rendered purely via UpdateLayeredWindow per-pixel alpha.
+  ::SetWindowRgn(hwnd_, nullptr, FALSE);
 }
-
-namespace {
-// Windows 10 predates the DWM system backdrop attribute. Resolve its
-// optional accent API at runtime and keep the solid fill if unavailable.
-bool SetLegacyBlur(HWND window, bool enable) {
-  struct AccentPolicy {
-    int state;
-    int flags;
-    DWORD color;
-    int animation;
-  } policy{enable ? 3 : 0, 0, 0, 0};  // ACCENT_ENABLE_BLURBEHIND
-  struct AttributeData {
-    int attribute;
-    void* data;
-    SIZE_T size;
-  } data{19, &policy, sizeof(policy)};  // WCA_ACCENT_POLICY
-  const auto proc = ::GetProcAddress(::GetModuleHandleW(L"user32.dll"),
-                                     "SetWindowCompositionAttribute");
-  if (!proc) return false;
-  using Apply = BOOL(WINAPI*)(HWND, AttributeData*);
-  Apply apply = nullptr;
-  static_assert(sizeof(apply) == sizeof(proc));
-  std::memcpy(&apply, &proc, sizeof(apply));
-  return apply(window, &data) != FALSE;
-}
-}  // namespace
 
 void ScheduleWidgetWindow::ApplyBackdrop() {
-  // DWMWA_SYSTEMBACKDROP_TYPE / DWMSBT_TRANSIENTWINDOW (Desktop Acrylic).
-  constexpr DWORD kBackdrop = 38;
   constexpr DWORD kDarkMode = 20;
   const BOOL dark = IsDarkThemeActive();
   ::DwmSetWindowAttribute(hwnd_, kDarkMode, &dark, sizeof(dark));
   HIGHCONTRASTW contrast{};
   contrast.cbSize = sizeof(contrast);
-  const bool high_contrast = ::SystemParametersInfoW(
-      SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+  const bool high_contrast =
+      ::SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast,
+                              0) &&
       (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
   DWORD transparency = 1;
   DWORD size = sizeof(transparency);
   ::RegGetValueW(HKEY_CURRENT_USER, kPersonalizeRegKey, L"EnableTransparency",
                  RRF_RT_REG_DWORD, nullptr, &transparency, &size);
-  const bool enabled = !high_contrast && transparency != 0;
-  const int type = enabled ? 3 : 1;
-  const MARGINS frame = {enabled ? -1 : 0, 0, 0, 0};
-  const bool extended = SUCCEEDED(::DwmExtendFrameIntoClientArea(hwnd_, &frame));
-  const HRESULT result =
-      ::DwmSetWindowAttribute(hwnd_, kBackdrop, &type, sizeof(type));
-  const bool applied = SUCCEEDED(result) || SetLegacyBlur(hwnd_, enabled && extended);
-  backdrop_enabled_ = enabled && extended && applied;
-  if (!backdrop_enabled_) {
-    const MARGINS reset{};
-    ::DwmExtendFrameIntoClientArea(hwnd_, &reset);
-  }
+  backdrop_enabled_ = !high_contrast && transparency != 0;
 }
 
 void ScheduleWidgetWindow::ApplyDpiAndSize(UINT dpi) {
@@ -669,7 +633,10 @@ void ScheduleWidgetWindow::HandleMouseWheel(WPARAM wparam) {
                     static_cast<float>(WHEEL_DELTA);
   if (scroll_offset_ < 0.0f) scroll_offset_ = 0.0f;
   if (scroll_offset_ > max_scroll_offset_) scroll_offset_ = max_scroll_offset_;
-  ::InvalidateRect(hwnd_, nullptr, FALSE);
+  RECT rc{};
+  if (::GetClientRect(hwnd_, &rc)) {
+    Paint(nullptr, rc);
+  }
 }
 
 void ScheduleWidgetWindow::HandleLeftButtonDown(LPARAM lparam) {
@@ -732,209 +699,267 @@ void ScheduleWidgetWindow::TriggerDeepLink() {
   }
 }
 
-void ScheduleWidgetWindow::Paint(HDC hdc, const RECT& client_rect) {
-  if (!gdiplus_initialized_) return;
+void ScheduleWidgetWindow::Paint(HDC /*hdc*/, const RECT& client_rect) {
+  if (!gdiplus_initialized_ || hwnd_ == nullptr || !::IsWindow(hwnd_)) return;
   int width = client_rect.right - client_rect.left;
   int height = client_rect.bottom - client_rect.top;
   if (width <= 0 || height <= 0) return;
 
-  // Transfer premultiplied BGRA directly to DWM, without flattening alpha.
-  std::vector<BYTE> pixels(static_cast<size_t>(width) * height * 4);
-  Gdiplus::Bitmap offscreen(width, height, width * 4, PixelFormat32bppPARGB,
-                            pixels.data());
-  Gdiplus::Graphics g(&offscreen);
-  g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-  g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
-  g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-
-  const bool dark = IsDarkThemeActive();
-  const uint32_t surface_argb =
-      dark ? snapshot_.theme.dark_surface : snapshot_.theme.light_surface;
-  const uint32_t on_surface_argb = dark ? snapshot_.theme.dark_on_surface
-                                        : snapshot_.theme.light_on_surface;
-  const uint32_t primary_argb =
-      dark ? snapshot_.theme.dark_primary : snapshot_.theme.light_primary;
-
-  g.Clear(WithAlpha(surface_argb, backdrop_enabled_ ? 125 : 255));
-
-  const float h_pad = ScalePxF(static_cast<float>(kLogicalHorizontalPad));
-  const float header_h = static_cast<float>(HeaderHeightPx());
-
-  // Fixed top date bar: "x月x日  第x周  星期x" (2 spaces, no zero padding).
-  SYSTEMTIME local_now{};
-  ::GetLocalTime(&local_now);
-  if (!visible_items_.empty() && visible_items_.front().start_utc_ms > 0) {
-    UtcMsToLocalSystemTime(visible_items_.front().start_utc_ms, local_now);
-  }
-  std::wstring date_prefix =
-      std::to_wstring(local_now.wMonth) + L"月" +
-      std::to_wstring(local_now.wDay) + L"日  ";
-  if (snapshot_.teaching_week > 0) {
-    date_prefix +=
-        L"第" + std::to_wstring(snapshot_.teaching_week) + L"周  ";
-  }
-  std::wstring weekday_text = FormatChineseWeekday(local_now.wDayOfWeek);
-
-  Gdiplus::FontFamily font_family(L"Microsoft YaHei UI");
-  Gdiplus::Font date_font(&font_family, ScalePxF(13.0f),
-                          Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-  Gdiplus::SolidBrush on_surface_brush(ArgbToGdiColor(on_surface_argb));
-  Gdiplus::SolidBrush primary_brush(ArgbToGdiColor(primary_argb));
-
-  Gdiplus::StringFormat measure_fmt(Gdiplus::StringFormat::GenericTypographic());
-  measure_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap |
-                             Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
-  measure_fmt.SetAlignment(Gdiplus::StringAlignmentNear);
-  measure_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-
-  Gdiplus::RectF prefix_bounds;
-  g.MeasureString(date_prefix.c_str(), static_cast<INT>(date_prefix.size()),
-                  &date_font, Gdiplus::PointF(0.0f, 0.0f), &measure_fmt,
-                  &prefix_bounds);
-
-  float date_center_y = header_h * 0.5f + ScalePxF(1.0f);
-  Gdiplus::RectF prefix_rect(h_pad, 0.0f, static_cast<float>(width) - h_pad * 2,
-                             header_h);
-  (void)date_center_y;
-  g.DrawString(date_prefix.c_str(), static_cast<INT>(date_prefix.size()),
-               &date_font, prefix_rect, &measure_fmt, &on_surface_brush);
-
-  Gdiplus::RectF weekday_rect(h_pad + prefix_bounds.Width, 0.0f,
-                              static_cast<float>(width) - h_pad * 2 -
-                                  prefix_bounds.Width,
-                              header_h);
-  g.DrawString(weekday_text.c_str(), static_cast<INT>(weekday_text.size()),
-               &date_font, weekday_rect, &measure_fmt, &primary_brush);
-
-  // Clip scrollable list area below fixed header.
-  const float bottom_pad = ScalePxF(static_cast<float>(kLogicalBottomPad));
-  Gdiplus::RectF list_clip(0.0f, header_h, static_cast<float>(width),
-                           static_cast<float>(height) - header_h - bottom_pad);
-  g.SetClip(list_clip);
-
-  if (visible_items_.empty()) {
-    std::wstring empty_text = snapshot_.empty_state_text.empty()
-                                  ? L"暂无后续日程"
-                                  : snapshot_.empty_state_text;
-    Gdiplus::Font empty_font(&font_family, ScalePxF(13.0f),
-                             Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-    Gdiplus::SolidBrush muted_brush(WithAlpha(on_surface_argb, 165));
-    Gdiplus::StringFormat center_fmt;
-    center_fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-    center_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    g.DrawString(empty_text.c_str(), static_cast<INT>(empty_text.size()),
-                 &empty_font, list_clip, &center_fmt, &muted_brush);
-  } else {
-    const BYTE tint_alpha = dark ? 51 : 26;  // ~20% dark, ~10% light
-    Gdiplus::SolidBrush card_brush(WithAlpha(primary_argb, tint_alpha));
-    Gdiplus::SolidBrush sub_brush(WithAlpha(on_surface_argb, 178));
-    Gdiplus::SolidBrush time_end_brush(WithAlpha(on_surface_argb, 165));
-
-    Gdiplus::FontFamily time_font_family(L"Consolas");
-    Gdiplus::Font title_font(&font_family, ScalePxF(13.0f),
-                             Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font sub_font(&font_family, ScalePxF(11.5f),
-                           Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-    Gdiplus::Font time_start_font(&time_font_family, ScalePxF(12.5f),
-                                  Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font time_end_font(&time_font_family, ScalePxF(11.5f),
-                                Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-
-    Gdiplus::StringFormat left_fmt(Gdiplus::StringFormat::GenericTypographic());
-    left_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-    left_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-    left_fmt.SetAlignment(Gdiplus::StringAlignmentNear);
-    left_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-
-    Gdiplus::StringFormat right_fmt(
-        Gdiplus::StringFormat::GenericTypographic());
-    right_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-    right_fmt.SetAlignment(Gdiplus::StringAlignmentFar);
-    right_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-
-    const float card_h = ScalePxF(static_cast<float>(kLogicalCardHeight));
-    const float card_gap = ScalePxF(static_cast<float>(kLogicalCardGap));
-    const float card_radius = ScalePxF(static_cast<float>(kLogicalCardRadius));
-    const float card_w = static_cast<float>(width) - h_pad * 2.0f;
-    const float inner_pad_x = ScalePxF(12.0f);
-    const float inner_pad_y = ScalePxF(7.0f);
-    const float time_col_w = ScalePxF(48.0f);
-    const float col_gap = ScalePxF(8.0f);
-
-    Gdiplus::GraphicsPath card_path;
-    for (size_t i = 0; i < visible_items_.size(); ++i) {
-      float card_y =
-          header_h + static_cast<float>(i) * (card_h + card_gap) -
-          scroll_offset_;
-      if (card_y + card_h < header_h ||
-          card_y > static_cast<float>(height) - bottom_pad) {
-        continue;
-      }
-
-      Gdiplus::RectF card_rect(h_pad, card_y, card_w, card_h);
-      AddRoundedRectPath(card_path, card_rect, card_radius);
-      g.FillPath(&card_brush, &card_path);
-
-      const auto& item = visible_items_[i];
-      float content_x = card_rect.X + inner_pad_x;
-      float content_w = card_rect.Width - inner_pad_x * 2.0f;
-      float left_w = std::max(10.0f, content_w - time_col_w - col_gap);
-      float right_x = card_rect.X + card_rect.Width - inner_pad_x - time_col_w;
-
-      float row_h = (card_rect.Height - inner_pad_y * 2.0f) * 0.5f;
-      float row1_y = card_rect.Y + inner_pad_y;
-      float row2_y = row1_y + row_h;
-
-      std::wstring sub_line;
-      if (!item.location.empty() && !item.teacher.empty()) {
-        sub_line = item.location + L"  " + item.teacher;
-      } else if (!item.location.empty()) {
-        sub_line = item.location;
-      } else {
-        sub_line = item.teacher;
-      }
-
-      if (sub_line.empty()) {
-        Gdiplus::RectF title_rect(content_x, card_rect.Y + inner_pad_y, left_w,
-                                  card_rect.Height - inner_pad_y * 2.0f);
-        g.DrawString(item.title.c_str(), static_cast<INT>(item.title.size()),
-                     &title_font, title_rect, &left_fmt, &on_surface_brush);
-      } else {
-        Gdiplus::RectF title_rect(content_x, row1_y, left_w, row_h);
-        g.DrawString(item.title.c_str(), static_cast<INT>(item.title.size()),
-                     &title_font, title_rect, &left_fmt, &on_surface_brush);
-
-        Gdiplus::RectF sub_rect(content_x, row2_y, left_w, row_h);
-        g.DrawString(sub_line.c_str(), static_cast<INT>(sub_line.size()),
-                     &sub_font, sub_rect, &left_fmt, &sub_brush);
-      }
-
-      if (!item.start_time_text.empty()) {
-        Gdiplus::RectF start_rect(right_x, row1_y, time_col_w, row_h);
-        g.DrawString(item.start_time_text.c_str(),
-                     static_cast<INT>(item.start_time_text.size()),
-                     &time_start_font, start_rect, &right_fmt,
-                     &on_surface_brush);
-      }
-      if (!item.end_time_text.empty()) {
-        Gdiplus::RectF end_rect(right_x, row2_y, time_col_w, row_h);
-        g.DrawString(item.end_time_text.c_str(),
-                     static_cast<INT>(item.end_time_text.size()),
-                     &time_end_font, end_rect, &right_fmt, &time_end_brush);
-      }
-    }
-  }
-
-  g.Flush(Gdiplus::FlushIntentionSync);
   BITMAPINFO info{};
   info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
   info.bmiHeader.biWidth = width;
-  info.bmiHeader.biHeight = -height;
+  info.bmiHeader.biHeight = -height;  // top-down DIB
   info.bmiHeader.biPlanes = 1;
   info.bmiHeader.biBitCount = 32;
   info.bmiHeader.biCompression = BI_RGB;
-  ::SetDIBitsToDevice(hdc, 0, 0, width, height, 0, 0, 0, height,
-                      pixels.data(), &info, DIB_RGB_COLORS);
+
+  HDC screen_dc = ::GetDC(nullptr);
+  if (screen_dc == nullptr) return;
+  HDC mem_dc = ::CreateCompatibleDC(screen_dc);
+  void* dib_bits = nullptr;
+  HBITMAP dib = ::CreateDIBSection(screen_dc, &info, DIB_RGB_COLORS, &dib_bits,
+                                   nullptr, 0);
+  if (mem_dc == nullptr || dib == nullptr || dib_bits == nullptr) {
+    if (dib != nullptr) ::DeleteObject(dib);
+    if (mem_dc != nullptr) ::DeleteDC(mem_dc);
+    ::ReleaseDC(nullptr, screen_dc);
+    return;
+  }
+  HGDIOBJ old_bmp = ::SelectObject(mem_dc, dib);
+
+  {
+    Gdiplus::Bitmap offscreen(width, height, width * 4, PixelFormat32bppPARGB,
+                              static_cast<BYTE*>(dib_bits));
+    Gdiplus::Graphics g(&offscreen);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+
+    // Fully transparent outside the anti-aliased rounded window path.
+    g.Clear(Gdiplus::Color(0, 0, 0, 0));
+
+    const bool dark = IsDarkThemeActive();
+    const uint32_t surface_argb =
+        dark ? snapshot_.theme.dark_surface : snapshot_.theme.light_surface;
+    const uint32_t on_surface_argb = dark ? snapshot_.theme.dark_on_surface
+                                          : snapshot_.theme.light_on_surface;
+    const uint32_t primary_argb =
+        dark ? snapshot_.theme.dark_primary : snapshot_.theme.light_primary;
+
+    const float window_radius =
+        ScalePxF(static_cast<float>(kLogicalCardRadius));
+    const Gdiplus::RectF window_rect(0.0f, 0.0f, static_cast<float>(width),
+                                     static_cast<float>(height));
+    Gdiplus::GraphicsPath window_path;
+    AddRoundedRectPath(window_path, window_rect, window_radius);
+
+    // True per-pixel translucent surface fill (Windows 10/11 compatible).
+    const BYTE bg_alpha = backdrop_enabled_ ? (dark ? 196 : 204) : 255;
+    Gdiplus::SolidBrush bg_brush(WithAlpha(surface_argb, bg_alpha));
+    g.FillPath(&bg_brush, &window_path);
+
+    // Subtle 1px inner border improves edge definition on busy wallpapers.
+    Gdiplus::GraphicsPath border_path;
+    AddRoundedRectPath(
+        border_path,
+        Gdiplus::RectF(0.5f, 0.5f, static_cast<float>(width) - 1.0f,
+                       static_cast<float>(height) - 1.0f),
+        std::max(0.0f, window_radius - 0.5f));
+    Gdiplus::Pen border_pen(
+        WithAlpha(dark ? 0xFFFFFFFF : 0xFF000000, dark ? 32 : 20), 1.0f);
+    g.DrawPath(&border_pen, &border_path);
+
+    // Clip all inner content cleanly to the anti-aliased rounded container.
+    g.SetClip(&window_path);
+
+    const float h_pad = ScalePxF(static_cast<float>(kLogicalHorizontalPad));
+    const float header_h = static_cast<float>(HeaderHeightPx());
+
+    // Fixed top date bar: "x月x日  第x周  星期x" (2 spaces, no zero padding).
+    SYSTEMTIME local_now{};
+    ::GetLocalTime(&local_now);
+    if (!visible_items_.empty() && visible_items_.front().start_utc_ms > 0) {
+      UtcMsToLocalSystemTime(visible_items_.front().start_utc_ms, local_now);
+    }
+    std::wstring date_prefix =
+        std::to_wstring(local_now.wMonth) + L"月" +
+        std::to_wstring(local_now.wDay) + L"日  ";
+    if (snapshot_.teaching_week > 0) {
+      date_prefix +=
+          L"第" + std::to_wstring(snapshot_.teaching_week) + L"周  ";
+    }
+    std::wstring weekday_text = FormatChineseWeekday(local_now.wDayOfWeek);
+
+    Gdiplus::FontFamily font_family(L"Microsoft YaHei UI");
+    Gdiplus::Font date_font(&font_family, ScalePxF(13.0f),
+                            Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush on_surface_brush(ArgbToGdiColor(on_surface_argb));
+    Gdiplus::SolidBrush primary_brush(ArgbToGdiColor(primary_argb));
+
+    Gdiplus::StringFormat measure_fmt(
+        Gdiplus::StringFormat::GenericTypographic());
+    measure_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap |
+                               Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+    measure_fmt.SetAlignment(Gdiplus::StringAlignmentNear);
+    measure_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+    Gdiplus::RectF prefix_bounds;
+    g.MeasureString(date_prefix.c_str(), static_cast<INT>(date_prefix.size()),
+                    &date_font, Gdiplus::PointF(0.0f, 0.0f), &measure_fmt,
+                    &prefix_bounds);
+
+    Gdiplus::RectF prefix_rect(h_pad, 0.0f,
+                               static_cast<float>(width) - h_pad * 2, header_h);
+    g.DrawString(date_prefix.c_str(), static_cast<INT>(date_prefix.size()),
+                 &date_font, prefix_rect, &measure_fmt, &on_surface_brush);
+
+    Gdiplus::RectF weekday_rect(h_pad + prefix_bounds.Width, 0.0f,
+                                static_cast<float>(width) - h_pad * 2 -
+                                    prefix_bounds.Width,
+                                header_h);
+    g.DrawString(weekday_text.c_str(), static_cast<INT>(weekday_text.size()),
+                 &date_font, weekday_rect, &measure_fmt, &primary_brush);
+
+    // Clip scrollable list area below fixed header.
+    const float bottom_pad = ScalePxF(static_cast<float>(kLogicalBottomPad));
+    Gdiplus::RectF list_clip(0.0f, header_h, static_cast<float>(width),
+                             static_cast<float>(height) - header_h -
+                                 bottom_pad);
+    g.SetClip(list_clip, Gdiplus::CombineModeIntersect);
+
+    if (visible_items_.empty()) {
+      std::wstring empty_text = snapshot_.empty_state_text.empty()
+                                    ? L"暂无后续日程"
+                                    : snapshot_.empty_state_text;
+      Gdiplus::Font empty_font(&font_family, ScalePxF(13.0f),
+                               Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+      Gdiplus::SolidBrush muted_brush(WithAlpha(on_surface_argb, 165));
+      Gdiplus::StringFormat center_fmt;
+      center_fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+      center_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+      g.DrawString(empty_text.c_str(), static_cast<INT>(empty_text.size()),
+                   &empty_font, list_clip, &center_fmt, &muted_brush);
+    } else {
+      const BYTE tint_alpha = dark ? 51 : 26;  // ~20% dark, ~10% light
+      Gdiplus::SolidBrush card_brush(WithAlpha(primary_argb, tint_alpha));
+      Gdiplus::SolidBrush sub_brush(WithAlpha(on_surface_argb, 178));
+      Gdiplus::SolidBrush time_end_brush(WithAlpha(on_surface_argb, 165));
+
+      Gdiplus::Font title_font(&font_family, ScalePxF(13.0f),
+                               Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+      Gdiplus::Font sub_font(&font_family, ScalePxF(11.5f),
+                             Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+      // Use the same UI font (Microsoft YaHei UI) for times instead of Consolas.
+      Gdiplus::Font time_start_font(&font_family, ScalePxF(12.5f),
+                                    Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+      Gdiplus::Font time_end_font(&font_family, ScalePxF(11.5f),
+                                  Gdiplus::FontStyleRegular,
+                                  Gdiplus::UnitPixel);
+
+      Gdiplus::StringFormat left_fmt(
+          Gdiplus::StringFormat::GenericTypographic());
+      left_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+      left_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+      left_fmt.SetAlignment(Gdiplus::StringAlignmentNear);
+      left_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+      Gdiplus::StringFormat right_fmt(
+          Gdiplus::StringFormat::GenericTypographic());
+      right_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+      right_fmt.SetAlignment(Gdiplus::StringAlignmentFar);
+      right_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+      const float card_h = ScalePxF(static_cast<float>(kLogicalCardHeight));
+      const float card_gap = ScalePxF(static_cast<float>(kLogicalCardGap));
+      const float card_radius =
+          ScalePxF(static_cast<float>(kLogicalCardRadius));
+      const float card_w = static_cast<float>(width) - h_pad * 2.0f;
+      const float inner_pad_x = ScalePxF(12.0f);
+      const float inner_pad_y = ScalePxF(7.0f);
+      const float time_col_w = ScalePxF(48.0f);
+      const float col_gap = ScalePxF(8.0f);
+
+      Gdiplus::GraphicsPath card_path;
+      for (size_t i = 0; i < visible_items_.size(); ++i) {
+        float card_y = header_h + static_cast<float>(i) * (card_h + card_gap) -
+                       scroll_offset_;
+        if (card_y + card_h < header_h ||
+            card_y > static_cast<float>(height) - bottom_pad) {
+          continue;
+        }
+
+        Gdiplus::RectF card_rect(h_pad, card_y, card_w, card_h);
+        AddRoundedRectPath(card_path, card_rect, card_radius);
+        g.FillPath(&card_brush, &card_path);
+
+        const auto& item = visible_items_[i];
+        float content_x = card_rect.X + inner_pad_x;
+        float content_w = card_rect.Width - inner_pad_x * 2.0f;
+        float left_w = std::max(10.0f, content_w - time_col_w - col_gap);
+        float right_x = card_rect.X + card_rect.Width - inner_pad_x - time_col_w;
+
+        float row_h = (card_rect.Height - inner_pad_y * 2.0f) * 0.5f;
+        float row1_y = card_rect.Y + inner_pad_y;
+        float row2_y = row1_y + row_h;
+
+        std::wstring sub_line;
+        if (!item.location.empty() && !item.teacher.empty()) {
+          sub_line = item.location + L"  " + item.teacher;
+        } else if (!item.location.empty()) {
+          sub_line = item.location;
+        } else {
+          sub_line = item.teacher;
+        }
+
+        if (sub_line.empty()) {
+          Gdiplus::RectF title_rect(content_x, card_rect.Y + inner_pad_y,
+                                    left_w,
+                                    card_rect.Height - inner_pad_y * 2.0f);
+          g.DrawString(item.title.c_str(), static_cast<INT>(item.title.size()),
+                       &title_font, title_rect, &left_fmt, &on_surface_brush);
+        } else {
+          Gdiplus::RectF title_rect(content_x, row1_y, left_w, row_h);
+          g.DrawString(item.title.c_str(), static_cast<INT>(item.title.size()),
+                       &title_font, title_rect, &left_fmt, &on_surface_brush);
+
+          Gdiplus::RectF sub_rect(content_x, row2_y, left_w, row_h);
+          g.DrawString(sub_line.c_str(), static_cast<INT>(sub_line.size()),
+                       &sub_font, sub_rect, &left_fmt, &sub_brush);
+        }
+
+        if (!item.start_time_text.empty()) {
+          Gdiplus::RectF start_rect(right_x, row1_y, time_col_w, row_h);
+          g.DrawString(item.start_time_text.c_str(),
+                       static_cast<INT>(item.start_time_text.size()),
+                       &time_start_font, start_rect, &right_fmt,
+                       &on_surface_brush);
+        }
+        if (!item.end_time_text.empty()) {
+          Gdiplus::RectF end_rect(right_x, row2_y, time_col_w, row_h);
+          g.DrawString(item.end_time_text.c_str(),
+                       static_cast<INT>(item.end_time_text.size()),
+                       &time_end_font, end_rect, &right_fmt, &time_end_brush);
+        }
+      }
+    }
+
+    g.Flush(Gdiplus::FlushIntentionSync);
+  }
+
+  POINT src_pt{0, 0};
+  SIZE wnd_size{width, height};
+  BLENDFUNCTION blend{};
+  blend.BlendOp = AC_SRC_OVER;
+  blend.BlendFlags = 0;
+  blend.SourceConstantAlpha = 255;
+  blend.AlphaFormat = AC_SRC_ALPHA;
+  ::UpdateLayeredWindow(hwnd_, screen_dc, nullptr, &wnd_size, mem_dc, &src_pt,
+                        0, &blend, ULW_ALPHA);
+
+  ::SelectObject(mem_dc, old_bmp);
+  ::DeleteObject(dib);
+  ::DeleteDC(mem_dc);
+  ::ReleaseDC(nullptr, screen_dc);
 }
 
 // static
@@ -986,38 +1011,47 @@ LRESULT ScheduleWidgetWindow::HandleMessage(HWND hwnd, UINT message,
       UINT new_dpi = HIWORD(wparam);
       ApplyDpiAndSize(new_dpi);
       ClampToWorkArea(false);
-      ::InvalidateRect(hwnd, nullptr, FALSE);
+      RECT rc{};
+      if (::GetClientRect(hwnd, &rc)) Paint(nullptr, rc);
       return 0;
     }
 
-    case WM_DISPLAYCHANGE:
+    case WM_DISPLAYCHANGE: {
       ClampToWorkArea(true);
-      ::InvalidateRect(hwnd, nullptr, FALSE);
+      RECT rc{};
+      if (::GetClientRect(hwnd, &rc)) Paint(nullptr, rc);
       return 0;
+    }
 
     case WM_SETTINGCHANGE:
     case WM_DWMCOMPOSITIONCHANGED:
-    case WM_THEMECHANGED:
+    case WM_THEMECHANGED: {
       ApplyBackdrop();
-      ::InvalidateRect(hwnd, nullptr, FALSE);
+      RECT rc{};
+      if (::GetClientRect(hwnd, &rc)) Paint(nullptr, rc);
       return 0;
+    }
 
-    case WM_TIMECHANGE:
+    case WM_TIMECHANGE: {
       RebuildVisibleItemsAndTimer();
-      ::InvalidateRect(hwnd, nullptr, FALSE);
+      RECT rc{};
+      if (::GetClientRect(hwnd, &rc)) Paint(nullptr, rc);
       return 0;
+    }
 
     case WM_POWERBROADCAST:
       if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
         RebuildVisibleItemsAndTimer();
-        ::InvalidateRect(hwnd, nullptr, FALSE);
+        RECT rc{};
+        if (::GetClientRect(hwnd, &rc)) Paint(nullptr, rc);
       }
       return TRUE;
 
     case WM_TIMER:
       if (wparam == kRefreshTimerId) {
         RebuildVisibleItemsAndTimer();
-        ::InvalidateRect(hwnd, nullptr, FALSE);
+        RECT rc{};
+        if (::GetClientRect(hwnd, &rc)) Paint(nullptr, rc);
       }
       return 0;
 

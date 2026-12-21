@@ -15,6 +15,7 @@ import '../../core/service/platform_info.dart';
 import '../../providers/activities_provider.dart';
 import '../../providers/career_lectures_provider.dart';
 import '../../providers/settings_provider.dart';
+import '../../widgets/collapsing_top_bar.dart';
 import '../../widgets/section_switch.dart';
 import '../../widgets/toast_host.dart';
 import '../progress/policy_points.dart';
@@ -109,8 +110,7 @@ class EmbeddedContentNavigator extends StatefulWidget {
       EmbeddedContentNavigatorState();
 }
 
-class EmbeddedContentNavigatorState
-    extends State<EmbeddedContentNavigator> {
+class EmbeddedContentNavigatorState extends State<EmbeddedContentNavigator> {
   final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
   late final ValueNotifier<Widget> _rootChild = ValueNotifier<Widget>(
     widget.child,
@@ -234,9 +234,8 @@ class ActivitySectionPage extends StatelessWidget {
         );
         if (isCompactLayout(context)) return shell;
         return Navigator(
-          onGenerateRoute: (_) => MaterialPageRoute<void>(
-            builder: (_) => shell,
-          ),
+          onGenerateRoute: (_) =>
+              MaterialPageRoute<void>(builder: (_) => shell),
         );
       },
     );
@@ -468,152 +467,198 @@ class _ActivityShellState extends ConsumerState<_ActivityShell>
       builder: (context, _) {
         final current = _controller.current;
         _notifyActivityStatus(current);
+        final headerTrailing = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (effectiveOnScanQr != null && !onCareerTab())
+              IconButton(
+                tooltip: '扫码签到',
+                icon: const Icon(Icons.qr_code_scanner_rounded),
+                onPressed: () => effectiveOnScanQr(current.selectedAid ?? ''),
+              ),
+            ...?widget.headerTrailingActions,
+            AnimatedBuilder(
+              animation: _careerController.listenable,
+              builder: (context, _) {
+                final career = _careerController.current;
+                final active = onCareerTab();
+                if (active && !_careerEnabled.value) {
+                  return const SizedBox.shrink();
+                }
+                final busy = active
+                    ? career.loading || career.refreshing
+                    : current.refreshing;
+                final hasKeyword = active
+                    ? career.keyword.trim().isNotEmpty
+                    : current.filter.keyword.trim().isNotEmpty;
+                return Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: '刷新',
+                      icon: busy
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh_rounded),
+                      onPressed: busy
+                          ? null
+                          : () => active
+                                ? _careerController.refresh()
+                                : _controller.refresh(preloadListPosters: true),
+                    ),
+                    if (_tabs.index != 2)
+                      IconButton(
+                        tooltip: '搜索讲座',
+                        icon: const Icon(Icons.search_rounded),
+                        color: hasKeyword ? scheme.primary : null,
+                        onPressed: _openSearch,
+                      ),
+                  ],
+                );
+              },
+            ),
+          ],
+        );
+
+        final sectionSwitch = AnimatedBuilder(
+          animation: _tabs,
+          builder: (context, _) => SectionSwitch<int>(
+            expand: true,
+            scrollable: false,
+            selected: _tabs.index,
+            onSelected: _tabs.animateTo,
+            sections: const [
+              (value: 0, label: '形策讲座', icon: Icons.explore_outlined),
+              (value: 1, label: '职业实践', icon: Icons.workspace_premium_outlined),
+              (value: 2, label: '我的成绩', icon: Icons.event_available_rounded),
+            ],
+          ),
+        );
+
+        final tabBarView = TabBarView(
+          controller: _tabs,
+          children: [
+            _DiscoverTab(
+              controller: _controller,
+              service: _service,
+              conflictEnabled: _conflictEnabled,
+              onOpenOfficial: _openOfficial,
+              onScanQr: effectiveOnScanQr,
+            ),
+            if (!_careerEnabled.value)
+              const Center(child: Text('请前往设置-高级内开启'))
+            else
+              CareerPracticeTab(
+                lectureController: _careerController,
+                onOpenOfficial: _openOfficialCareer,
+                onLogin: _loginForLectures,
+              ),
+            _MineTab(
+              controller: _controller,
+              service: _service,
+              gates: widget.gates,
+              onOpenOfficial: _openOfficial,
+              onScanQr: effectiveOnScanQr,
+            ),
+          ],
+        );
+
         return ActivityPosterCacheScope(
           lookup: _service.peekPoster,
           revision: current.lastRefreshAt,
           fetch: _service.isOffline ? null : _service.fetchPoster,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: EdgeInsets.fromLTRB(hPad, topPad, hPad, 12),
-                child: Row(
-                  crossAxisAlignment: compact
-                      ? CrossAxisAlignment.center
-                      : CrossAxisAlignment.start,
+          child: compact
+              ? NestedScrollView(
+                  headerSliverBuilder: (context, _) => [
+                    SliverPersistentHeader(
+                      pinned: true,
+                      delegate: CollapsingTopBarDelegate(
+                        title: '学务中心',
+                        topInset: MediaQuery.paddingOf(context).top,
+                        horizontalPadding: hPad,
+                        backgroundColor: Theme.of(
+                          context,
+                        ).scaffoldBackgroundColor,
+                        titleColor: scheme.onSurface,
+                        expandedHeight: 68,
+                        collapsedHeight: 48,
+                        expandedFontSize: 26,
+                        collapsedFontSize: 18,
+                        expandedBottomOffset: 8,
+                        titleTrailing: _service.useDemoData
+                            ? const Padding(
+                                padding: EdgeInsets.only(left: 8),
+                                child: _DemoBadge(),
+                              )
+                            : null,
+                        trailing: headerTrailing,
+                        revisionKey: (
+                          _tabs.index,
+                          current.refreshing,
+                          current.filter.keyword,
+                          _careerEnabled.value,
+                        ),
+                      ),
+                    ),
+                    SliverPersistentHeader(
+                      pinned: true,
+                      delegate: PinnedSegmentBarDelegate(
+                        height: 60,
+                        backgroundColor: Theme.of(
+                          context,
+                        ).scaffoldBackgroundColor,
+                        revisionKey: _tabs.index,
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(hPad, 6, hPad, 8),
+                          child: sectionSwitch,
+                        ),
+                      ),
+                    ),
+                  ],
+                  body: tabBarView,
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(hPad, topPad, hPad, 12),
                       child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Flexible(
-                            child: Text(
-                              '学务中心',
-                              style: TextStyle(
-                                fontSize: compact ? 26 : 28,
-                                fontWeight: FontWeight.w500,
-                                color: scheme.onSurface,
-                              ),
+                          Expanded(
+                            child: Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    '学务中心',
+                                    style: TextStyle(
+                                      fontSize: 28,
+                                      fontWeight: FontWeight.w500,
+                                      color: scheme.onSurface,
+                                    ),
+                                  ),
+                                ),
+                                if (_service.useDemoData) ...[
+                                  const SizedBox(width: 8),
+                                  const _DemoBadge(),
+                                ],
+                              ],
                             ),
                           ),
-                          if (_service.useDemoData) ...[
-                            const SizedBox(width: 8),
-                            const _DemoBadge(),
-                          ],
+                          headerTrailing,
                         ],
                       ),
                     ),
-                    if (effectiveOnScanQr != null && !onCareerTab())
-                      IconButton(
-                        tooltip: '扫码签到',
-                        icon: const Icon(Icons.qr_code_scanner_rounded),
-                        onPressed: () =>
-                            effectiveOnScanQr(current.selectedAid ?? ''),
-                      ),
-                    ...?widget.headerTrailingActions,
-                    AnimatedBuilder(
-                      animation: _careerController.listenable,
-                      builder: (context, _) {
-                        final career = _careerController.current;
-                        final active = onCareerTab();
-                        if (active && !_careerEnabled.value) return const SizedBox.shrink();
-                        final busy = active
-                            ? career.loading || career.refreshing
-                            : current.refreshing;
-                        final hasKeyword = active
-                            ? career.keyword.trim().isNotEmpty
-                            : current.filter.keyword.isNotEmpty;
-                        return Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              tooltip: '刷新',
-                              icon: busy
-                                  ? const SizedBox(
-                                      width: 20,
-                                      height: 20,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(Icons.refresh_rounded),
-                              onPressed: busy
-                                  ? null
-                                  : () => active
-                                        ? _careerController.refresh()
-                                        : _controller.refresh(
-                                            preloadListPosters: true,
-                                          ),
-                            ),
-                            if (_tabs.index != 2)
-                              IconButton(
-                                tooltip: '搜索讲座',
-                                icon: const Icon(Icons.search_rounded),
-                                color: hasKeyword ? scheme.primary : null,
-                                onPressed: _openSearch,
-                              ),
-                          ],
-                        );
-                      },
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(hPad, 14, hPad, 12),
+                      child: sectionSwitch,
                     ),
+                    Expanded(child: tabBarView),
                   ],
                 ),
-              ),
-              Padding(
-                padding: EdgeInsets.fromLTRB(hPad, 14, hPad, 12),
-                child: AnimatedBuilder(
-                  animation: _tabs,
-                  builder: (context, _) => SectionSwitch<int>(
-                    expand: true,
-                    scrollable: false,
-                    selected: _tabs.index,
-                    onSelected: _tabs.animateTo,
-                    sections: [
-                      (value: 0, label: '形策讲座', icon: Icons.explore_outlined),
-                      (
-                        value: 1,
-                        label: '职业实践',
-                        icon: Icons.workspace_premium_outlined,
-                      ),
-                      (
-                        value: 2,
-                        label: '我的成绩',
-                        icon: Icons.event_available_rounded,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              Expanded(
-                child: TabBarView(
-                  controller: _tabs,
-                  children: [
-                    _DiscoverTab(
-                      controller: _controller,
-                      service: _service,
-                      conflictEnabled: _conflictEnabled,
-                      onOpenOfficial: _openOfficial,
-                      onScanQr: effectiveOnScanQr,
-                    ),
-                    // “职业实践”直接展示统一活动列表；点击进入详情支持原生报名/取消报名与前往官网。
-                    if (!_careerEnabled.value)
-                      const Center(child: Text('请前往设置-高级内开启'))
-                    else CareerPracticeTab(
-                      lectureController: _careerController,
-                      onOpenOfficial: _openOfficialCareer,
-                      onLogin: _loginForLectures,
-                    ),
-                    _MineTab(
-                      controller: _controller,
-                      service: _service,
-                      gates: widget.gates,
-                      onOpenOfficial: _openOfficial,
-                      onScanQr: effectiveOnScanQr,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
         );
       },
     );
@@ -978,17 +1023,22 @@ class _QuickFilterBar extends StatelessWidget {
             if (filter.keyword.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(right: 8),
-                child: InputChip(
-                  label: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 140),
-                    child: Text(
-                      filter.keyword,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                child: SizedBox(
+                  height: _kFilterChipHeight,
+                  child: InputChip(
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.compact,
+                    label: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 140),
+                      child: Text(
+                        filter.keyword,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
+                    onDeleted: () =>
+                        controller.setFilter(filter.copyWith(keyword: '')),
                   ),
-                  onDeleted: () =>
-                      controller.setFilter(filter.copyWith(keyword: '')),
                 ),
               ),
             _FilterChipX(
@@ -1022,10 +1072,20 @@ class _QuickFilterBar extends StatelessWidget {
                   filter.copyWith(conflictFree: !filter.conflictFree),
                 ),
               ),
-            OutlinedButton.icon(
-              onPressed: () => _openMoreFilters(context),
-              icon: const Icon(Icons.tune_rounded, size: 18),
-              label: const Text('更多筛选'),
+            SizedBox(
+              height: _kFilterChipHeight,
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, _kFilterChipHeight),
+                  maximumSize: const Size(double.infinity, _kFilterChipHeight),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.standard,
+                ),
+                onPressed: () => _openMoreFilters(context),
+                icon: const Icon(Icons.tune_rounded, size: 17),
+                label: const Text('更多筛选'),
+              ),
             ),
           ],
         ),
@@ -1043,6 +1103,8 @@ class _QuickFilterBar extends StatelessWidget {
   }
 }
 
+const double _kFilterChipHeight = 36;
+
 class _FilterChipX extends StatelessWidget {
   const _FilterChipX({
     required this.label,
@@ -1056,12 +1118,16 @@ class _FilterChipX extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(right: 8),
-      child: FilterChip(
-        label: Text(label),
-        selected: selected,
-        onSelected: (_) => onTap(),
-        showCheckmark: false,
-        visualDensity: VisualDensity.compact,
+      child: SizedBox(
+        height: _kFilterChipHeight,
+        child: FilterChip(
+          label: Text(label),
+          selected: selected,
+          onSelected: (_) => onTap(),
+          showCheckmark: false,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          visualDensity: VisualDensity.compact,
+        ),
       ),
     );
   }
@@ -1453,12 +1519,12 @@ class _RegistrationAction extends StatelessWidget {
         final on = controller.isReminderOn(activity.aid);
         filled = on;
         label = on ? '已设提醒' : '未开放 提醒我';
-        action = () => _toggleReminder(context);
+        action = () => toggleLectureReminder(context, controller, activity);
       case RegistrationState.full:
-        final on = controller.isReminderOn(activity.aid);
-        label = on ? '已设余位提醒' : '候补';
+        final on = controller.isWaitlistOn(activity.aid);
+        label = on ? '候补中' : '候补';
         filled = on;
-        action = () => _toggleReminder(context);
+        action = () => toggleLectureReminder(context, controller, activity);
       case RegistrationState.registered:
         label = '已报名';
         action = () => _showRegistration(context);
@@ -1504,13 +1570,6 @@ class _RegistrationAction extends StatelessWidget {
   }
 
   void _openOfficial(String aid) => onOpenOfficial(aid);
-
-  void _toggleReminder(BuildContext context) {
-    if (controller.monitorEnabled) {
-      final on = controller.isReminderOn(activity.aid);
-      controller.setReminder(activity.aid, enabled: !on);
-    }
-  }
 
   Future<void> _showRegistration(BuildContext context) async {
     RegistrationInfo? info;
@@ -1672,7 +1731,7 @@ class _MineTabState extends State<_MineTab> with AutomaticKeepAliveClientMixin {
   @override
   bool get wantKeepAlive => true;
 
-  static const _sections = ['已报名', '已参加', '提醒中'];
+  static const _sections = ['已报名', '候补中', '已完成'];
 
   bool _signedIn(String aid) {
     for (final m in widget.controller.current.myItems) {
@@ -1681,7 +1740,16 @@ class _MineTabState extends State<_MineTab> with AutomaticKeepAliveClientMixin {
     return false;
   }
 
+  bool _isPastActivity(SchoolActivity a, DateTime now) {
+    final end = a.endTime;
+    if (end != null) return end.isBefore(now);
+    final start = a.startTime;
+    if (start != null) return start.isBefore(now);
+    return false;
+  }
+
   List<SchoolActivity> _items(ActivityState state) {
+    final now = DateTime.now();
     final sub = state.subscription;
     final reminderSet = {...sub.reminderAids};
     for (final a in state.activities) {
@@ -1695,46 +1763,57 @@ class _MineTabState extends State<_MineTab> with AutomaticKeepAliveClientMixin {
     for (final a in state.activities) {
       byAid[a.aid] = a;
     }
+    bool isEnrolled(SchoolActivity a) =>
+        a.isRegistered ||
+        joinedSet.contains(a.aid) ||
+        _hasUnsignedMine(state, a.aid);
+    bool isDone(SchoolActivity a) =>
+        a.attended ||
+        _signedIn(a.aid) ||
+        (isEnrolled(a) && _isPastActivity(a, now));
+
     List<SchoolActivity> out;
     switch (_section) {
       case 0:
+        // 已报名：报名成功但还未去（时间未到、未签到）
         out = [
           for (final a in state.activities)
-            if (a.isRegistered ||
-                joinedSet.contains(a.aid) ||
-                _hasUnsignedMine(state, a.aid))
-              a,
+            if (isEnrolled(a) && !isDone(a)) a,
         ];
         for (final m in state.myItems) {
           if (m.signedIn || byAid.containsKey(m.aid)) continue;
-          out.add(_fromMyItem(m));
+          final item = _fromMyItem(m);
+          if (!_isPastActivity(item, now)) out.add(item);
         }
         break;
       case 1:
+        // 候补中：点击了候补/余位提醒监听，且尚未报名成功或完成
         out = [
           for (final a in state.activities)
-            if (a.attended || _signedIn(a.aid)) a,
+            if (reminderSet.contains(a.aid) && !isEnrolled(a) && !isDone(a)) a,
         ];
-        for (final m in state.myItems) {
-          if (!m.signedIn || byAid.containsKey(m.aid)) continue;
-          out.add(_fromMyItem(m));
-        }
         break;
       default:
+        // 已完成：已参加/已签到，或已报名且活动时间已过
         out = [
           for (final a in state.activities)
-            if (reminderSet.contains(a.aid)) a,
+            if (isDone(a)) a,
         ];
+        for (final m in state.myItems) {
+          if (byAid.containsKey(m.aid)) continue;
+          final item = _fromMyItem(m);
+          if (m.signedIn || _isPastActivity(item, now)) out.add(item);
+        }
         break;
     }
-    // 近期优先：开始时间升序，无时间排后。
+    // 最近/最新的排在最上面：开始时间降序，无时间排后。
     out.sort((a, b) {
       final ta = a.startTime;
       final tb = b.startTime;
       if (ta == null && tb == null) return 0;
       if (ta == null) return 1;
       if (tb == null) return -1;
-      return ta.compareTo(tb);
+      return tb.compareTo(ta);
     });
     return out;
   }
@@ -1822,6 +1901,8 @@ class _MineTabState extends State<_MineTab> with AutomaticKeepAliveClientMixin {
                     service: widget.service,
                     signedIn:
                         items[index].attended || _signedIn(items[index].aid),
+                    sectionLabel: _sections[_section],
+                    sectionIndex: _section,
                     nativeEnrollEnabled: true,
                     onOpenOfficial: widget.onOpenOfficial,
                     onScanQr: widget.onScanQr,
@@ -1839,9 +1920,9 @@ class _MineTabState extends State<_MineTab> with AutomaticKeepAliveClientMixin {
       case 0:
         return '暂无已报名活动';
       case 1:
-        return '暂无已参加活动';
+        return '暂无候补中活动';
       default:
-        return '暂无提醒中的活动';
+        return '暂无已完成活动';
     }
   }
 }
@@ -1853,6 +1934,8 @@ class _MyActivityCard extends StatelessWidget {
     required this.controller,
     required this.service,
     required this.signedIn,
+    required this.sectionLabel,
+    required this.sectionIndex,
     required this.nativeEnrollEnabled,
     required this.onOpenOfficial,
     this.onScanQr,
@@ -1861,6 +1944,8 @@ class _MyActivityCard extends StatelessWidget {
   final ActivityController controller;
   final ActivityService service;
   final bool signedIn;
+  final String sectionLabel;
+  final int sectionIndex;
   final bool nativeEnrollEnabled;
   final void Function(String aid) onOpenOfficial;
   final void Function(String aid)? onScanQr;
@@ -1869,7 +1954,6 @@ class _MyActivityCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final state = activity.effectiveRegistrationState;
     final time = formatBeijingRange(activity.startTime, activity.endTime);
     final place = joinActivityMeta([activity.campus, activity.location]);
     final meta = joinActivityMeta([
@@ -1973,8 +2057,18 @@ class _MyActivityCard extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               ActivityStatusChip(
-                label: activityRegistrationLabel(state),
-                color: activityStateColor(context, state),
+                label: sectionLabel,
+                color: switch (sectionIndex) {
+                  0 => activityStateColor(
+                    context,
+                    RegistrationState.registered,
+                  ),
+                  1 => activityStateColor(
+                    context,
+                    RegistrationState.waitlisted,
+                  ),
+                  _ => activityStateColor(context, RegistrationState.available),
+                },
               ),
             ],
           ),
@@ -1983,42 +2077,53 @@ class _MyActivityCard extends StatelessWidget {
             spacing: 4,
             runSpacing: 4,
             children: [
-              TextButton.icon(
-                key: ValueKey('my-activity-official-${activity.aid}'),
-                onPressed: () => onOpenOfficial(activity.aid),
-                icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                label: const Text('在学务中心中查看'),
-              ),
-              TextButton.icon(
-                key: ValueKey('my-activity-calendar-${activity.aid}'),
-                onPressed: () => _exportCalendar(context),
-                icon: const Icon(Icons.event_available_rounded, size: 16),
-                label: const Text('添加到日历'),
-              ),
-              if (onScanQr != null &&
-                  activity.registered &&
-                  activity.checkinEligible != false)
+              if (sectionIndex == 2)
                 TextButton.icon(
-                  key: ValueKey('my-activity-scan-${activity.aid}'),
-                  onPressed: () => onScanQr!(activity.aid),
-                  icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
-                  label: const Text('扫码签到'),
-                ),
-              if (canCancel)
-                TextButton.icon(
-                  key: ValueKey('my-activity-cancel-${activity.aid}'),
-                  style: TextButton.styleFrom(foregroundColor: scheme.error),
-                  onPressed: () => _confirmCancel(context),
-                  icon: const Icon(Icons.logout_rounded, size: 16),
-                  label: const Text('退报'),
-                ),
-              if (activity.isRegistered && !canCancel)
-                TextButton.icon(
-                  key: ValueKey('my-activity-official-cancel-${activity.aid}'),
+                  key: ValueKey('my-activity-official-${activity.aid}'),
                   onPressed: () => onOpenOfficial(activity.aid),
-                  icon: const Icon(Icons.logout_rounded, size: 16),
-                  label: const Text('在学务中心中退出'),
+                  icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                  label: const Text('查看'),
+                )
+              else ...[
+                TextButton.icon(
+                  key: ValueKey('my-activity-official-${activity.aid}'),
+                  onPressed: () => onOpenOfficial(activity.aid),
+                  icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                  label: const Text('在学务中心中查看'),
                 ),
+                TextButton.icon(
+                  key: ValueKey('my-activity-calendar-${activity.aid}'),
+                  onPressed: () => _exportCalendar(context),
+                  icon: const Icon(Icons.event_available_rounded, size: 16),
+                  label: const Text('添加到日历'),
+                ),
+                if (onScanQr != null &&
+                    activity.registered &&
+                    activity.checkinEligible != false)
+                  TextButton.icon(
+                    key: ValueKey('my-activity-scan-${activity.aid}'),
+                    onPressed: () => onScanQr!(activity.aid),
+                    icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
+                    label: const Text('扫码签到'),
+                  ),
+                if (canCancel)
+                  TextButton.icon(
+                    key: ValueKey('my-activity-cancel-${activity.aid}'),
+                    style: TextButton.styleFrom(foregroundColor: scheme.error),
+                    onPressed: () => _confirmCancel(context),
+                    icon: const Icon(Icons.logout_rounded, size: 16),
+                    label: const Text('退报'),
+                  ),
+                if (activity.isRegistered && !canCancel)
+                  TextButton.icon(
+                    key: ValueKey(
+                      'my-activity-official-cancel-${activity.aid}',
+                    ),
+                    onPressed: () => onOpenOfficial(activity.aid),
+                    icon: const Icon(Icons.logout_rounded, size: 16),
+                    label: const Text('在学务中心中退出'),
+                  ),
+              ],
             ],
           ),
         ],

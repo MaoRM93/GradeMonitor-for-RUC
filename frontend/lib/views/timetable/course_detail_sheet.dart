@@ -139,7 +139,7 @@ class CourseDetailSheet extends StatelessWidget {
                 : '这个格子里还有 ${hiddenCourses.length} 门课程',
             style: theme.textTheme.labelMedium?.copyWith(
               color: scheme.onSurfaceVariant,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
             ),
           ),
           const SizedBox(height: 4),
@@ -311,7 +311,7 @@ class _ScheduleDetailShell extends StatelessWidget {
                   Expanded(
                     child: Text(
                       title,
-                      style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+                      style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w500),
                     ),
                   ),
                   if (onClose != null)

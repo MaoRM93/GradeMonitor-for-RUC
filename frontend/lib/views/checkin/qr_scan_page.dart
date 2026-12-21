@@ -532,7 +532,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
               Expanded(
                 child: Text(
                   '扫码签到',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(color: textColor, fontWeight: FontWeight.w600),
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(color: textColor, fontWeight: FontWeight.w500),
                 ),
               ),
               if (isDesktop)
@@ -738,7 +738,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
       children: [
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
-          child: Text('识别到多个二维码，请选择', style: TextStyle(color: textColor, fontSize: 14, fontWeight: FontWeight.w600)),
+          child: Text('识别到多个二维码，请选择', style: TextStyle(color: textColor, fontSize: 14, fontWeight: FontWeight.w500)),
         ),
         Expanded(
           child: ListView.separated(
@@ -800,7 +800,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
               Expanded(
                 child: Text(
                   recognized ? (v.isSuccess ? '官方已确认' : CheckinVerifier.recognizedMessage) : '未识别',
-                  style: TextStyle(color: textColor, fontSize: 18, fontWeight: FontWeight.w600),
+                  style: TextStyle(color: textColor, fontSize: 18, fontWeight: FontWeight.w500),
                 ),
               ),
             ],

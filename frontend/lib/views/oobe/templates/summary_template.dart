@@ -31,7 +31,7 @@ class SummaryTemplate extends StatelessWidget {
             config.heading,
             style: TextStyle(
               fontSize: 26,
-              fontWeight: FontWeight.w800,
+              fontWeight: FontWeight.w500,
               height: 1.26,
               color: scheme.onSurface,
             ),
@@ -42,7 +42,7 @@ class SummaryTemplate extends StatelessWidget {
             config.subheading,
             style: TextStyle(
               fontSize: 16,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               color: scheme.onSurface.withValues(alpha: .82),
             ),
           ),
@@ -84,7 +84,7 @@ class SummaryTemplate extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 14.5,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                       height: 1.35,
                       color: scheme.onSurface,
                     ),

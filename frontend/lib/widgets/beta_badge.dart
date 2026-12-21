@@ -29,7 +29,7 @@ class BetaBadge extends StatelessWidget {
           fontFamily: AppTheme.sansFontFamily,
           fontSize: fontSize,
           height: 1.25,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w500,
           letterSpacing: 0.2,
           color: cs.primary,
         ),

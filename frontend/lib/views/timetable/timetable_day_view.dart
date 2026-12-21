@@ -433,7 +433,7 @@ class _CourseCard extends StatelessWidget {
                 );
                 final timeStyle = theme.textTheme.titleSmall?.copyWith(
                   fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w500,
                   height: 1.15,
                   color: isNow ? scheme.primary : scheme.onSurface,
                 );
@@ -467,7 +467,7 @@ class _CourseCard extends StatelessWidget {
                                 Text(
                                   formatHm(startTime),
                                   style: theme.textTheme.titleSmall?.copyWith(
-                                    fontWeight: FontWeight.w700,
+                                    fontWeight: FontWeight.w500,
                                     color: isNow ? scheme.primary : scheme.onSurface,
                                   ),
                                 ),
@@ -503,7 +503,7 @@ class _CourseCard extends StatelessWidget {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.w700,
+                                  fontWeight: FontWeight.w500,
                                   decoration: cancelled ? TextDecoration.lineThrough : null,
                                 ),
                               ),
@@ -567,7 +567,7 @@ class _CourseCard extends StatelessWidget {
         margin: const EdgeInsets.only(left: 4),
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
         decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(6)),
-        child: Text(text, style: theme.textTheme.labelSmall?.copyWith(color: fg, fontWeight: FontWeight.w700, fontSize: 10.5, height: 1.1)),
+        child: Text(text, style: theme.textTheme.labelSmall?.copyWith(color: fg, fontWeight: FontWeight.w500, fontSize: 10.5, height: 1.1)),
       );
 }
 
@@ -607,9 +607,9 @@ class _OverlayCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      Text(formatHm(overlay.start), style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700, color: fg)),
+                      Text(formatHm(overlay.start), style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w500, color: fg)),
                       Icon(Icons.arrow_downward_rounded, size: 12, color: scheme.onSurfaceVariant),
-                      Text(formatHm(overlay.end), style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700, color: fg)),
+                      Text(formatHm(overlay.end), style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w500, color: fg)),
                     ],
                   ),
                 ),
@@ -625,7 +625,7 @@ class _OverlayCard extends StatelessWidget {
                               overlay.title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleSmall?.copyWith(color: fg, fontWeight: FontWeight.w700),
+                              style: theme.textTheme.titleSmall?.copyWith(color: fg, fontWeight: FontWeight.w500),
                             ),
                           ),
                           if (isNow)

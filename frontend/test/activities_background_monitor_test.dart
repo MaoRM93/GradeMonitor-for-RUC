@@ -7,7 +7,6 @@ import 'package:grademonitor/backend/service/activities/activity_background_moni
 import 'package:grademonitor/backend/service/activities/activity_filter.dart';
 import 'package:grademonitor/backend/service/activities/activity_models.dart';
 import 'package:grademonitor/backend/service/activities/activity_service.dart';
-import 'package:grademonitor/backend/service/activities/activity_store.dart';
 import 'package:grademonitor/backend/service/activities/activity_transport.dart';
 import 'package:grademonitor/backend/storage/feature_gates_storage.dart';
 import 'package:grademonitor/core/service/feature_gate_service.dart';

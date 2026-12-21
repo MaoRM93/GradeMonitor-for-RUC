@@ -27,6 +27,36 @@ import '../service/android_platform_service.dart';
 /// 日志级别
 enum LogLevel { debug, info, warning, error }
 
+/// 解析后的单条日志记录
+class LogEntry {
+  const LogEntry({
+    required this.timestamp,
+    required this.level,
+    required this.module,
+    required this.message,
+    required this.raw,
+  });
+
+  final String timestamp;
+  final LogLevel level;
+  final String module;
+  final String message;
+  final String raw;
+}
+
+/// 分页读取日志的返回结果
+class LogReadResult {
+  const LogReadResult({
+    required this.entries,
+    required this.hasMore,
+    required this.totalScannedBytes,
+  });
+
+  final List<LogEntry> entries;
+  final bool hasMore;
+  final int totalScannedBytes;
+}
+
 /// 获取日志目录（绝对路径）
 String _getLogDir() {
   if (Platform.isAndroid) {
@@ -89,6 +119,396 @@ class AppLogger {
 
   /// 轮转期间的缓冲上限，防止极端情况下内存堆积
   static const int _pendingLimit = 4096;
+
+  /// 详细日志自动关闭时长
+  static const Duration _verboseDuration = Duration(minutes: 30);
+
+  static bool _verboseEnabled = false;
+  static DateTime? _verboseExpiresAt;
+  static Timer? _verboseTimer;
+
+  static final Set<String> _sensitiveKeys = <String>{
+    'password',
+    'passwd',
+    'pwd',
+    'v_password',
+    'vpassword',
+    'secret',
+    'app_secret',
+    'client_secret',
+    'token',
+    'access_token',
+    'refresh_token',
+    'id_token',
+    'ticket',
+    'cookie',
+    'set-cookie',
+    'authorization',
+    'proxy-authorization',
+    'pat',
+    'api_key',
+    'apikey',
+    'session_id',
+    'sessionid',
+    'jsessionid',
+    'castgc',
+    'captcha',
+    'verify_code',
+    'vcode',
+    'webhook',
+    'webhook_url',
+    'sign',
+    'signature',
+    'phone',
+    'mobile',
+    'email',
+    'id_card',
+    'idcard',
+  };
+
+  static final List<(RegExp, String Function(Match))>
+  _redactRules = <(RegExp, String Function(Match))>[
+    // GitHub / 通用 Bearer / Basic 令牌（优先于通用 key: value，避免残留令牌值）
+    (
+      RegExp(r'\b(ghp_|github_pat_|gho_|ghs_|ghu_|ghr_)[A-Za-z0-9_]{8,}\b'),
+      (_) => '[令牌已脱敏]',
+    ),
+    (
+      RegExp(r'\bBearer\s+[A-Za-z0-9._\-+/=]{8,}\b', caseSensitive: false),
+      (_) => 'Bearer [已脱敏]',
+    ),
+    (
+      RegExp(r'\bBasic\s+[A-Za-z0-9._\-+/=]{8,}\b', caseSensitive: false),
+      (_) => 'Basic [已脱敏]',
+    ),
+    // JSON / Dart Map 引号键值（支持嵌套、空格、大小写）
+    (
+      RegExp(
+        r'''(["'])(password|passwd|pwd|v_?password|secret|app_?secret|client_?secret|token|access_?token|refresh_?token|id_?token|ticket|cookie|set-cookie|authorization|proxy-authorization|pat|api_?key|session_?id|jsessionid|castgc|captcha|verify_?code|vcode|webhook(?:_url)?|sign|signature|phone|mobile|email|id_?card)\1\s*:\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,}\]\s]+)''',
+        caseSensitive: false,
+      ),
+      (m) => '${m.group(1)}${m.group(2)}${m.group(1)}: "[已脱敏]"',
+    ),
+    // 完整 Cookie / Set-Cookie 请求头（覆盖复合分号字段，不泄露后续字段）
+    (
+      RegExp(
+        r'''\b(set-cookie|cookie)\s*(:|%3A)\s*(?:[^;\r\n"']+;\s*)*[^;\r\n"']+''',
+        caseSensitive: false,
+      ),
+      (m) => '${m.group(1)}${m.group(2)} [已脱敏]',
+    ),
+    // URL 编码或普通键值 / 请求头（key=value 或 key: value，支持含空格的非引号敏感值）
+    (
+      RegExp(
+        r'''\b(password|passwd|pwd|v_?password|secret|app_?secret|client_?secret|token|access_?token|refresh_?token|id_?token|ticket|cookie|set-cookie|authorization|proxy-authorization|pat|api_?key|session_?id|jsessionid|castgc|captcha|verify_?code|vcode|sign|signature)\s*(:=|=|:|%3D|%3A)\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;&"']+?(?=\s+[A-Za-z0-9_\-]+\s*(?::=|=|:|%3D|%3A)|[,;\r\n&"']|$))''',
+        caseSensitive: false,
+      ),
+      (m) => '${m.group(1)}${m.group(2)}[已脱敏]',
+    ),
+    // Webhook URL 路径与参数脱敏
+    (
+      RegExp(
+        r'''(https?://[^\s"'<>]+/(?:webhook|hook|bot)[^\s"'<>?]*)(\?[^\s"'<>]*)?''',
+        caseSensitive: false,
+      ),
+      (m) {
+        final uri = Uri.tryParse(m.group(1) ?? '');
+        if (uri == null) return '[Webhook已脱敏]';
+        return '${uri.scheme}://${uri.host}/[Webhook已脱敏]';
+      },
+    ),
+    // 身份证号（18 位）
+    (RegExp(r'\b\d{17}[\dXx]\b'), (_) => '[证件号已脱敏]'),
+    // 手机号（11 位中国大陆手机号）
+    (RegExp(r'(?<!\d)1[3-9]\d{9}(?!\d)'), (_) => '[手机号已脱敏]'),
+    // 邮箱
+    (
+      RegExp(
+        r'\b([A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]*@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b',
+      ),
+      (m) => '${m.group(1)}***@${m.group(2)}',
+    ),
+    // 10 位学号（形如 2024xxxxxx，仅保留末四位，避免误匹配日期时间戳或版本号）
+    (
+      RegExp(r'(?<![\d.\-:/])20\d{4}(\d{4})(?![\d.\-:/])'),
+      (m) => '******${m.group(1)}',
+    ),
+    // 账号/用户名键值（保留末四位）
+    (
+      RegExp(
+        r'''(["']?)(username|student_?id|account|xh)\1\s*(=|:|%3D|%3A)\s*(["']?)([A-Za-z0-9]{5,})\4''',
+        caseSensitive: false,
+      ),
+      (m) {
+        final q = m.group(1) ?? '';
+        final key = m.group(2) ?? '';
+        final sep = m.group(3) ?? '=';
+        final vq = m.group(4) ?? '';
+        final val = m.group(5) ?? '';
+        final masked = val.length > 4
+            ? '****${val.substring(val.length - 4)}'
+            : '****';
+        return '$q$key$q$sep$vq$masked$vq';
+      },
+    ),
+  ];
+
+  /// 结构化字段脱敏（递归处理 Map / List，避免敏感键值进入日志）。
+  static Object? redactObject(Object? value) {
+    if (value is Map) {
+      final out = <String, Object?>{};
+      value.forEach((k, v) {
+        final key = k.toString();
+        final lower = key.toLowerCase();
+        if (_sensitiveKeys.contains(lower)) {
+          out[key] = '[已脱敏]';
+        } else if (lower == 'username' ||
+            lower == 'student_id' ||
+            lower == 'studentid' ||
+            lower == 'account' ||
+            lower == 'xh') {
+          final s = v?.toString() ?? '';
+          out[key] = s.length > 4 ? '****${s.substring(s.length - 4)}' : '****';
+        } else {
+          out[key] = redactObject(v);
+        }
+      });
+      return out;
+    }
+    if (value is List) {
+      return value.map(redactObject).toList();
+    }
+    if (value is String) {
+      return redactSensitive(value);
+    }
+    return value;
+  }
+
+  /// 对日志文本进行脱敏处理，避免泄露凭据或个人敏感信息。
+  static String redactSensitive(String input) {
+    if (input.isEmpty) return input;
+    var out = input;
+    for (final (pattern, replacer) in _redactRules) {
+      out = out.replaceAllMapped(pattern, replacer);
+    }
+    return out;
+  }
+
+  /// 当前是否开启了详细日志。
+  static bool get isVerboseEnabled {
+    if (!_verboseEnabled) return false;
+    final expires = _verboseExpiresAt;
+    if (expires != null && DateTime.now().isAfter(expires)) {
+      setVerboseEnabled(false);
+      return false;
+    }
+    return true;
+  }
+
+  /// 开启或关闭详细日志。开启后 30 分钟自动关闭。
+  static void setVerboseEnabled(bool enabled) {
+    _verboseTimer?.cancel();
+    _verboseTimer = null;
+    _verboseEnabled = enabled;
+    if (enabled) {
+      _verboseExpiresAt = DateTime.now().add(_verboseDuration);
+      _verboseTimer = Timer(_verboseDuration, () {
+        _verboseEnabled = false;
+        _verboseExpiresAt = null;
+        _verboseTimer = null;
+      });
+    } else {
+      _verboseExpiresAt = null;
+    }
+  }
+
+  /// 获取当前日志文件路径（未初始化时返回 null）。
+  static String? get currentLogFilePath => _instance?._file?.path;
+
+  /// 获取当前日志文件总字节数（含 .1 备份）。
+  static Future<int> getTotalLogBytes() async {
+    final file = _instance?._file;
+    if (file == null) return 0;
+    var total = 0;
+    try {
+      if (await file.exists()) total += await file.length();
+      final backup = File('${file.path}.1');
+      if (await backup.exists()) total += await backup.length();
+    } catch (_) {}
+    return total;
+  }
+
+  /// 清空当前及备份日志文件。
+  static Future<void> clearLogs() async {
+    final core = _instance;
+    if (core == null) return;
+    final done = Completer<void>();
+    core._enqueue(() async {
+      try {
+        final file = core._file;
+        final raf = core._raf;
+        if (raf != null) {
+          await raf.truncate(0);
+          await raf.setPosition(0);
+          core._position = 0;
+        } else if (file != null && await file.exists()) {
+          await file.writeAsBytes(const <int>[], mode: FileMode.write);
+        }
+        if (file != null) {
+          final backup = File('${file.path}.1');
+          if (await backup.exists()) {
+            await backup.delete();
+          }
+        }
+      } finally {
+        if (!done.isCompleted) done.complete();
+      }
+    });
+    await done.future;
+  }
+
+  /// 从文件尾部按页读取并解析脱敏后的日志条目，避免一次性载入整文件。
+  static Future<LogReadResult> readRecentEntries({
+    int limit = 100,
+    int offset = 0,
+    LogLevel? minLevel,
+    String? module,
+    String? keyword,
+  }) async {
+    final file = _instance?._file;
+    if (file == null || !await file.exists()) {
+      return const LogReadResult(
+        entries: <LogEntry>[],
+        hasMore: false,
+        totalScannedBytes: 0,
+      );
+    }
+
+    const int chunkBytes = 64 * 1024;
+    const int maxScanBytes = 2 * 1024 * 1024;
+    final targetCount = offset + limit + 1;
+    final matched = <LogEntry>[];
+    final lowerKeyword = keyword?.trim().toLowerCase() ?? '';
+    final lowerModule = module?.trim().toLowerCase() ?? '';
+
+    RandomAccessFile? raf;
+    var scanned = 0;
+    try {
+      raf = await file.open(mode: FileMode.read);
+      var endPos = await raf.length();
+      var carry = '';
+
+      while (endPos > 0 &&
+          matched.length < targetCount &&
+          scanned < maxScanBytes) {
+        final readSize = endPos >= chunkBytes ? chunkBytes : endPos;
+        final startPos = endPos - readSize;
+        await raf.setPosition(startPos);
+        final bytes = await raf.read(readSize);
+        scanned += bytes.length;
+        endPos = startPos;
+
+        final text = utf8.decode(bytes, allowMalformed: true) + carry;
+        final lines = text.split('\n');
+        carry = startPos > 0 ? lines.removeAt(0) : '';
+
+        for (var i = lines.length - 1; i >= 0; i--) {
+          final raw = lines[i].trimRight();
+          if (raw.isEmpty) continue;
+          final entry = _parseLine(raw);
+          if (minLevel != null && entry.level.index < minLevel.index) continue;
+          if (lowerModule.isNotEmpty &&
+              !entry.module.toLowerCase().contains(lowerModule)) {
+            continue;
+          }
+          if (lowerKeyword.isNotEmpty &&
+              !entry.raw.toLowerCase().contains(lowerKeyword)) {
+            continue;
+          }
+          matched.add(entry);
+          if (matched.length >= targetCount) break;
+        }
+      }
+
+      if (carry.trim().isNotEmpty && matched.length < targetCount) {
+        final entry = _parseLine(carry.trimRight());
+        final levelOk = minLevel == null || entry.level.index >= minLevel.index;
+        final moduleOk =
+            lowerModule.isEmpty ||
+            entry.module.toLowerCase().contains(lowerModule);
+        final kwOk =
+            lowerKeyword.isEmpty ||
+            entry.raw.toLowerCase().contains(lowerKeyword);
+        if (levelOk && moduleOk && kwOk) {
+          matched.add(entry);
+        }
+      }
+    } catch (e) {
+      debugPrint('[AppLogger] 读取日志失败: $e');
+    } finally {
+      try {
+        await raf?.close();
+      } catch (_) {}
+    }
+
+    final hasMore = matched.length > offset + limit;
+    final page = offset >= matched.length
+        ? <LogEntry>[]
+        : matched.sublist(
+            offset,
+            (offset + limit) > matched.length ? matched.length : offset + limit,
+          );
+    return LogReadResult(
+      entries: page,
+      hasMore: hasMore,
+      totalScannedBytes: scanned,
+    );
+  }
+
+  /// 导出脱敏日志文本。
+  static Future<String> exportRedactedLogs({
+    int maxLines = 1000,
+    LogLevel? minLevel,
+    String? module,
+    String? keyword,
+  }) async {
+    final result = await readRecentEntries(
+      limit: maxLines,
+      offset: 0,
+      minLevel: minLevel,
+      module: module,
+      keyword: keyword,
+    );
+    return result.entries.reversed.map((e) => e.raw).join('\n');
+  }
+
+  static LogEntry _parseLine(String raw) {
+    final safeRaw = redactSensitive(raw);
+    final parts = safeRaw.split(' | ');
+    if (parts.length >= 4) {
+      final levelToken = parts[1].trim().toLowerCase();
+      final level = switch (levelToken) {
+        'debug' => LogLevel.debug,
+        'warning' => LogLevel.warning,
+        'error' => LogLevel.error,
+        _ => LogLevel.info,
+      };
+      return LogEntry(
+        timestamp: parts[0].trim(),
+        level: level,
+        module: parts[2].trim(),
+        message: parts.sublist(3).join(' | '),
+        raw: safeRaw,
+      );
+    }
+    return LogEntry(
+      timestamp: '',
+      level: LogLevel.info,
+      module: '其他',
+      message: safeRaw,
+      raw: safeRaw,
+    );
+  }
 
   final String _name;
   final LogLevel _minLevel;
@@ -195,11 +615,13 @@ class AppLogger {
   }
 
   void _log(LogLevel level, String message) {
-    if (level.index < _minLevel.index) return;
+    final effectiveMin = _verboseEnabled ? LogLevel.debug : _minLevel;
+    if (level.index < effectiveMin.index) return;
 
     final timestamp = _now();
     final levelStr = level.name.toUpperCase().padRight(7);
-    final line = '$timestamp | $levelStr | $_name | $message';
+    final safeMessage = redactSensitive(message);
+    final line = '$timestamp | $levelStr | $_name | $safeMessage';
 
     // 控制台输出
     if (level == LogLevel.error) {

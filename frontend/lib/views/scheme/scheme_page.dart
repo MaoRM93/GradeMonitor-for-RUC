@@ -250,7 +250,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
                   '方案计算',
                   style: TextStyle(
                     fontSize: compact ? 26 : 28,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w500,
                     color: colorScheme.onSurface,
                   ),
                 ),
@@ -343,7 +343,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
             '方案',
             style: TextStyle(
               fontSize: 14,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w500,
               color: cs.onSurface.withValues(alpha: .85),
             ),
           ),
@@ -398,7 +398,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 15,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
                   color: cs.onSurface.withValues(alpha: selected ? .95 : .8),
                 ),
               ),
@@ -431,7 +431,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
                 '核心绩',
                 style: TextStyle(
                   fontSize: 14,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w500,
                   color: cs.onSurface.withValues(alpha: .85),
                 ),
               ),
@@ -447,7 +447,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
                   _coreCustom ? '自定义' : '自动计算',
                   style: TextStyle(
                     fontSize: 11,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                     color: _coreCustom ? AppTheme.warning : AppTheme.success,
                   ),
                 ),
@@ -500,7 +500,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
               value.isEmpty ? '自动计算中…' : value,
               style: TextStyle(
                 fontSize: 16,
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w500,
                 color: value.isEmpty
                     ? cs.onSurface.withValues(alpha: .35)
                     : cs.onSurface,
@@ -526,7 +526,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
       maxLength: 8,
       style: TextStyle(
         fontSize: 16,
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w500,
         color: cs.onSurface,
       ),
       decoration: InputDecoration(
@@ -644,7 +644,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
       maxLength: 4,
       style: TextStyle(
         fontSize: 16,
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w500,
         color: cs.onSurface,
       ),
       decoration: InputDecoration(
@@ -674,7 +674,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
             isAcademic ? '学术科研能力' : '素质拓展能力',
             style: TextStyle(
               fontSize: 14,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               color: cs.onSurface.withValues(alpha: enabled ? .85 : .4),
             ),
           ),
@@ -734,7 +734,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
             _formatGpa(result),
             style: TextStyle(
               fontSize: compact ? 36 : 40,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w500,
               color: cs.primary,
               height: 1.1,
             ),
@@ -744,7 +744,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
             '--',
             style: TextStyle(
               fontSize: compact ? 36 : 40,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w500,
               color: cs.onSurface.withValues(alpha: .2),
               height: 1.1,
             ),
@@ -762,7 +762,7 @@ class _SchemePageState extends ConsumerState<SchemePage> {
               '计算结果',
               style: TextStyle(
                 fontSize: 14,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w500,
                 color: cs.onSurface.withValues(alpha: .85),
               ),
             ),

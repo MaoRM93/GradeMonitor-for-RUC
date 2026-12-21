@@ -1,9 +1,9 @@
+import '../../widgets/collapsing_top_bar.dart';
 import '../../widgets/secondary_app_bar.dart';
 import '../../backend/auth/login_manager.dart' show TeachingAuth, AuthState;
 import '../../backend/service/schedule/schedule_coordinator.dart';
 import '../../backend/service/schedule/schedule_widget_bridge.dart';
 import '../../backend/service/schedule/unified_schedule_service.dart';
-import '../../backend/storage/feature_gates_storage.dart';
 import '../../backend/storage/app_prefs_storage.dart';
 import '../../backend/storage/settings_storage.dart';
 import 'dart:async';
@@ -28,7 +28,7 @@ import '../../core/service/session_service.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../widgets/android_keep_alive_guide.dart';
 import '../../widgets/feature_gate.dart';
-import '../../widgets/expressive_switch.dart';
+import '../../widgets/settings/settings_components.dart';
 import '../../core/logger/app_logger.dart';
 import '../../core/service/update_installer.dart';
 import '../../core/service/update_service.dart';
@@ -44,8 +44,6 @@ import '../navigation/developer_login_dialog.dart';
 import '../forwarders/notification_forwarders_page.dart';
 import 'developer_options.dart';
 import 'settings_banner_background.dart';
-import '../oobe/oobe_screen.dart';
-import '../oobe/testing/oobe_test_controller.dart';
 
 /// 系统设置页面（所有开关即时生效）
 class SettingsPage extends ConsumerStatefulWidget {
@@ -93,7 +91,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   bool _loaded = false;
   bool _checkingAuth = false;
 
-  bool _classicOverview = false;
   bool _showVacationSemesters = false;
   bool _checkBetaUpdates = false;
   final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
@@ -149,34 +146,61 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
   // 移动端五连击版本号解锁开发者选项
   int _mobileVersionTaps = 0;
-  DateTime _lastMobileVersionTap = DateTime.now();
+  DateTime _lastMobileVersionTap = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _devDialogOpen = false;
+  late final TapGestureRecognizer _versionTapRecognizer;
+  late final TapGestureRecognizer _githubTapRecognizer;
 
-  void _onMobileVersionTap() {
-    if (_developerEnabled) return;
+  void _openDeveloperOptionsPage() {
+    _openSubPage(
+      title: '开发者选项',
+      builder: (_) => _developerEnabled
+          ? const DeveloperOptions()
+          : const SizedBox.shrink(),
+    );
+  }
+
+  Future<void> _onMobileVersionTap() async {
     final now = DateTime.now();
-    if (now.difference(_lastMobileVersionTap).inMilliseconds > 1000) {
+    if (now.difference(_lastMobileVersionTap).inMilliseconds > 1500) {
       _mobileVersionTaps = 0;
     }
     _lastMobileVersionTap = now;
     _mobileVersionTaps++;
-    if (_mobileVersionTaps >= 5) {
-      _mobileVersionTaps = 0;
-      showDialog<void>(
+    if (_mobileVersionTaps >= 3 && _mobileVersionTaps < 5) {
+      ToastHost().show('再点击 ${5 - _mobileVersionTaps} 次');
+    }
+    if (_mobileVersionTaps < 5) return;
+    _mobileVersionTaps = 0;
+    if (_developerEnabled) {
+      _openDeveloperOptionsPage();
+      return;
+    }
+    if (_devDialogOpen || !mounted) return;
+    _devDialogOpen = true;
+    bool? unlocked;
+    try {
+      unlocked = await showDialog<bool>(
         context: context,
         builder: (_) => DeveloperLoginDialog(api: ApiClient()),
       );
+    } finally {
+      _devDialogOpen = false;
+    }
+    if (unlocked == true && mounted && _developerEnabled) {
+      _openDeveloperOptionsPage();
     }
   }
 
   @override
   void initState() {
     super.initState();
+    _versionTapRecognizer = TapGestureRecognizer()..onTap = _onMobileVersionTap;
+    _githubTapRecognizer = TapGestureRecognizer()
+      ..onTap = () => UpdateService().openInBrowser();
     TeachingAuth.state.addListener(_onAuth);
     developerOptionsEnabled.addListener(_onDeveloperEnabled);
     FeatureGateService.instance.states.addListener(_onFeatureGatesChanged);
-    // 内部测试入口独立于真实功能开关；读取本地值，默认关闭。
-    OobeTestController.instance.addListener(_onOobeTestChanged);
-    OobeTestController.instance.load();
     Future.microtask(_loadSettings);
   }
 
@@ -184,12 +208,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     if (!mounted) return;
     setState(() {});
   }
-
-  void _onOobeTestChanged() {
-    if (mounted) setState(() {});
-  }
-
-
 
   void _onDeveloperEnabled() {
     if (mounted)
@@ -223,10 +241,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   Future<void> _loadSettings() async {
     await ref.read(settingsProvider.notifier).fetchSettings();
     if (!mounted) return;
-    _classicOverview = AppPrefsStorage.readBool(
-      AppPrefsStorage.classicOverview,
-      fallback: false,
-    );
+    if (AppPrefsStorage.readBool(AppPrefsStorage.classicOverview)) {
+      AppPrefsStorage.write(AppPrefsStorage.classicOverview, false);
+    }
     _showVacationSemesters = AppPrefsStorage.readBool(
       AppPrefsStorage.timetableShowVacationSemesters,
       fallback: false,
@@ -252,11 +269,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _endTime = end;
     _notifyMode = s.notifyMode;
     final rawSettings = SettingsStorage.loadSettings();
-    _scheduleReminderEnabled = rawSettings['schedule_reminder_enabled'] != false;
+    _scheduleReminderEnabled =
+        rawSettings['schedule_reminder_enabled'] != false;
     final rawLead = rawSettings['schedule_reminder_lead_minutes'];
     _scheduleReminderLeadMinutes =
-        (rawLead is int ? rawLead : int.tryParse('$rawLead') ?? 20)
-            .clamp(0, 1440);
+        (rawLead is int ? rawLead : int.tryParse('$rawLead') ?? 20).clamp(
+          0,
+          1440,
+        );
     _scheduleReminderCourseEnabled =
         rawSettings['schedule_reminder_course_enabled'] != false;
     _scheduleReminderLectureEnabled =
@@ -315,7 +335,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       selectedColor: scheme.secondaryContainer,
       labelStyle: TextStyle(
         color: selected ? scheme.primary : scheme.onSurface,
-        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
       ),
       onSelected: (_) => controller.setMode(mode),
     );
@@ -564,8 +584,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     await _reconcileScheduleReminders();
   }
 
-  String _formatLeadMinutes(int minutes) =>
-      minutes == 0 ? '开始时' : '$minutes分钟';
+  String _formatLeadMinutes(int minutes) => minutes == 0 ? '开始时' : '$minutes分钟';
 
   Future<void> _pickScheduleReminderLeadMinutes() async {
     const presets = <int>[0, 5, 10, 15, 20, 30, 45, 60];
@@ -703,13 +722,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     }
   }
 
-  void _onClassicOverviewChanged(bool value) {
-    AppPrefsStorage.write(AppPrefsStorage.classicOverview, value);
-    setState(() => _classicOverview = value);
-  }
-
   void _onShowVacationSemestersChanged(bool value) {
-    AppPrefsStorage.write(AppPrefsStorage.timetableShowVacationSemesters, value);
+    AppPrefsStorage.write(
+      AppPrefsStorage.timetableShowVacationSemesters,
+      value,
+    );
     setState(() => _showVacationSemesters = value);
   }
 
@@ -785,7 +802,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     TeachingAuth.state.removeListener(_onAuth);
     developerOptionsEnabled.removeListener(_onDeveloperEnabled);
     FeatureGateService.instance.states.removeListener(_onFeatureGatesChanged);
-    OobeTestController.instance.removeListener(_onOobeTestChanged);
+    _versionTapRecognizer.dispose();
+    _githubTapRecognizer.dispose();
     _subPageRev.dispose();
     super.dispose();
   }
@@ -824,7 +842,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final canPop = !(_navKey.currentState?.canPop() ?? false);
     if (canPop != _canPopHome && mounted) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) setState(() => _canPopHome = !(_navKey.currentState?.canPop() ?? false));
+        if (mounted)
+          setState(
+            () => _canPopHome = !(_navKey.currentState?.canPop() ?? false),
+          );
       });
     }
   }
@@ -856,9 +877,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         child: Navigator(
           key: _navKey,
           observers: [_SettingsNavObserver(_syncCanPopHome)],
-          onGenerateRoute: (_) => MaterialPageRoute<void>(
-            builder: _buildSettingsHome,
-          ),
+          onGenerateRoute: (_) =>
+              MaterialPageRoute<void>(builder: _buildSettingsHome),
         ),
       ),
     );
@@ -879,7 +899,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              const Positioned.fill(child: SettingsBannerBackground()),
+              const Positioned.fill(
+                child: RepaintBoundary(child: SettingsBannerBackground()),
+              ),
               Center(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(24, 16, 24, 52),
@@ -903,7 +925,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 15,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w500,
                           letterSpacing: 0.4,
                           color: colorScheme.onSurface,
                         ),
@@ -934,14 +956,35 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         minimumSize: const Size(148, 40),
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
-                      child: Text(
-                        _updateStatus == _UpdateStatus.checking
-                            ? '检查中…'
-                            : '检查更新',
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
+                      child: ValueListenableBuilder<bool>(
+                        valueListenable: UpdateService.updateAvailable,
+                        builder: (context, available, _) {
+                          const style = TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          );
+                          if (_updateStatus == _UpdateStatus.checking) {
+                            return const Text('检查中…', style: style);
+                          }
+                          if (!available) {
+                            return const Text('检查更新', style: style);
+                          }
+                          return const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              DecoratedBox(
+                                key: ValueKey('settings_update_dot'),
+                                decoration: BoxDecoration(
+                                  color: Color(0xFFFF3B30),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: SizedBox.square(dimension: 8),
+                              ),
+                              SizedBox(width: 8),
+                              Text('升级到新版本', style: style),
+                            ],
+                          );
+                        },
                       ),
                     ),
                   ),
@@ -960,175 +1003,186 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final compact = isCompactLayout(context);
     final hPad = compact ? 16.0 : 28.0;
 
-    return Scaffold(
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(hPad, compact ? 30 : 44, hPad, 32),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '设置',
-                style: TextStyle(
-                  fontSize: compact ? 26 : 28,
-                  fontWeight: FontWeight.w700,
-                  color: colorScheme.onSurface,
-                ),
+    final settingsHomeBody = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!compact) ...[
+          Text(
+            '设置',
+            style: TextStyle(
+              fontSize: 28,
+              fontWeight: FontWeight.w500,
+              color: colorScheme.onSurface,
+            ),
+          ),
+          const SizedBox(height: 18),
+        ],
+
+        // ---- ① 顶部版本与检查更新横幅 ----
+        _buildAboutHeroBanner(context, compact),
+        const SizedBox(height: 18),
+
+        if (_authMessage.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(_authMessage),
+          ),
+
+        // ---- ② Android 17 分组入口 ----
+        _SegmentedSettingsGroup(
+          children: [
+            _SettingsCategoryTile(
+              key: const ValueKey('settings_category_account'),
+              icon: Icons.person_rounded,
+              iconBg: colorScheme.primaryContainer,
+              iconFg: colorScheme.onPrimaryContainer,
+              title: '账号与登录',
+              subtitle: '学号、账号验证、退出登录',
+              onTap: () =>
+                  _openSubPage(title: '账号与登录', builder: _buildAccountSubPage),
+            ),
+            _SettingsCategoryTile(
+              key: const ValueKey('settings_category_monitor'),
+              icon: Icons.search_rounded,
+              iconBg: colorScheme.secondaryContainer,
+              iconFg: colorScheme.onSecondaryContainer,
+              title: '自动检测',
+              subtitle: '监控内容、监控时间、轮询间隔',
+              onTap: () =>
+                  _openSubPage(title: '自动检测', builder: _buildAutoDetectSubPage),
+            ),
+            _SettingsCategoryTile(
+              key: const ValueKey('settings_category_display'),
+              icon: Icons.palette_rounded,
+              iconBg: colorScheme.tertiaryContainer,
+              iconFg: colorScheme.onTertiaryContainer,
+              title: '显示设置',
+              subtitle: '主题色、深色模式',
+              onTap: () =>
+                  _openSubPage(title: '显示设置', builder: _buildDisplaySubPage),
+            ),
+            _SettingsCategoryTile(
+              key: const ValueKey('settings_category_notifications'),
+              icon: Icons.notifications_rounded,
+              iconBg: colorScheme.secondaryContainer,
+              iconFg: colorScheme.onSecondaryContainer,
+              title: '通知',
+              subtitle: '日程提醒、提前时间、成绩通知',
+              onTap: () => _openSubPage(
+                title: '通知',
+                builder: _buildNotificationsSubPage,
               ),
-              const SizedBox(height: 18),
+            ),
+            _SettingsCategoryTile(
+              key: const ValueKey('settings_category_general'),
+              icon: Icons.tune_rounded,
+              iconBg: dark ? const Color(0xFF19443D) : const Color(0xFFD7F0EB),
+              iconFg: dark ? const Color(0xFF9EE0D5) : const Color(0xFF0E5A4F),
+              title: '通用',
+              subtitle: '工作模式、权限',
+              onTap: () =>
+                  _openSubPage(title: '通用', builder: _buildGeneralSubPage),
+            ),
+            if (_developerEnabled)
+              _SettingsCategoryTile(
+                key: const ValueKey('settings_category_developer'),
+                icon: Icons.code_rounded,
+                iconBg: colorScheme.secondaryContainer,
+                iconFg: colorScheme.onSecondaryContainer,
+                title: '开发者选项',
+                subtitle: '诊断、功能模块、遥测工具',
+                onTap: _openDeveloperOptionsPage,
+              ),
+            _SettingsCategoryTile(
+              key: const ValueKey('settings_category_advanced'),
+              icon: Icons.settings_rounded,
+              iconBg: dark ? const Color(0xFF33275E) : const Color(0xFFE7E0FF),
+              iconFg: dark ? const Color(0xFFD2C4FF) : const Color(0xFF4B3799),
+              title: '高级',
+              subtitle: '讲座、寒暑假学期',
+              onTap: () =>
+                  _openSubPage(title: '高级', builder: _buildAdvancedSubPage),
+            ),
+          ],
+        ),
+        const SizedBox(height: 24),
 
-              // ---- ① 顶部版本与检查更新横幅 ----
-              _buildAboutHeroBanner(context, compact),
-              const SizedBox(height: 18),
-
-              if (_authMessage.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Text(_authMessage),
+        // ── 版本与版权 ──
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text.rich(
+              textAlign: TextAlign.left,
+              TextSpan(
+                style: TextStyle(
+                  fontSize: 11,
+                  height: 1.7,
+                  color: colorScheme.onSurface.withValues(alpha: .25),
                 ),
-
-              // ---- ② Android 17 分组入口 ----
-              _SegmentedSettingsGroup(
                 children: [
-                  _SettingsCategoryTile(
-                    key: const ValueKey('settings_category_account'),
-                    icon: Icons.person_rounded,
-                    iconBg: colorScheme.primaryContainer,
-                    iconFg: colorScheme.onPrimaryContainer,
-                    title: '账号与登录',
-                    subtitle: '学号、账号验证、退出登录',
-                    onTap: () => _openSubPage(
-                      title: '账号与登录',
-                      builder: _buildAccountSubPage,
-                    ),
+                  TextSpan(
+                    text: 'Version: $_versionDisplay\n',
+                    recognizer: _versionTapRecognizer,
                   ),
-                  _SettingsCategoryTile(
-                    key: const ValueKey('settings_category_monitor'),
-                    icon: Icons.search_rounded,
-                    iconBg: colorScheme.secondaryContainer,
-                    iconFg: colorScheme.onSecondaryContainer,
-                    title: '自动检测',
-                    subtitle: '监控内容、监控时间、轮询间隔',
-                    onTap: () => _openSubPage(
-                      title: '自动检测',
-                      builder: _buildAutoDetectSubPage,
-                    ),
+                  const TextSpan(
+                    text:
+                        'Copyright © 2024-2030 GradeMonitor. All rights reserved.\n',
                   ),
-                  _SettingsCategoryTile(
-                    key: const ValueKey('settings_category_display'),
-                    icon: Icons.palette_rounded,
-                    iconBg: colorScheme.tertiaryContainer,
-                    iconFg: colorScheme.onTertiaryContainer,
-                    title: '显示设置',
-                    subtitle: '主题色、深色模式',
-                    onTap: () => _openSubPage(
-                      title: '显示设置',
-                      builder: _buildDisplaySubPage,
+                  TextSpan(
+                    text: 'Github',
+                    style: TextStyle(
+                      color: colorScheme.primary.withValues(alpha: .5),
+                      decoration: TextDecoration.underline,
                     ),
-                  ),
-                  _SettingsCategoryTile(
-                    key: const ValueKey('settings_category_notifications'),
-                    icon: Icons.notifications_rounded,
-                    iconBg: colorScheme.secondaryContainer,
-                    iconFg: colorScheme.onSecondaryContainer,
-                    title: '通知',
-                    subtitle: '日程提醒、提前时间、成绩通知',
-                    onTap: () => _openSubPage(
-                      title: '通知',
-                      builder: _buildNotificationsSubPage,
-                    ),
-                  ),
-                  _SettingsCategoryTile(
-                    key: const ValueKey('settings_category_general'),
-                    icon: Icons.tune_rounded,
-                    iconBg: dark
-                        ? const Color(0xFF19443D)
-                        : const Color(0xFFD7F0EB),
-                    iconFg: dark
-                        ? const Color(0xFF9EE0D5)
-                        : const Color(0xFF0E5A4F),
-                    title: '通用',
-                    subtitle: '工作模式、权限',
-                    onTap: () => _openSubPage(
-                      title: '通用',
-                      builder: _buildGeneralSubPage,
-                    ),
-                  ),
-                  if (_developerEnabled)
-                    _SettingsCategoryTile(
-                      key: const ValueKey('settings_category_developer'),
-                      icon: Icons.code_rounded,
-                      iconBg: colorScheme.secondaryContainer,
-                      iconFg: colorScheme.onSecondaryContainer,
-                      title: '开发者选项',
-                      subtitle: '功能遥测、广播通知、轮询间隔',
-                      onTap: () => _openSubPage(
-                        title: '开发者选项',
-                        builder: (_) => _developerEnabled
-                            ? const DeveloperOptions()
-                            : const SizedBox.shrink(),
-                      ),
-                    ),
-                  _SettingsCategoryTile(
-                    key: const ValueKey('settings_category_advanced'),
-                    icon: Icons.settings_rounded,
-                    iconBg: dark
-                        ? const Color(0xFF33275E)
-                        : const Color(0xFFE7E0FF),
-                    iconFg: dark
-                        ? const Color(0xFFD2C4FF)
-                        : const Color(0xFF4B3799),
-                    title: '高级',
-                    subtitle: '功能开关、检测匹配',
-                    onTap: () => _openSubPage(
-                      title: '高级',
-                      builder: _buildAdvancedSubPage,
-                    ),
+                    recognizer: _githubTapRecognizer,
                   ),
                 ],
               ),
-              const SizedBox(height: 24),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+      ],
+    );
 
-              // ── 版本与版权 ──
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text.rich(
-                    textAlign: TextAlign.left,
-                    TextSpan(
-                      style: TextStyle(
-                        fontSize: 11,
-                        height: 1.7,
-                        color: colorScheme.onSurface.withValues(alpha: .25),
-                      ),
-                      children: [
-                        TextSpan(
-                          text: 'Version: $_versionDisplay\n',
-                          recognizer: TapGestureRecognizer()
-                            ..onTap = _onMobileVersionTap,
-                        ),
-                        const TextSpan(
-                          text:
-                              'Copyright © 2024-2030 GradeMonitor. All rights reserved.\n',
-                        ),
-                        TextSpan(
-                          text: 'Github',
-                          style: TextStyle(
-                            color: colorScheme.primary.withValues(alpha: .5),
-                            decoration: TextDecoration.underline,
-                          ),
-                          recognizer: TapGestureRecognizer()
-                            ..onTap = () => UpdateService().openInBrowser(),
-                        ),
-                      ],
-                    ),
-                  ),
+    if (compact) {
+      final topInset = MediaQuery.paddingOf(context).top;
+      return Scaffold(
+        body: SafeArea(
+          top: false,
+          child: CustomScrollView(
+            slivers: [
+              SliverPersistentHeader(
+                pinned: true,
+                delegate: CollapsingTopBarDelegate(
+                  title: '设置',
+                  topInset: topInset,
+                  horizontalPadding: hPad,
+                  backgroundColor: theme.scaffoldBackgroundColor,
+                  titleColor: colorScheme.onSurface,
+                  expandedHeight: 68,
+                  collapsedHeight: 48,
+                  expandedFontSize: 26,
+                  collapsedFontSize: 18,
+                  expandedBottomOffset: 8,
                 ),
               ),
-              const SizedBox(height: 16),
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 32),
+                sliver: SliverToBoxAdapter(child: settingsHomeBody),
+              ),
             ],
           ),
+        ),
+      );
+    }
+
+    return Scaffold(
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(hPad, 44, hPad, 32),
+          child: settingsHomeBody,
         ),
       ),
     );
@@ -1183,7 +1237,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   subtitle: const Text('开启系统通知和精确闹钟可减少提醒延迟'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () async {
-                    final message = await NotificationService().requestSchedulePermissions();
+                    final message = await NotificationService()
+                        .requestSchedulePermissions();
                     if (!mounted) return;
                     ToastHost().show(message);
                     await _reconcileScheduleReminders();
@@ -1281,15 +1336,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     Radio<String>(
                       value: mode,
                       groupValue: _notifyMode,
-                      onChanged: (value) =>
-                          _onNotifyModeChanged(value ?? '详细'),
+                      onChanged: (value) => _onNotifyModeChanged(value ?? '详细'),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        mode == '详细'
-                            ? '完整模式：显示课程名称、成绩与位次'
-                            : '简洁模式：仅显示有成绩或位次更新',
+                        mode == '详细' ? '完整模式：显示课程名称、成绩与位次' : '简洁模式：仅显示有成绩或位次更新',
                         style: const TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w500,
@@ -1374,11 +1426,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         _SegmentedSettingsGroup(
           children: [
             for (final mode in const [
-              (
-                'full',
-                '完整模式',
-                '程序将按照您的设置，为您开放查询、推送、分析自己学业状况的所有功能，使用不受限制。',
-              ),
+              ('full', '完整模式', '程序将按照您的设置，为您开放查询、推送、分析自己学业状况的所有功能，使用不受限制。'),
               ('view', '仅查看与管理', '为不需要随时关注的用户提供仅手动查询与分析的功能，自动查询与推送将被禁用。'),
             ])
               _WorkModeTile(
@@ -1429,10 +1477,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         ],
         if (featureEnabled(FeatureGateService.flag1060CheckUpdate)) ...[
           const SizedBox(height: 24),
-          _SectionTitle(
-            title: '检查更新',
-            icon: Icons.system_update_alt_rounded,
-          ),
+          _SectionTitle(title: '检查更新', icon: Icons.system_update_alt_rounded),
           const SizedBox(height: 12),
           _SegmentedSettingsGroup(
             children: [
@@ -1676,7 +1721,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         '主题色',
                         style: TextStyle(
                           fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w500,
                           color: colorScheme.onSurface,
                         ),
                       ),
@@ -1717,13 +1762,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                                   shape: BoxShape.circle,
                                                 ),
                                                 child:
-                                                    preset == ThemePreset.dynamic
+                                                    preset ==
+                                                        ThemePreset.dynamic
                                                     ? Icon(
-                                                        Icons.auto_awesome_rounded,
-                                                        size: selected ? 15 : 12,
+                                                        Icons
+                                                            .auto_awesome_rounded,
+                                                        size: selected
+                                                            ? 15
+                                                            : 12,
                                                         color:
-                                                            preview
-                                                                    .computeLuminance() >
+                                                            preview.computeLuminance() >
                                                                 .45
                                                             ? Colors.black
                                                             : Colors.white,
@@ -1742,8 +1790,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                             style: TextStyle(
                                               fontSize: 10.5,
                                               fontWeight: selected
-                                                  ? FontWeight.w700
-                                                  : FontWeight.w500,
+                                                  ? FontWeight.w500
+                                                  : FontWeight.w400,
                                               color: selected
                                                   ? colorScheme.primary
                                                   : colorScheme.onSurface
@@ -1779,7 +1827,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         '深色模式',
                         style: TextStyle(
                           fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w500,
                           color: colorScheme.onSurface,
                         ),
                       ),
@@ -1801,7 +1849,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ),
           ],
         ),
-
       ],
     );
   }
@@ -1811,8 +1858,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        ..._buildModuleGatesSection(),
-        const SizedBox(height: 12),
         _SegmentedSettingsGroup(
           children: [
             ValueListenableBuilder<bool>(
@@ -1826,18 +1871,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     await showVReauthDialog(ctx, ref, enabling: true);
                   } else {
                     await UnifiedAuthService.instance.disableCareer();
-                    if (mounted) await ref.read(unifiedAuthProvider.notifier).refresh();
+                    if (mounted) {
+                      await ref.read(unifiedAuthProvider.notifier).refresh();
+                    }
                   }
                 },
               ),
             ),
-            _SettingsToggleItem(
-              title: '经典概览',
-              subtitle: '首页优先显示成绩统计卡片',
-              value: _classicOverview,
-              onChanged: _onClassicOverviewChanged,
-            ),
-            if (featureEnabled(FeatureGateService.flag1116HideVacationSemesters))
+            if (featureEnabled(
+              FeatureGateService.flag1116HideVacationSemesters,
+            ))
               _SettingsToggleItem(
                 key: const ValueKey('settings_show_vacation_semesters'),
                 title: '显示寒暑假学期',
@@ -1847,96 +1890,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               ),
           ],
         ),
-        if (Platform.isAndroid &&
-            (featureEnabled(FeatureGateService.flag1090AutoGrades) ||
-                featureEnabled(FeatureGateService.flag1091AutoRank) ||
-                featureEnabled(FeatureGateService.flag1053Notification))) ...[
-          const SizedBox(height: 24),
-          _SectionTitle(
-            title: '后台保活与通知权限',
-            icon: Icons.battery_saver_outlined,
-          ),
-          const SizedBox(height: 12),
-          const AndroidKeepAliveChecklist(
-            showForegroundToggle: true,
-            showTestNotificationButton: false,
-          ),
-        ],
       ],
     );
-  }
-
-  List<Widget> _buildModuleGatesSection() {
-    final oobe = OobeTestController.instance;
-    const modules = {
-      'Flag-1103': '课表',
-      'Flag-1104': '课表变动监控',
-      'Flag-1105': '学务中心',
-      'Flag-1107': '讲座订阅提醒',
-      'Flag-1108': '活动积分',
-      'Flag-1109': '签到码识别',
-      'Flag-1111': '日程冲突检测',
-      'Flag-1112': '预计进度规划',
-    };
-    return [
-      _SectionTitle(title: '功能模块', icon: Icons.widgets_rounded),
-      const SizedBox(height: 12),
-      _SegmentedSettingsGroup(
-        children: [
-          for (final module in modules.entries)
-            if (module.key == FeatureGateService.flag1104TimetableMonitor)
-              ValueListenableBuilder<Map<String, bool>>(
-                valueListenable: FeatureGateService.instance.states,
-                builder: (context, gates, _) => _SettingsToggleItem(
-                  title: module.value,
-                  value: FeatureGatesStorage.timetableMonitorAvailable &&
-                      gates[module.key] == true,
-                  onChanged: !FeatureGatesStorage.timetableMonitorAvailable
-                      ? null
-                      : (enabled) async {
-                          try {
-                            await ref.read(apiClientProvider)
-                                .setLocalFeatureGates({module.key: enabled});
-                            await FeatureGateService.instance.ensureLoaded(force: true);
-                            if (FeatureGateService.instance.isEnabled(module.key) != enabled) {
-                              ToastHost().show('课表变动监控设置未生效');
-                            }
-                          } catch (_) {
-                            ToastHost().show('课表变动监控设置保存失败');
-                          }
-                        },
-                ),
-              )
-            else
-              _SettingsToggleItem(
-                title: module.value,
-                value: FeatureGateService.instance.isEnabled(module.key),
-                onChanged: null,
-              ),
-        ],
-      ),
-      const SizedBox(height: 16),
-      _SectionTitle(
-        key: const ValueKey('flag-oobe-test'),
-        title: 'flag-oobe-test',
-        icon: Icons.science_outlined,
-      ),
-      const SizedBox(height: 10),
-      _SegmentedSettingsGroup(children: [
-        _SettingsToggleItem(
-          key: const ValueKey('flag-oobe-test_enable'),
-          title: '启用 OOBE 测试',
-          value: oobe.isEnabled,
-          onChanged: oobe.setEnabled,
-        ),
-        _SettingsToggleItem(
-          key: const ValueKey('flag-oobe-test_immediate'),
-          title: '立即预览',
-          value: oobe.immediatePreview,
-          onChanged: oobe.isEnabled ? (_) => launchOobePreview(context: context) : null,
-        ),
-      ]),
-    ];
   }
 }
 
@@ -1944,87 +1899,14 @@ class _SettingsNavObserver extends NavigatorObserver {
   _SettingsNavObserver(this.onChanged);
   final VoidCallback onChanged;
   @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) => onChanged();
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      onChanged();
   @override
-  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) => onChanged();
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      onChanged();
 }
 
-/// Android 17 风格设置分类行：圆形图标底 + 标题副标题 + 右侧箭头。
-class _SettingsCategoryTile extends StatelessWidget {
-  const _SettingsCategoryTile({
-    super.key,
-    required this.icon,
-    required this.iconBg,
-    required this.iconFg,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final Color iconBg;
-  final Color iconFg;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: iconBg,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(icon, size: 20, color: iconFg),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w600,
-                      color: colorScheme.onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Icon(
-              Icons.chevron_right_rounded,
-              size: 20,
-              color: colorScheme.onSurfaceVariant.withValues(alpha: .65),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
+typedef _SettingsCategoryTile = SettingsCategoryTile;
 
 /// 设置子页面共用带模糊背景的标题栏。
 class _SettingsSubPageScaffold extends StatelessWidget {
@@ -2049,7 +1931,12 @@ class _SettingsSubPageScaffold extends StatelessWidget {
         builder: (bodyContext, _, _) {
           final safe = MediaQuery.paddingOf(bodyContext);
           return SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(hPad, safe.top + 12, hPad, safe.bottom + 32),
+            padding: EdgeInsets.fromLTRB(
+              hPad,
+              safe.top + 12,
+              hPad,
+              safe.bottom + 32,
+            ),
             child: contentBuilder(bodyContext),
           );
         },
@@ -2131,7 +2018,7 @@ class _PreReleaseDialog extends StatelessWidget {
                 '您可能正在使用未发行的版本',
                 style: TextStyle(
                   fontSize: 21,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: FontWeight.w500,
                   height: 1.25,
                   color: danger,
                 ),
@@ -2154,11 +2041,7 @@ class _PreReleaseDialog extends StatelessWidget {
                   children: [
                     _kvRow('当前版本号', current.isEmpty ? '未知' : current, danger),
                     const SizedBox(height: 6),
-                    _kvRow(
-                      '最新正式版本',
-                      latest.isEmpty ? '未知' : latest,
-                      danger,
-                    ),
+                    _kvRow('最新正式版本', latest.isEmpty ? '未知' : latest, danger),
                   ],
                 ),
               ),
@@ -2206,7 +2089,7 @@ class _PreReleaseDialog extends StatelessWidget {
             label,
             style: TextStyle(
               fontSize: 12.5,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               color: color.withValues(alpha: .85),
             ),
           ),
@@ -2216,7 +2099,7 @@ class _PreReleaseDialog extends StatelessWidget {
             value,
             style: TextStyle(
               fontSize: 12.5,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w500,
               color: color,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
@@ -2242,6 +2125,7 @@ class _UpdateInfoDialog extends StatefulWidget {
 
 enum _DownloadPhase {
   idle,
+  paused,
   downloading,
   done,
   preparing,
@@ -2258,6 +2142,28 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
   );
 
   _DownloadPhase _phase = _DownloadPhase.idle;
+  UpdateDownload _download = UpdateDownload();
+
+  @override
+  void dispose() {
+    if (_phase == _DownloadPhase.downloading) _download.pause();
+    super.dispose();
+  }
+
+  void _cancelDownload() {
+    final active = _phase == _DownloadPhase.downloading;
+    _download.cancel();
+    if (!active) _resetDownload();
+  }
+
+  void _resetDownload() {
+    setState(() {
+      _download = UpdateDownload();
+      _phase = _DownloadPhase.idle;
+      _progress = 0;
+    });
+  }
+
   double _progress = 0; // 0..1
   DateTime? _lastProgressUpdateAt;
   double _lastRenderedProgress = 0;
@@ -2298,16 +2204,17 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
       return;
     }
     setState(() {
+      if (_phase != _DownloadPhase.paused) _progress = 0;
       _phase = _DownloadPhase.downloading;
       _errorText = '';
       _verifyFailed = false;
-      _progress = 0;
       _lastProgressUpdateAt = null;
       _lastRenderedProgress = 0;
     });
     try {
       final path = await UpdateService().downloadRelease(
         _asset,
+        task: _download,
         onProgress: (received, total) {
           if (!mounted) return;
           final progress = total > 0 ? received / total : 0.0;
@@ -2333,6 +2240,14 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
       });
     } catch (e) {
       if (!mounted) return;
+      if (_download.cancelled) {
+        _resetDownload();
+        return;
+      }
+      if (_download.paused) {
+        setState(() => _phase = _DownloadPhase.paused);
+        return;
+      }
       setState(() {
         _phase = _DownloadPhase.failed;
         _errorText = e.toString().replaceFirst('Exception: ', '');
@@ -2456,6 +2371,10 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
   @override
   Widget build(BuildContext context) {
     final compact = isCompactLayout(context);
+    final bytes = _asset?.size ?? 0;
+    final sizeLabel = bytes > 0
+        ? '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB'
+        : '未知';
     final maxNotesHeight = compact
         ? (MediaQuery.sizeOf(context).height * 0.52).clamp(260.0, 520.0)
         : 320.0;
@@ -2466,7 +2385,10 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
       titlePadding: compact ? const EdgeInsets.fromLTRB(20, 20, 20, 10) : null,
       contentPadding: compact ? const EdgeInsets.fromLTRB(20, 6, 20, 16) : null,
       actionsPadding: compact ? const EdgeInsets.fromLTRB(20, 0, 20, 16) : null,
-      title: const Text('发现新版本'),
+      title: const Text(
+        '发现新版本',
+        style: TextStyle(fontSize: 21, fontWeight: FontWeight.w500),
+      ),
       content: SizedBox(
         width: compact ? double.maxFinite : null,
         child: ConstrainedBox(
@@ -2476,19 +2398,22 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '新版本 ${widget.result.latestVersion} 已发布，'
-                '当前版本 $_versionDisplay。',
+                '当前版本：$_versionDisplay\n'
+                '新版本：${widget.result.latestVersion}\n'
+                '更新包大小：$sizeLabel',
                 style: const TextStyle(fontSize: 14, height: 1.5),
               ),
               if (!_notesEmpty) ...[
                 const SizedBox(height: 12),
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: maxNotesHeight),
-                  child: SingleChildScrollView(
-                    child: MarkdownBody(
-                      data: _notesText,
-                      softLineBreak: true,
-                      styleSheet: _mdStyle(context),
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: maxNotesHeight),
+                    child: SingleChildScrollView(
+                      child: MarkdownBody(
+                        data: _notesText,
+                        softLineBreak: true,
+                        styleSheet: _mdStyle(context),
+                      ),
                     ),
                   ),
                 ),
@@ -2499,34 +2424,51 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
         ),
       ),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('稍后再说'),
-        ),
-        // 本平台无安装包时，浏览器是唯一途径；有安装包时降为次按钮
-        TextButton(
-          onPressed: () {
-            UpdateService().openInBrowser(
-              '${UpdateService.repoUrl}/releases/latest',
-            );
-          },
-          child: const Text('前往下载页'),
-        ),
-        if (_asset != null)
+        if (_phase == _DownloadPhase.downloading ||
+            _phase == _DownloadPhase.paused) ...[
+          TextButton(onPressed: _cancelDownload, child: const Text('取消下载')),
           FilledButton.icon(
-            onPressed: _busy ? null : _onPrimary,
-            icon:
-                _phase == _DownloadPhase.downloading ||
-                    _phase == _DownloadPhase.preparing ||
-                    _phase == _DownloadPhase.installing
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : Icon(_switchIcon(), size: 18),
-            label: Text(_primaryLabel()),
+            onPressed: _phase == _DownloadPhase.paused
+                ? _startDownload
+                : _download.pause,
+            icon: Icon(
+              _phase == _DownloadPhase.paused
+                  ? Icons.play_arrow_rounded
+                  : Icons.pause_rounded,
+              size: 18,
+            ),
+            label: Text(_phase == _DownloadPhase.paused ? '继续下载' : '暂停下载'),
           ),
+        ] else ...[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('稍后再说'),
+          ),
+          // 本平台无安装包时，浏览器是唯一途径；有安装包时降为次按钮
+          TextButton(
+            onPressed: () {
+              UpdateService().openInBrowser(
+                '${UpdateService.repoUrl}/releases/latest',
+              );
+            },
+            child: const Text('前往下载页'),
+          ),
+          if (_asset != null)
+            FilledButton.icon(
+              onPressed: _busy ? null : _onPrimary,
+              icon:
+                  _phase == _DownloadPhase.downloading ||
+                      _phase == _DownloadPhase.preparing ||
+                      _phase == _DownloadPhase.installing
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(_switchIcon(), size: 18),
+              label: Text(_primaryLabel()),
+            ),
+        ],
       ],
     );
   }
@@ -2546,6 +2488,8 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
 
   String _primaryLabel() {
     switch (_phase) {
+      case _DownloadPhase.paused:
+        return '继续下载';
       case _DownloadPhase.downloading:
         return '正在下载…';
       case _DownloadPhase.done:
@@ -2567,6 +2511,7 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
   Future<void> _onPrimary() async {
     switch (_phase) {
       case _DownloadPhase.idle:
+      case _DownloadPhase.paused:
       case _DownloadPhase.failed:
         await _startDownload();
       case _DownloadPhase.done:
@@ -2591,9 +2536,6 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
     final cs = Theme.of(context).colorScheme;
     final asset = _asset;
     final nameLabel = asset?.name ?? '';
-    final assetSizeMb = asset != null && asset.size > 0
-        ? '（约 ${(asset.size / 1024 / 1024).toStringAsFixed(1)} MB）'
-        : '';
     final sub = TextStyle(
       fontSize: 12.5,
       height: 1.5,
@@ -2607,34 +2549,23 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
     }
     switch (_phase) {
       case _DownloadPhase.idle:
-        return [
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Icon(
-                Icons.save_alt_rounded,
-                size: 14,
-                color: cs.onSurface.withValues(alpha: .45),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  Platform.isAndroid
-                      ? '将直接下载 $nameLabel$assetSizeMb 并在验签后拉起系统安装'
-                      : '将直接下载 $nameLabel$assetSizeMb 到系统的“下载”文件夹',
-                  style: sub,
-                ),
-              ),
-            ],
-          ),
-        ];
+        return const [];
+      case _DownloadPhase.paused:
       case _DownloadPhase.downloading:
         return [
           const SizedBox(height: 14),
-          LinearProgressIndicator(value: _progress > 0 ? _progress : null),
+          LinearProgressIndicator(
+            value: _phase == _DownloadPhase.paused || _progress > 0
+                ? _progress
+                : null,
+          ),
           const SizedBox(height: 6),
           Text(
-            _progress > 0 ? '${(_progress * 100).toStringAsFixed(0)}%' : '连接中…',
+            _phase == _DownloadPhase.paused
+                ? '已暂停 · ${(_progress * 100).toStringAsFixed(0)}%'
+                : _progress > 0
+                ? '${(_progress * 100).toStringAsFixed(0)}%'
+                : '连接中…',
             style: sub,
           ),
         ];
@@ -2840,10 +2771,10 @@ class _UpToDateDialog extends StatelessWidget {
 MarkdownStyleSheet _buildUpdateMarkdownStyle(BuildContext context) {
   final cs = Theme.of(context).colorScheme;
   final on = cs.onSurface;
-  TextStyle base(String? weight) => TextStyle(
+  TextStyle base(FontWeight? weight) => TextStyle(
     fontSize: 12.5,
     height: 1.55,
-    fontWeight: weight == null ? FontWeight.w400 : FontWeight.w700,
+    fontWeight: weight ?? FontWeight.w400,
     color: on.withValues(alpha: .78),
   );
   return MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
@@ -2853,13 +2784,13 @@ MarkdownStyleSheet _buildUpdateMarkdownStyle(BuildContext context) {
       decoration: TextDecoration.underline,
     ),
     p: base(null),
-    h1: base('700').copyWith(fontSize: 18, color: on, height: 1.4),
-    h2: base('700').copyWith(fontSize: 16, color: on, height: 1.4),
-    h3: base('700').copyWith(fontSize: 14.5, color: on, height: 1.4),
-    h4: base('700').copyWith(fontSize: 13.5, color: on),
-    h5: base('700').copyWith(fontSize: 13, color: on),
-    h6: base('700').copyWith(fontSize: 12.5, color: on),
-    strong: base('700').copyWith(color: on),
+    h1: base(FontWeight.w500).copyWith(fontSize: 18, color: on, height: 1.4),
+    h2: base(FontWeight.w500).copyWith(fontSize: 16, color: on, height: 1.4),
+    h3: base(null).copyWith(fontSize: 14.5, color: on, height: 1.4),
+    h4: base(FontWeight.w500).copyWith(fontSize: 13.5, color: on),
+    h5: base(FontWeight.w500).copyWith(fontSize: 13, color: on),
+    h6: base(FontWeight.w500).copyWith(fontSize: 12.5, color: on),
+    strong: base(FontWeight.w500).copyWith(color: on),
     em: base(null).copyWith(fontStyle: FontStyle.italic),
     listBullet: base(null),
     blockSpacing: 8,
@@ -2893,77 +2824,10 @@ enum _UpdateStatus { idle, checking, upToDate, hasUpdate, failed }
 ///
 /// 不用描边或阴影切割内容，而用较深的表面色与 24px 外圆角建立层级；
 /// 分区之间的留白负责说明它们属于不同的功能组。
-class _SettingsGroup extends StatelessWidget {
-  const _SettingsGroup({
-    required this.child,
-    this.padding = const EdgeInsets.all(20),
-  });
-
-  final Widget child;
-  final EdgeInsetsGeometry padding;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        color: AppShape.groupFill(scheme),
-        borderRadius: AppShape.outer,
-      ),
-      child: child,
-    );
-  }
-}
+typedef _SettingsGroup = SettingsGroup;
 
 /// Expressive 分段列表：项目彼此独立，以 2dp 页面底色间隙代替分割线。
-class _SegmentedSettingsGroup extends StatelessWidget {
-  const _SegmentedSettingsGroup({required this.children});
-
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    final items = children.where((child) => child is! SizedBox).toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (var index = 0; index < items.length; index++) ...[
-          _SegmentedSettingsItem(
-            first: index == 0,
-            last: index == items.length - 1,
-            child: items[index],
-          ),
-          if (index != items.length - 1)
-            const SizedBox(height: AppShape.gapInner),
-        ],
-      ],
-    );
-  }
-}
-
-class _SegmentedSettingsItem extends StatelessWidget {
-  const _SegmentedSettingsItem({
-    required this.first,
-    required this.last,
-    required this.child,
-  });
-
-  final bool first;
-  final bool last;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final radius = AppShape.segmented(first: first, last: last);
-    return Material(
-      color: AppShape.groupFill(Theme.of(context).colorScheme),
-      borderRadius: radius,
-      clipBehavior: Clip.antiAlias,
-      child: child,
-    );
-  }
-}
+typedef _SegmentedSettingsGroup = SegmentedSettingsGroup;
 
 /// 工作模式选项：与登录入口同款单选卡（标题 + 说明 + 左侧单选圈）
 class _WorkModeTile extends StatelessWidget {
@@ -2988,9 +2852,7 @@ class _WorkModeTile extends StatelessWidget {
         duration: const Duration(milliseconds: 160),
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
         decoration: BoxDecoration(
-          color: selected
-              ? scheme.secondaryContainer
-              : Colors.transparent,
+          color: selected ? scheme.secondaryContainer : Colors.transparent,
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -3017,7 +2879,7 @@ class _WorkModeTile extends StatelessWidget {
                     title,
                     style: const TextStyle(
                       fontSize: 15,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -3039,69 +2901,7 @@ class _WorkModeTile extends StatelessWidget {
   }
 }
 
-class _SettingsToggleItem extends StatelessWidget {
-  const _SettingsToggleItem({
-    super.key,
-    required this.title,
-    required this.value,
-    required this.onChanged,
-    this.subtitle,
-  });
-
-  final String title;
-  final String? subtitle;
-  final bool value;
-  final ValueChanged<bool>? onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textHeight =
-        (DefaultTextStyle.of(context).style.fontSize ?? 14) * 2.15;
-    return InkWell(
-      onTap: onChanged == null ? null : () => onChanged!(!value),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  if (subtitle != null) ...[
-                    const SizedBox(height: 3),
-                    Text(
-                      subtitle!,
-                      style: TextStyle(
-                        fontSize: 11,
-                        height: 1.45,
-                        color: scheme.onSurface.withValues(alpha: .5),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(width: 16),
-            ExpressiveSwitch(
-              value: value,
-              onChanged: onChanged,
-              height: textHeight,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
+typedef _SettingsToggleItem = SettingsToggleItem;
 
 /// 时间选择卡片：左上小标题、下方大号时间、右下角展开箭头。
 /// 只靠底色与圆角成形，不画任何边框/分割线。
@@ -3150,7 +2950,7 @@ class _TimeFieldCard extends StatelessWidget {
                         value,
                         style: TextStyle(
                           fontSize: 26,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w500,
                           height: 1.1,
                           letterSpacing: -.5,
                           color: colorScheme.onSurface,
@@ -3173,32 +2973,7 @@ class _TimeFieldCard extends StatelessWidget {
   }
 }
 
-/// 分区标题
-class _SectionTitle extends StatelessWidget {
-  final String title;
-  final IconData icon;
-
-  const _SectionTitle({super.key, required this.title, required this.icon});
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Row(
-      children: [
-        Icon(icon, size: 20, color: colorScheme.primary),
-        const SizedBox(width: 10),
-        Text(
-          title,
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w700,
-            color: colorScheme.onSurface,
-          ),
-        ),
-      ],
-    );
-  }
-}
+typedef _SectionTitle = SettingsSectionTitle;
 
 /// 时间选择弹窗中文文案（项目未引入 flutter_localizations，
 /// 这里在 showTimePicker 的 builder 里局部覆盖 Material 默认英文文案）
@@ -3272,7 +3047,6 @@ class _UnifiedAccountSettings extends ConsumerStatefulWidget {
 
 class _UnifiedAccountSettingsState
     extends ConsumerState<_UnifiedAccountSettings> {
-
   @override
   void initState() {
     super.initState();
@@ -3294,7 +3068,6 @@ class _UnifiedAccountSettingsState
     if (view.offline) return const Color(0xFFD97706);
     return scheme.onSurfaceVariant;
   }
-
 
   @override
   Widget build(BuildContext context) {
@@ -3321,7 +3094,9 @@ class _UnifiedAccountSettingsState
 
     final expiredPlatforms = [
       if (my.needsAttention || my.state == 'signedOut') '数智',
-      if (UnifiedAuthService.instance.careerEnabled.value && (v.needsAttention || v.state == 'signedOut')) '微',
+      if (UnifiedAuthService.instance.careerEnabled.value &&
+          (v.needsAttention || v.state == 'signedOut'))
+        '微',
     ].join('、');
     final careerLabel = view.careerAuthorized
         ? '已授权'
@@ -3368,7 +3143,7 @@ class _UnifiedAccountSettingsState
                       maxLines: 1,
                       style: TextStyle(
                         fontSize: 16,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w500,
                         letterSpacing: .5,
                         color: scheme.onSurface,
                       ),
@@ -3395,20 +3170,24 @@ class _UnifiedAccountSettingsState
               actionLabel: my.authenticated || my.needsAttention
                   ? '重新验证'
                   : '去登录',
-              onAction: () => requestAuthDeepLink(const AuthDeepLinkTarget(route:'reauth')),
+              onAction: () => requestAuthDeepLink(
+                const AuthDeepLinkTarget(route: 'reauth'),
+              ),
             ),
-            if (UnifiedAuthService.instance.careerEnabled.value) _AccountStatusRow(
-              key: const ValueKey('settings_account_v'),
-              title: '微',
-              stateText: v.offline ? '登录状态待确认' : v.label,
-              stateColor: _stateColor(scheme, v),
-              subtitle: v.errorMessage,
-              details: [('职业规划平台', careerLabel)],
-              actionLabel: v.authenticated || v.needsAttention || v.sessionSaved
-                  ? '重新验证'
-                  : '去登录',
-              onAction: () => showVReauthDialog(context, ref),
-            ),
+            if (UnifiedAuthService.instance.careerEnabled.value)
+              _AccountStatusRow(
+                key: const ValueKey('settings_account_v'),
+                title: '微',
+                stateText: v.offline ? '登录状态待确认' : v.label,
+                stateColor: _stateColor(scheme, v),
+                subtitle: v.errorMessage,
+                details: [('职业规划平台', careerLabel)],
+                actionLabel:
+                    v.authenticated || v.needsAttention || v.sessionSaved
+                    ? '重新验证'
+                    : '去登录',
+                onAction: () => showVReauthDialog(context, ref),
+              ),
             if (!view.secureStorageAvailable)
               const _SettingsNoteRow(
                 icon: Icons.warning_amber_rounded,
@@ -3499,7 +3278,7 @@ class _AccountStatusRow extends StatelessWidget {
                     title,
                     style: TextStyle(
                       fontSize: 14,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                       color: scheme.onSurface,
                     ),
                   ),
@@ -3570,7 +3349,7 @@ class _AccountStatusRow extends StatelessWidget {
                     actionLabel,
                     style: const TextStyle(
                       fontSize: 13,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
                 ),

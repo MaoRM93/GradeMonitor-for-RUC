@@ -128,10 +128,19 @@ class DataCleanupService {
       SettingsStorage.forgetTemporary();
       return true;
     });
-    await runStep('session_store', () => SessionStore.clearSessionAsync());
+    await runStep(
+      'session_store',
+      () => SessionStore.clearSessionAsync(
+        reason: CredentialClearReason.dataCleanup,
+        source: 'DataCleanupService.clearAllData',
+      ),
+    );
     await runStep(
       'credentials_password',
-      () => CredentialsStorage.clearPasswordAsync(),
+      () => CredentialsStorage.clearPasswordAsync(
+        reason: CredentialClearReason.dataCleanup,
+        source: 'DataCleanupService.clearAllData',
+      ),
     );
     await runStep('developer_auth', () {
       logoutDeveloper();

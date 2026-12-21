@@ -8,6 +8,7 @@ library;
 import 'dart:async';
 
 import '../../core/logger/app_logger.dart';
+import '../auth/auth_auto_refresh.dart';
 import '../auth/login_manager.dart';
 import '../auth/unified_auth_service.dart';
 import '../storage/feature_gates_storage.dart';
@@ -46,16 +47,38 @@ class NewBackgroundTasks {
     }
     if ((settings['work_mode'] ?? 'full') == 'view') return null;
 
-    unawaited(
-      AuthReminderService.instance.check().catchError(
-        (Object _) => AuthCheckResult.none,
-      ),
-    );
+    // 统一顺序：先尝试 120 小时主动刷新（若尚未超过 168 小时），
+    // 再按最新认证周期检查 6 / 6.5 / 7 天提醒，避免旧周期提醒抢先弹出。
+    if (!UnifiedAuthService.reauthRequired()) {
+      try {
+        final refresh = await UnifiedAuthService.instance.autoRefreshIfDue();
+        // 其他实例正在执行主动刷新时，本轮不抢先按旧周期触发提醒。
+        if (refresh.status == AutoRefreshStatus.skipped &&
+            refresh.reason == 'locked') {
+          _log.info('其他实例正在主动刷新，本轮跳过旧周期提醒检查');
+          return const Duration(minutes: 5);
+        }
+      } catch (error) {
+        _log.warning('后台主动续期未完成: ${error.runtimeType}');
+      }
+    }
+    try {
+      await AuthReminderService.instance.check();
+    } catch (error) {
+      _log.warning('后台认证提醒检查未完成: ${error.runtimeType}');
+    }
     // 七天周期到期：暂停依赖数智人大认证的自动联网任务，只保留本地缓存展示。
     // 提醒由 AuthReminderService 统一去重，后台执行前同样校验一次认证状态。
     if (UnifiedAuthService.reauthRequired()) {
       _log.info('数智需要重新认证，暂停后台任务');
       return null;
+    }
+    // 每一轮任务开始前先续期两条会话：CAS 复用 CASTGC 票据、微人大用已保存
+    // 密码 + 本地验证码识别静默重建。续期本身按时间与频率节流，失败不阻塞任务。
+    try {
+      await UnifiedAuthService.instance.ensureFresh();
+    } catch (error) {
+      _log.warning('后台会话续期未完成: ${error.runtimeType}');
     }
     AccountLifecycleService.instance.syncAccountIfUnset(account);
     final sessionEpoch = AccountLifecycleService.instance.sessionEpoch;

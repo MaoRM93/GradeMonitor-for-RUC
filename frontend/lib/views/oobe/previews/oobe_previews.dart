@@ -159,7 +159,7 @@ class _AppIconPreview extends StatelessWidget {
                               textAlign: TextAlign.center,
                               style: const TextStyle(
                                 fontSize: 15,
-                                fontWeight: FontWeight.w600,
+                                fontWeight: FontWeight.w500,
                                 letterSpacing: 0.4,
                                 color: Color(0xFF1A365D),
                               ),
@@ -246,7 +246,7 @@ class _NotificationPreview extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 16,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w500,
                       color: scheme.onSurface,
                     ),
                   ),
@@ -351,7 +351,7 @@ class _TimetablePreviewState extends State<_TimetablePreview>
                     '第 2 周',
                     style: TextStyle(
                       fontSize: 15,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w500,
                       color: scheme.onSurface,
                     ),
                   ),
@@ -385,7 +385,7 @@ class _TimetablePreviewState extends State<_TimetablePreview>
                                 _courses[d].$1,
                                 style: TextStyle(
                                   fontSize: 11,
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: FontWeight.w500,
                                   color: d == 2
                                       ? scheme.primary
                                       : scheme.onSurfaceVariant,
@@ -453,7 +453,7 @@ class _TimetablePreviewState extends State<_TimetablePreview>
                                                 overflow: TextOverflow.clip,
                                                 style: TextStyle(
                                                   fontSize: 10,
-                                                  fontWeight: FontWeight.w600,
+                                                  fontWeight: FontWeight.w500,
                                                   color: scheme.onSurface,
                                                 ),
                                               ),
@@ -629,7 +629,7 @@ class _TimetableWidgetPreviewState extends State<_TimetableWidgetPreview>
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 15,
-                            fontWeight: FontWeight.w700,
+                            fontWeight: FontWeight.w500,
                             color: scheme.onSurface,
                             height: 1.25,
                           ),
@@ -657,7 +657,7 @@ class _TimetableWidgetPreviewState extends State<_TimetableWidgetPreview>
                         start,
                         style: TextStyle(
                           fontSize: 13,
-                          fontWeight: FontWeight.w700,
+                          fontWeight: FontWeight.w500,
                           color: scheme.onSurface,
                           height: 1.3,
                         ),
@@ -771,7 +771,7 @@ class _TimetableWidgetPreviewState extends State<_TimetableWidgetPreview>
                   TextSpan(
                     style: TextStyle(
                       fontSize: 12,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                       color: scheme.onSurfaceVariant,
                       height: 1.3,
                     ),
@@ -832,7 +832,7 @@ class _GradeCardPreview extends StatelessWidget {
                 '新增成绩',
                 style: TextStyle(
                   fontSize: 12,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w500,
                   color: scheme.onSurfaceVariant,
                 ),
               ),
@@ -851,7 +851,7 @@ class _GradeCardPreview extends StatelessWidget {
             (data['title'] ?? '高等数学').toString(),
             style: TextStyle(
               fontSize: 18,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w500,
               color: scheme.onSurface,
             ),
           ),
@@ -874,7 +874,7 @@ class _GradeCardPreview extends StatelessWidget {
                   value.round().toString(),
                   style: TextStyle(
                     fontSize: 38,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w500,
                     height: 1,
                     color: scheme.primary,
                   ),
@@ -891,7 +891,7 @@ class _GradeCardPreview extends StatelessWidget {
                       '绩点 ${data['gpa'] ?? 4.0}',
                       style: TextStyle(
                         fontSize: 13,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w500,
                         color: scheme.onSurface,
                       ),
                     ),
@@ -950,7 +950,7 @@ class _ChartPreview extends StatelessWidget {
                 title,
                 style: TextStyle(
                   fontSize: 15,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w500,
                   color: scheme.onSurface,
                 ),
               ),
@@ -1113,7 +1113,7 @@ class _LectureCardPreview extends StatelessWidget {
                       '讲座',
                       style: TextStyle(
                         fontSize: 11,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w500,
                         color: scheme.onSecondaryContainer,
                       ),
                     ),
@@ -1133,7 +1133,7 @@ class _LectureCardPreview extends StatelessWidget {
                 title,
                 style: TextStyle(
                   fontSize: 18,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w500,
                   color: scheme.onSurface,
                   height: 1.3,
                 ),
@@ -1181,7 +1181,7 @@ class _LectureCardPreview extends StatelessWidget {
                     '报名中',
                     style: TextStyle(
                       fontSize: 12,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                       color: scheme.primary,
                     ),
                   ),
@@ -1420,7 +1420,7 @@ class _FeatureGridPreview extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 12,
-                              fontWeight: FontWeight.w600,
+                              fontWeight: FontWeight.w500,
                               color: scheme.onSurface,
                             ),
                           ),

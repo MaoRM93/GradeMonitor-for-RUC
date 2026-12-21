@@ -53,7 +53,7 @@ class _DevToolsPageState extends ConsumerState<DevToolsPage> {
                 '开发者工具箱',
                 style: TextStyle(
                   fontSize: 28,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w500,
                   color: colorScheme.onSurface,
                 ),
               ),
@@ -77,7 +77,7 @@ class _DevToolsPageState extends ConsumerState<DevToolsPage> {
                       '一键操作区',
                       style: TextStyle(
                         fontSize: 15,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w500,
                         color: colorScheme.onSurface,
                       ),
                     ),
@@ -295,7 +295,7 @@ class _DevButton extends StatelessWidget {
                   label,
                   style: TextStyle(
                     fontSize: 13,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                     color: enabled
                         ? colorScheme.onSurface
                         : colorScheme.onSurface.withValues(alpha: .25),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/logger/app_logger.dart';
 import '../../core/network/api_client.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../core/service/nav_signal.dart';
@@ -7,9 +8,15 @@ import '../../core/service/ui_prefs_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../disabled/developer_notice_page.dart';
 import '../disabled/disabled_page.dart';
+import '../oobe/oobe_screen.dart';
+import '../oobe/testing/oobe_test_controller.dart';
 import '../../core/service/update_service.dart';
-import '../../widgets/glass_card.dart';
+import '../../widgets/settings/settings_components.dart';
 import '../../widgets/toast_host.dart';
+import 'diagnostics/captcha_test_page.dart';
+import 'diagnostics/feature_test_page.dart';
+import 'diagnostics/log_viewer_page.dart';
+import 'diagnostics/runtime_status_page.dart';
 
 /// 本机调谐开关。它们与远程功能组一同显示在“功能遥测”中，
 /// 但仍只写入本机的 `feature_flags.json`。
@@ -59,11 +66,15 @@ class DeveloperOptions extends StatefulWidget {
   State<DeveloperOptions> createState() => _DeveloperOptionsState();
 }
 
+enum _FlagFilter { all, on, off, locked, pending }
+
 class _DeveloperOptionsState extends State<DeveloperOptions> {
   final _api = ApiClient();
   late final TextEditingController _interval;
   final _noticeTitle = TextEditingController();
   final _noticeBody = TextEditingController();
+  final _flagSearch = TextEditingController();
+  _FlagFilter _flagFilter = _FlagFilter.all;
   String? _noticeChannel;
   bool _sendingNotice = false;
   bool _loadingNoticeRecords = false;
@@ -104,14 +115,22 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
         fallback: '300',
       ),
     );
+    OobeTestController.instance.addListener(_onOobeChanged);
+    OobeTestController.instance.load();
     _bootstrap();
+  }
+
+  void _onOobeChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    OobeTestController.instance.removeListener(_onOobeChanged);
     _interval.dispose();
     _noticeTitle.dispose();
     _noticeBody.dispose();
+    _flagSearch.dispose();
     super.dispose();
   }
 
@@ -365,6 +384,7 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
   /// 退出开发者模式：清除系统凭据存储里的 GitHub 令牌与身份。
   Future<void> _disableDeveloper() async {
     try {
+      AppLogger.setVerboseEnabled(false);
       await _api.logoutDeveloper();
       await UiPrefsService.ensureLoaded();
       await UiPrefsService.writeBoolPref(
@@ -527,118 +547,358 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
 
   // ---------- 按钮 ----------
 
-  /// 单个开关按钮：药丸形、无填充、文本恒定，只有颜色变化。
-  ///
-  /// 开启 = AppTheme.success（绿）、关闭 = AppTheme.error（红），
-  /// 边框与文字同色。
-  Widget _toggleButton({
+  String _shortFlagLabel(String raw) {
+    if (raw.startsWith('Flag-')) return raw.substring(5);
+    return raw;
+  }
+
+  /// 紧凑等宽开关单元：彩色实心小圆点 + 统一正文色 + 无描边。
+  Widget _toggleChip({
     required bool on,
     required String label,
     VoidCallback? onTap,
     bool locked = false,
+    bool pending = false,
+    String? tooltip,
   }) {
-    final color = locked
-        ? Theme.of(context).colorScheme.onSurface.withValues(alpha: .28)
+    final cs = Theme.of(context).colorScheme;
+    final dotColor = locked
+        ? cs.onSurface.withValues(alpha: .28)
         : on
         ? AppTheme.success
         : AppTheme.error;
-    return OutlinedButton(
-      onPressed: onTap,
-      style: OutlinedButton.styleFrom(
-        foregroundColor: color,
-        backgroundColor: Colors.transparent,
-        side: BorderSide(color: color),
-        minimumSize: const Size(0, 36),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
-        shape: const StadiumBorder(),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.w600,
-          color: color,
+    final textColor = locked
+        ? cs.onSurface.withValues(alpha: .46)
+        : cs.onSurface;
+    final fillColor = pending ? cs.secondaryContainer : AppShape.insetFill(cs);
+    final tile = Material(
+      color: fillColor,
+      borderRadius: AppShape.inner,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(
+          height: 34,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: dotColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: pending ? FontWeight.w600 : FontWeight.w500,
+                      color: textColor,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
+      ),
+    );
+    if (tooltip != null && tooltip.isNotEmpty) {
+      return Tooltip(message: tooltip, child: tile);
+    }
+    return tile;
+  }
+
+  Widget _flagGrid(List<Widget> children) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const spacing = 6.0;
+        const minTileWidth = 76.0;
+        final cols =
+            ((constraints.maxWidth + spacing) / (minTileWidth + spacing))
+                .floor()
+                .clamp(3, 8);
+        final tileWidth = (constraints.maxWidth - spacing * (cols - 1)) / cols;
+        return Wrap(
+          spacing: spacing,
+          runSpacing: spacing,
+          children: [
+            for (final child in children)
+              SizedBox(width: tileWidth, child: child),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _flagStatPill(String label, int count, {Color? dotColor}) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: AppShape.insetFill(cs),
+        borderRadius: const BorderRadius.all(Radius.circular(10)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (dotColor != null) ...[
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: dotColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 5),
+          ],
+          Text(
+            '$label $count',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: cs.onSurface,
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _flagButton(String name, String label) => _toggleButton(
-    on: _flagOn(name),
-    label: label,
-    onTap: () => _toggleFlag(name),
-  );
+  bool _matchesFlagFilter({
+    required String id,
+    required String displayLabel,
+    required bool on,
+    required bool locked,
+    required bool pending,
+  }) {
+    final query = _flagSearch.text.trim().toLowerCase();
+    if (query.isNotEmpty &&
+        !id.toLowerCase().contains(query) &&
+        !displayLabel.toLowerCase().contains(query)) {
+      return false;
+    }
+    return switch (_flagFilter) {
+      _FlagFilter.all => true,
+      _FlagFilter.on => on && !locked,
+      _FlagFilter.off => !on && !locked,
+      _FlagFilter.locked => locked,
+      _FlagFilter.pending => pending,
+    };
+  }
 
-  Widget _gateButton(String id, String label) => _toggleButton(
-    on: _gateStates[id] ?? true,
-    label: label,
-    locked: kLockedGateIds.contains(id),
-    onTap: kLockedGateIds.contains(id) ? null : () => _toggleGate(id),
-  );
-
-  /// “功能遥测”卡：全部功能组开关 + Sign / Reload / Apply。
+  /// “功能遥测”卡：顶部汇总、编号搜索、状态筛选、等宽紧凑网格 + Sign / Reload / Apply。
   ///
   /// 点按只编辑远程草稿；Sign 只预览签名，Apply 成功后才推送并刷新生效值。
   Widget _gateCardBody() {
+    final cs = Theme.of(context).colorScheme;
     final registry = FeatureGateService.instance.registry.value;
-    // 58 个功能组平铺会糊成一片，按注册表自带的 group 分段渲染。
-    final grouped = <String, List<Map<String, dynamic>>>{};
+
+    final tuningItems = <(String, String, bool)>[
+      for (var i = 0; i < kTuningFlags.length; i++)
+        (
+          kTuningFlags[i],
+          FeatureGateService.localProgressFlags.contains(kTuningFlags[i])
+              ? kTuningFlags[i]
+              : '${i + 1}',
+          _flagOn(kTuningFlags[i]),
+        ),
+    ];
+
+    var onCount = 0;
+    var offCount = 0;
+    var lockedCount = 0;
     for (final item in registry) {
-      final group = item['group']?.toString() ?? '未分组';
-      grouped.putIfAbsent(group, () => <Map<String, dynamic>>[]).add(item);
+      final id = item['id']?.toString() ?? '';
+      if (kLockedGateIds.contains(id)) {
+        lockedCount++;
+      } else if (_gateStates[id] ?? true) {
+        onCount++;
+      } else {
+        offCount++;
+      }
     }
+    final pendingCount = _pendingGates.length;
+
+    final filteredTuning = <Widget>[
+      for (final (name, label, on) in tuningItems)
+        if (_matchesFlagFilter(
+          id: name,
+          displayLabel: label,
+          on: on,
+          locked: false,
+          pending: false,
+        ))
+          _toggleChip(
+            on: on,
+            label: label,
+            tooltip: name,
+            onTap: () => _toggleFlag(name),
+          ),
+    ];
+
+    final grouped = <String, List<Widget>>{};
+    for (final item in registry) {
+      final id = item['id']?.toString() ?? '';
+      final group = (item['group']?.toString() ?? '').trim();
+      final groupName = group.isEmpty ? '未分组' : group;
+      final label = _shortFlagLabel(id);
+      final on = _gateStates[id] ?? true;
+      final locked = kLockedGateIds.contains(id);
+      final pending = _pendingGates.containsKey(id);
+      final name = item['name']?.toString() ?? '';
+      if (!_matchesFlagFilter(
+        id: id,
+        displayLabel: label,
+        on: on,
+        locked: locked,
+        pending: pending,
+      )) {
+        continue;
+      }
+      grouped
+          .putIfAbsent(groupName, () => <Widget>[])
+          .add(
+            _toggleChip(
+              on: on,
+              label: label,
+              locked: locked,
+              pending: pending,
+              tooltip: name.isEmpty ? id : '$id $name',
+              onTap: locked ? null : () => _toggleGate(id),
+            ),
+          );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (_remoteRev > 0)
-          Align(
-            alignment: Alignment.centerRight,
-            child: Text(
-              'rev $_remoteRev',
-              style: TextStyle(
-                fontSize: 13,
-                color: Theme.of(
-                  context,
-                ).colorScheme.onSurface.withValues(alpha: .6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            _flagStatPill('总计', registry.length),
+            _flagStatPill('开启', onCount, dotColor: AppTheme.success),
+            _flagStatPill('关闭', offCount, dotColor: AppTheme.error),
+            _flagStatPill(
+              '锁定',
+              lockedCount,
+              dotColor: cs.onSurface.withValues(alpha: .28),
+            ),
+            if (pendingCount > 0) _flagStatPill('待发布', pendingCount),
+            if (_remoteRev > 0) _flagStatPill('rev', _remoteRev),
+          ],
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 38,
+          child: TextField(
+            controller: _flagSearch,
+            onChanged: (_) => setState(() {}),
+            style: const TextStyle(fontSize: 13),
+            decoration: InputDecoration(
+              hintText: '搜索编号',
+              prefixIcon: const Icon(Icons.search_rounded, size: 18),
+              suffixIcon: _flagSearch.text.isEmpty
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.close_rounded, size: 16),
+                      onPressed: () {
+                        _flagSearch.clear();
+                        setState(() {});
+                      },
+                    ),
+              isDense: true,
+              filled: true,
+              fillColor: AppShape.insetFill(cs),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 8,
+              ),
+              border: const OutlineInputBorder(
+                borderRadius: BorderRadius.all(Radius.circular(12)),
+                borderSide: BorderSide.none,
               ),
             ),
           ),
-        if (_remoteRev > 0) const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (var i = 0; i < kTuningFlags.length; i++)
-              _flagButton(
-                kTuningFlags[i],
-                FeatureGateService.localProgressFlags.contains(kTuningFlags[i])
-                    ? kTuningFlags[i]
-                    : 'Flag-${i + 1}',
-              ),
-          ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 8),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final (value, label) in <(_FlagFilter, String)>[
+                (_FlagFilter.all, '全部'),
+                (_FlagFilter.on, '开启'),
+                (_FlagFilter.off, '关闭'),
+                (_FlagFilter.locked, '锁定'),
+                (_FlagFilter.pending, '已改动'),
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Text(label),
+                    selected: _flagFilter == value,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => setState(() => _flagFilter = value),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (filteredTuning.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Text(
+            '本地调谐',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+              color: cs.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 6),
+          _flagGrid(filteredTuning),
+        ],
+        const SizedBox(height: 12),
         if (registry.isEmpty)
-          const Text('功能组注册表未加载', style: TextStyle(fontSize: 12))
+          Text(
+            '功能组注册表未加载',
+            style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+          )
+        else if (grouped.isEmpty && filteredTuning.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text(
+              '没有匹配的开关',
+              style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
+            ),
+          )
         else
           for (final entry in grouped.entries) ...[
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final item in entry.value)
-                  _gateButton(
-                    item['id']?.toString() ?? '',
-                    item['id']?.toString() ?? '',
-                  ),
-              ],
+            Text(
+              entry.key,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                color: cs.onSurfaceVariant,
+              ),
             ),
             const SizedBox(height: 6),
+            _flagGrid(entry.value),
+            const SizedBox(height: 12),
           ],
-        // 与最后一行按钮之间留出更大的行距，避免误触。
-        const SizedBox(height: 22),
+        const SizedBox(height: 8),
         SizedBox(
           width: double.infinity,
           child: Wrap(
@@ -723,7 +983,7 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 0),
         shape: const StadiumBorder(),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
       ),
       child: icon == null
           ? Text(label)
@@ -739,211 +999,272 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
   }
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Align(
-        alignment: Alignment.centerRight,
-        child: Wrap(
-          alignment: WrapAlignment.end,
-          spacing: 4,
-          children: [
-            if (_mirrorChannelEnabled)
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Align(
+          alignment: Alignment.centerRight,
+          child: Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 4,
+            children: [
+              if (_mirrorChannelEnabled)
+                TextButton.icon(
+                  onPressed: _configureMirrorToken,
+                  icon: Icon(
+                    _mirrorTokenConfigured
+                        ? Icons.cloud_done_outlined
+                        : Icons.vpn_key_outlined,
+                    size: 17,
+                  ),
+                  label: Text(_mirrorTokenConfigured ? '扩展令牌已配置' : '配置扩展令牌'),
+                ),
               TextButton.icon(
-                onPressed: _configureMirrorToken,
-                icon: Icon(
-                  _mirrorTokenConfigured
-                      ? Icons.cloud_done_outlined
-                      : Icons.vpn_key_outlined,
-                  size: 17,
-                ),
-                label: Text(_mirrorTokenConfigured ? '扩展令牌已配置' : '配置扩展令牌'),
+                onPressed: _disableDeveloper,
+                icon: const Icon(Icons.visibility_off_outlined, size: 17),
+                label: const Text('关闭开发者选项'),
               ),
-            TextButton.icon(
-              onPressed: _disableDeveloper,
-              icon: const Icon(Icons.visibility_off_outlined, size: 17),
-              label: const Text('关闭开发者选项'),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
-      const SizedBox(height: 20),
-      _DeveloperSectionTitle(title: '功能遥测', icon: Icons.hub_rounded),
-      const SizedBox(height: 12),
-      GlassCard(padding: const EdgeInsets.all(20), child: _gateCardBody()),
-      const SizedBox(height: 24),
-      _DeveloperSectionTitle(title: '广播通知', icon: Icons.campaign_outlined),
-      const SizedBox(height: 12),
-      GlassCard(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Wrap(
-              spacing: 10,
-              children: ['Default_Notice', 'Important (BL)', 'Disable (RE)']
-                  .map(
-                    (channel) => ChoiceChip(
-                      label: Text(channel),
-                      selected: _noticeChannel == channel,
-                      onSelected: (v) => setState(() {
-                        _noticeChannel = v ? channel : null;
-                        if (channel != 'Default_Notice') _noticeTitle.clear();
-                      }),
-                    ),
-                  )
-                  .toList(),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              controller: _noticeTitle,
-              enabled: _noticeChannel == 'Default_Notice',
-              onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(labelText: 'Title'),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _noticeBody,
-              enabled: _noticeChannel != null,
-              onChanged: (_) => setState(() {}),
-              minLines: 3,
-              maxLines: 6,
-              decoration: const InputDecoration(labelText: 'Body'),
-            ),
-            const SizedBox(height: 14),
-            SizedBox(
-              width: double.infinity,
-              child: Wrap(
-                alignment: _mirrorChannelEnabled
-                    ? WrapAlignment.spaceBetween
-                    : WrapAlignment.end,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 12,
-                runSpacing: 10,
-                children: [
-                  if (_mirrorChannelEnabled)
-                    _targetSelector(
-                      value: _noticeTarget,
-                      onChanged: (v) => setState(() => _noticeTarget = v),
-                    ),
-                  Wrap(
-                    alignment: WrapAlignment.end,
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      OutlinedButton(
-                        onPressed: _noticeReady && !_sendingNotice
-                            ? _previewNotice
-                            : null,
-                        child: const Text('Preview'),
-                      ),
-                      FilledButton.icon(
-                        onPressed: _noticeReady && !_sendingNotice
-                            ? _sendNotice
-                            : null,
-                        icon: const Icon(Icons.send_rounded, size: 17),
-                        label: const Text('Send'),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: Theme.of(context).colorScheme.error,
-                          foregroundColor: Theme.of(
-                            context,
-                          ).colorScheme.onError,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ],
+        const SizedBox(height: 20),
+        const SettingsSectionTitle(
+          title: '诊断',
+          icon: Icons.monitor_heart_rounded,
         ),
-      ),
-      if (_loadingNoticeRecords || _noticeRecords.isNotEmpty) ...[
-        const SizedBox(height: 24),
-        _DeveloperSectionTitle(title: '通知记录', icon: Icons.history_rounded),
         const SizedBox(height: 12),
-        if (_loadingNoticeRecords)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 4),
-            child: LinearProgressIndicator(),
-          ),
-        if (_noticeRecords.isNotEmpty)
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final twoColumns = constraints.maxWidth >= 760;
-              final width = twoColumns
-                  ? (constraints.maxWidth - 16) / 2
-                  : constraints.maxWidth;
-              return Wrap(
-                spacing: 16,
-                runSpacing: 16,
-                children: [
-                  for (final record in _noticeRecords)
-                    SizedBox(width: width, child: _noticeRecord(record)),
-                ],
-              );
-            },
-          ),
-      ],
-      const SizedBox(height: 24),
-      _DeveloperSectionTitle(title: '本地工具', icon: Icons.handyman_rounded),
-      const SizedBox(height: 12),
-      GlassCard(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        SegmentedSettingsGroup(
           children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                _toolButton('立即查询', () => _local('立即查询', _api.queryOnce)),
-                _toolButton(
-                  '测试通知',
-                  () => _local('测试通知', _api.sendTestNotification),
+            _buildDiagnosticsNavTile(
+              title: '运行状态',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const RuntimeStatusPage(),
                 ),
-                _toolButton('BL_Full_Page', () => _showFullPageTest(false)),
-                _toolButton('RE_Full_Page', () => _showFullPageTest(true)),
-                _toolButton('打开数据目录', () => _local('打开数据目录', _api.openLogDir)),
-                _toolButton('清理缓存', () => _local('清理缓存', _api.clearCache)),
-                _toolButton(
-                  '清除所有数据',
-                  () => _local('清除所有数据', _api.clearAllData),
-                  icon: Icons.close_rounded,
-                  destructive: true,
-                ),
-              ],
+              ),
             ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                SizedBox(
-                  width: 140,
-                  child: SizedBox(
-                    height: 36,
-                    child: TextField(
-                      controller: _interval,
-                      keyboardType: TextInputType.number,
-                      style: const TextStyle(fontSize: 13),
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        contentPadding: EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
+            _buildDiagnosticsNavTile(
+              title: '功能测试',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const FeatureTestPage(),
+                ),
+              ),
+            ),
+            _buildDiagnosticsNavTile(
+              title: '运行日志',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const LogViewerPage()),
+              ),
+            ),
+            _buildDiagnosticsNavTile(
+              title: '验证码检测',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const CaptchaTestPage(),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppShape.gapSection),
+        const SettingsSectionTitle(title: '功能模块', icon: Icons.widgets_rounded),
+        const SizedBox(height: 12),
+        _buildMovedModuleGatesCard(),
+        const SizedBox(height: AppShape.gapSection),
+        const SettingsSectionTitle(
+          title: 'OOBE 测试',
+          icon: Icons.science_rounded,
+        ),
+        const SizedBox(height: 12),
+        _buildOobeTestCard(),
+        const SizedBox(height: AppShape.gapSection),
+        const SettingsSectionTitle(title: '功能遥测', icon: Icons.hub_rounded),
+        const SizedBox(height: 12),
+        SettingsGroup(
+          padding: const EdgeInsets.all(16),
+          child: _gateCardBody(),
+        ),
+        const SizedBox(height: AppShape.gapSection),
+        const SettingsSectionTitle(title: '广播通知', icon: Icons.campaign_rounded),
+        const SizedBox(height: 12),
+        SettingsGroup(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 10,
+                children: ['Default_Notice', 'Important (BL)', 'Disable (RE)']
+                    .map(
+                      (channel) => ChoiceChip(
+                        label: Text(channel),
+                        selected: _noticeChannel == channel,
+                        onSelected: (v) => setState(() {
+                          _noticeChannel = v ? channel : null;
+                          if (channel != 'Default_Notice') _noticeTitle.clear();
+                        }),
+                      ),
+                    )
+                    .toList(),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: _noticeTitle,
+                enabled: _noticeChannel == 'Default_Notice',
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(labelText: 'Title'),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _noticeBody,
+                enabled: _noticeChannel != null,
+                onChanged: (_) => setState(() {}),
+                minLines: 3,
+                maxLines: 6,
+                decoration: const InputDecoration(labelText: 'Body'),
+              ),
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: _mirrorChannelEnabled
+                      ? WrapAlignment.spaceBetween
+                      : WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 10,
+                  children: [
+                    if (_mirrorChannelEnabled)
+                      _targetSelector(
+                        value: _noticeTarget,
+                        onChanged: (v) => setState(() => _noticeTarget = v),
+                      ),
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton(
+                          onPressed: _noticeReady && !_sendingNotice
+                              ? _previewNotice
+                              : null,
+                          child: const Text('Preview'),
+                        ),
+                        FilledButton.icon(
+                          onPressed: _noticeReady && !_sendingNotice
+                              ? _sendNotice
+                              : null,
+                          icon: const Icon(Icons.send_rounded, size: 17),
+                          label: const Text('Send'),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: cs.error,
+                            foregroundColor: cs.onError,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_loadingNoticeRecords || _noticeRecords.isNotEmpty) ...[
+          const SizedBox(height: AppShape.gapSection),
+          const SettingsSectionTitle(
+            title: '通知记录',
+            icon: Icons.history_rounded,
+          ),
+          const SizedBox(height: 12),
+          if (_loadingNoticeRecords)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 4),
+              child: LinearProgressIndicator(),
+            ),
+          if (_noticeRecords.isNotEmpty)
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final twoColumns = constraints.maxWidth >= 760;
+                final width = twoColumns
+                    ? (constraints.maxWidth - 16) / 2
+                    : constraints.maxWidth;
+                return Wrap(
+                  spacing: 16,
+                  runSpacing: 16,
+                  children: [
+                    for (final record in _noticeRecords)
+                      SizedBox(width: width, child: _noticeRecord(record)),
+                  ],
+                );
+              },
+            ),
+        ],
+        const SizedBox(height: AppShape.gapSection),
+        const SettingsSectionTitle(title: '本地工具', icon: Icons.handyman_rounded),
+        const SizedBox(height: 12),
+        SettingsGroup(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _toolButton('立即查询', () => _local('立即查询', _api.queryOnce)),
+                  _toolButton(
+                    '测试通知',
+                    () => _local('测试通知', _api.sendTestNotification),
+                  ),
+                  _toolButton('BL_Full_Page', () => _showFullPageTest(false)),
+                  _toolButton('RE_Full_Page', () => _showFullPageTest(true)),
+                  _toolButton(
+                    '打开数据目录',
+                    () => _local('打开数据目录', _api.openLogDir),
+                  ),
+                  _toolButton('清理缓存', () => _local('清理缓存', _api.clearCache)),
+                  _toolButton(
+                    '清除所有数据',
+                    () => _local('清除所有数据', _api.clearAllData),
+                    icon: Icons.close_rounded,
+                    destructive: true,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  SizedBox(
+                    width: 140,
+                    child: SizedBox(
+                      height: 36,
+                      child: TextField(
+                        controller: _interval,
+                        keyboardType: TextInputType.number,
+                        style: const TextStyle(fontSize: 13),
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                _toolButton('应用', _saveInterval),
-              ],
-            ),
-          ],
+                  const SizedBox(width: 8),
+                  _toolButton('应用', _saveInterval),
+                ],
+              ),
+            ],
+          ),
         ),
-      ),
-    ],
-  );
+      ],
+    );
+  }
 
   /// 本地工具按钮：药丸形、无填充、主题色。
   Widget _toolButton(
@@ -965,7 +1286,7 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
         shape: const StadiumBorder(),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
       ),
       child: icon == null
           ? Text(label)
@@ -980,11 +1301,107 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
     );
   }
 
+  Widget _buildDiagnosticsNavTile({
+    required String title,
+    required VoidCallback onTap,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w500,
+                  color: colorScheme.onSurface,
+                ),
+              ),
+            ),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 20,
+              color: colorScheme.onSurfaceVariant.withValues(alpha: .65),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMovedModuleGatesCard() {
+    const modules = <String, String>{
+      'Flag-1103': '课表',
+      'Flag-1104': '课表变动监控',
+      'Flag-1105': '学务中心',
+      'Flag-1107': '讲座订阅提醒',
+      'Flag-1108': '活动积分',
+      'Flag-1109': '签到码识别',
+      'Flag-1111': '日程冲突检测',
+      'Flag-1112': '预计进度规划',
+    };
+    return ValueListenableBuilder<Map<String, bool>>(
+      valueListenable: FeatureGateService.instance.states,
+      builder: (context, gates, _) {
+        final entries = modules.entries.toList();
+        return SegmentedSettingsGroup(
+          children: [
+            for (final entry in entries)
+              SettingsToggleItem(
+                title: entry.value,
+                value:
+                    gates[entry.key] ??
+                    FeatureGateService.instance.isEnabled(entry.key),
+                onChanged: (enabled) async {
+                  try {
+                    await _api.setLocalFeatureGates({entry.key: enabled});
+                    await FeatureGateService.instance.ensureLoaded(force: true);
+                    if (FeatureGateService.instance.isEnabled(entry.key) !=
+                        enabled) {
+                      ToastHost().show('${entry.value}设置未生效');
+                    }
+                  } catch (_) {
+                    ToastHost().show('${entry.value}设置保存失败');
+                  }
+                },
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildOobeTestCard() {
+    final oobe = OobeTestController.instance;
+    return SegmentedSettingsGroup(
+      children: [
+        SettingsToggleItem(
+          key: const ValueKey('flag-oobe-test_enable'),
+          title: '启用 OOBE 测试',
+          value: oobe.isEnabled,
+          onChanged: oobe.setEnabled,
+        ),
+        SettingsToggleItem(
+          key: const ValueKey('flag-oobe-test_immediate'),
+          title: '立即预览',
+          value: oobe.immediatePreview,
+          onChanged: oobe.isEnabled
+              ? (_) => launchOobePreview(context: context)
+              : null,
+        ),
+      ],
+    );
+  }
+
   Widget _noticeRecord(Map<String, dynamic> record) {
     String value(String key) => record[key]?.toString() ?? '';
     final recalled = value('status') == '已撤回';
     final status = recalled ? '已关闭' : value('status');
-    return GlassCard(
+    return SettingsGroup(
       padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1003,32 +1420,6 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _DeveloperSectionTitle extends StatelessWidget {
-  const _DeveloperSectionTitle({required this.title, required this.icon});
-
-  final String title;
-  final IconData icon;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Row(
-      children: [
-        Icon(icon, size: 20, color: colorScheme.primary),
-        const SizedBox(width: 10),
-        Text(
-          title,
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w700,
-            color: colorScheme.onSurface,
-          ),
-        ),
-      ],
     );
   }
 }

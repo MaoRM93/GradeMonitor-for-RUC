@@ -79,7 +79,7 @@ class _DeveloperNoticeScreenState extends State<DeveloperNoticeScreen> {
         ),
         child: const Text(
           '好',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
         ),
       ),
     );

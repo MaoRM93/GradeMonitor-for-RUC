@@ -34,6 +34,9 @@ class UiPrefsService {
   static const String prefAndroidForegroundKeepAlive =
       'android_foreground_keep_alive';
 
+  /// 成绩单页是否隐藏具体成绩（跨重启记住）。
+  static const String prefGradesHideScores = 'grades_hide_scores';
+
   static const String _fileName = 'ui_prefs.json';
 
   /// 永久隐藏的提示条 key 集合

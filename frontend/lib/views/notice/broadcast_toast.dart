@@ -78,7 +78,7 @@ class _BroadcastCard extends StatelessWidget {
                     notice.title.isEmpty ? '提示' : notice.title,
                     style: TextStyle(
                       fontSize: 15,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w500,
                       color: colorScheme.onSurface,
                     ),
                   ),
@@ -114,7 +114,7 @@ class _BroadcastCard extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 20),
                   textStyle: const TextStyle(
                     fontSize: 13,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
                 child: const Text('好'),

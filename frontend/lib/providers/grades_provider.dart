@@ -24,6 +24,9 @@ class GradeCourse {
   /// 等级名称（zcjname1，用于识 PF/两级制课程）
   final String zcjname1;
 
+  /// 官方课程标识（jczy010id，用于核心排名排除参数，严禁用 kth/kcbh 替代）
+  final String jczy010id;
+
   const GradeCourse({
     required this.kth,
     required this.kcname,
@@ -37,6 +40,7 @@ class GradeCourse {
     this.kclbname = '',
     this.kcxzname = '',
     this.zcjname1 = '',
+    this.jczy010id = '',
   });
 
   /// 平均学分绩点 = jd / xf
@@ -61,6 +65,7 @@ class GradeCourse {
       kclbname: json['kclbname']?.toString() ?? '',
       kcxzname: json['kcxzname']?.toString() ?? '',
       zcjname1: json['zcjname1']?.toString() ?? '',
+      jczy010id: json['jczy010id']?.toString().trim() ?? '',
     );
   }
 }
@@ -71,6 +76,8 @@ class RankData {
   final String bjpm;
   final String countnum;
   final String bjgms;
+  final String sdxf;
+  final String zjd;
   final String pjxfjd;
   final String ndzyName;
   final String xsName;
@@ -81,6 +88,8 @@ class RankData {
     this.bjpm = 'N/A',
     this.countnum = 'N/A',
     this.bjgms = 'N/A',
+    this.sdxf = 'N/A',
+    this.zjd = 'N/A',
     this.pjxfjd = 'N/A',
     this.ndzyName = '未知专业',
     this.xsName = '未知姓名',
@@ -93,6 +102,8 @@ class RankData {
       bjpm: json['bjpm']?.toString() ?? 'N/A',
       countnum: json['countnum']?.toString() ?? 'N/A',
       bjgms: json['bjgms']?.toString() ?? 'N/A',
+      sdxf: json['sdxf']?.toString() ?? 'N/A',
+      zjd: json['zjd']?.toString() ?? 'N/A',
       pjxfjd: json['pjxfjd']?.toString() ?? 'N/A',
       ndzyName: json['ndzy_name']?.toString() ?? '未知专业',
       xsName: json['xs_name']?.toString() ?? '未知姓名',

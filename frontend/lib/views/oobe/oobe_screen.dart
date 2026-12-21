@@ -102,7 +102,7 @@ class _OobeChooserSurface extends StatelessWidget {
             strings['chooserTitle'],
             style: TextStyle(
               fontSize: 18,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w500,
               color: scheme.onSurface,
             ),
           ),
@@ -133,7 +133,7 @@ class _OobeChooserSurface extends StatelessWidget {
                 oobeModeLabel(strings, mode),
                 style: const TextStyle(
                   fontSize: 16,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
               subtitle: Text(
@@ -572,7 +572,7 @@ class _OobeScreenState extends State<OobeScreen>
         return AlertDialog(
           title: Text(
             strings['releaseNotesTitle'],
-            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
           ),
           backgroundColor: scheme.surfaceContainerHigh,
           content: ConstrainedBox(
@@ -1050,7 +1050,7 @@ class _Footer extends StatelessWidget {
           disabledForegroundColor: scheme.onSurface.withValues(alpha: .45),
           textStyle: const TextStyle(
             fontSize: 14.5,
-            fontWeight: FontWeight.w600,
+            fontWeight: FontWeight.w500,
           ),
           shape: const StadiumBorder(),
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
@@ -1078,7 +1078,7 @@ class _Footer extends StatelessWidget {
                 side: BorderSide(color: scheme.outlineVariant),
                 textStyle: const TextStyle(
                   fontSize: 14.5,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w500,
                 ),
                 shape: const StadiumBorder(),
                 padding: const EdgeInsets.symmetric(
@@ -1182,7 +1182,7 @@ class _BusinessContent extends StatelessWidget {
             config.heading,
             style: TextStyle(
               fontSize: 26,
-              fontWeight: FontWeight.w800,
+              fontWeight: FontWeight.w500,
               height: 1.26,
               color: scheme.onSurface,
             ),
@@ -1193,7 +1193,7 @@ class _BusinessContent extends StatelessWidget {
             config.subheading,
             style: TextStyle(
               fontSize: 16,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               height: 1.45,
               color: scheme.onSurface.withValues(alpha: .82),
             ),
@@ -1216,7 +1216,7 @@ class _BusinessContent extends StatelessWidget {
       final md = MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
         h1: TextStyle(
           fontSize: 16,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w500,
           color: scheme.onSurface,
           height: 1.5,
         ),
@@ -1225,7 +1225,7 @@ class _BusinessContent extends StatelessWidget {
           height: 1.7,
           color: scheme.onSurfaceVariant,
         ),
-        strong: TextStyle(fontWeight: FontWeight.w700, color: scheme.onSurface),
+        strong: TextStyle(fontWeight: FontWeight.w500, color: scheme.onSurface),
         listBullet: TextStyle(
           fontSize: 13.5,
           height: 1.7,
@@ -1330,7 +1330,7 @@ class _BusinessContent extends StatelessWidget {
                           OobeMockBusinessAdapter.mockStudentName,
                           style: TextStyle(
                             fontSize: 16,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: FontWeight.w500,
                             color: scheme.onSurface,
                           ),
                         ),

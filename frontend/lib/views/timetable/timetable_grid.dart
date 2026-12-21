@@ -170,7 +170,7 @@ class TimetableGrid extends StatelessWidget {
                 children: [
                   Text(
                     '${section.index}',
-                    style: theme.textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant, fontWeight: FontWeight.w600),
+                    style: theme.textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant, fontWeight: FontWeight.w500),
                   ),
                   if (h >= 44)
                     Text(
@@ -271,7 +271,7 @@ class TimetableGrid extends StatelessWidget {
                           o.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelSmall?.copyWith(fontSize: 10.5, color: fg, fontWeight: FontWeight.w600),
+                          style: theme.textTheme.labelSmall?.copyWith(fontSize: 10.5, color: fg, fontWeight: FontWeight.w500),
                         ),
                         if (o.location.isNotEmpty && height >= 42) ...[
                           const SizedBox(height: 2),
@@ -546,8 +546,7 @@ class _GridHeader extends StatelessWidget {
                         style: theme.textTheme.labelLarge?.copyWith(
                           fontSize: 12,
                           fontWeight: today != null && sameWallDate(day, today!)
-                              ? FontWeight.w700
-                              : FontWeight.w600,
+                              ? FontWeight.w500 : FontWeight.w400,
                           color: today != null && sameWallDate(day, today!)
                               ? scheme.primary
                               : scheme.onSurface,
@@ -560,7 +559,7 @@ class _GridHeader extends StatelessWidget {
                         style: theme.textTheme.labelSmall?.copyWith(
                           fontSize: 10,
                           fontWeight: today != null && sameWallDate(day, today!)
-                              ? FontWeight.w700
+                              ? FontWeight.w500
                               : FontWeight.normal,
                           color: today != null && sameWallDate(day, today!)
                               ? scheme.primary.withValues(alpha: 0.9)
@@ -979,7 +978,7 @@ class _CompactCanvas extends StatelessWidget {
                           style: theme.textTheme.labelSmall?.copyWith(
                             fontSize: 11,
                             color: fg,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: FontWeight.w500,
                           ),
                         ),
                         if (o.location.isNotEmpty && height >= 42) ...[
@@ -1085,7 +1084,7 @@ class _CompactHeader extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.labelLarge?.copyWith(
                           fontSize: 12,
-                          fontWeight: i == todayIndex ? FontWeight.w700 : FontWeight.w600,
+                          fontWeight: i == todayIndex ? FontWeight.w500 : FontWeight.w400,
                           color: i == todayIndex ? scheme.primary : scheme.onSurface,
                         ),
                       ),
@@ -1095,7 +1094,7 @@ class _CompactHeader extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.labelSmall?.copyWith(
                           fontSize: 10,
-                          fontWeight: i == todayIndex ? FontWeight.w700 : FontWeight.normal,
+                          fontWeight: i == todayIndex ? FontWeight.w500 : FontWeight.normal,
                           color: i == todayIndex
                               ? scheme.primary.withValues(alpha: 0.9)
                               : scheme.onSurfaceVariant,

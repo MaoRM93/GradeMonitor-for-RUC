@@ -503,25 +503,25 @@ class AppTheme {
         );
     final text = basicText.copyWith(
       displayLarge: basicText.displayLarge?.copyWith(
-        fontWeight: FontWeight.w900,
+        fontWeight: FontWeight.w400,
       ),
       displayMedium: basicText.displayMedium?.copyWith(
-        fontWeight: FontWeight.w900,
+        fontWeight: FontWeight.w400,
       ),
       displaySmall: basicText.displaySmall?.copyWith(
-        fontWeight: FontWeight.w900,
+        fontWeight: FontWeight.w400,
       ),
       headlineLarge: basicText.headlineLarge?.copyWith(
-        fontWeight: FontWeight.w900,
+        fontWeight: FontWeight.w500,
       ),
       headlineMedium: basicText.headlineMedium?.copyWith(
-        fontWeight: FontWeight.w900,
+        fontWeight: FontWeight.w500,
       ),
       headlineSmall: basicText.headlineSmall?.copyWith(
-        fontWeight: FontWeight.w900,
+        fontWeight: FontWeight.w500,
       ),
-      titleLarge: basicText.titleLarge?.copyWith(fontWeight: FontWeight.w900),
-      titleMedium: basicText.titleMedium?.copyWith(fontWeight: FontWeight.w900),
+      titleLarge: basicText.titleLarge?.copyWith(fontWeight: FontWeight.w500),
+      titleMedium: basicText.titleMedium?.copyWith(fontWeight: FontWeight.w500),
     );
     final base = ThemeData(
       useMaterial3: true,
@@ -548,6 +548,13 @@ class AppTheme {
       ),
       fontFamily: sansFontFamily,
       textTheme: text,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.windows: _SlideFromRightPageTransitionsBuilder(),
+          TargetPlatform.linux: _SlideFromRightPageTransitionsBuilder(),
+          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
+        },
+      ),
       appBarTheme: AppBarTheme(
         backgroundColor: bg,
         foregroundColor: scheme.onSurface,
@@ -556,7 +563,7 @@ class AppTheme {
         scrolledUnderElevation: 0,
         titleTextStyle: TextStyle(
           fontSize: 19,
-          fontWeight: FontWeight.w600,
+          fontWeight: FontWeight.w500,
           color: scheme.onSurface,
         ),
       ),
@@ -581,7 +588,7 @@ class AppTheme {
         ),
         selectedLabelTextStyle: TextStyle(
           color: scheme.onPrimaryContainer,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w500,
         ),
         unselectedLabelTextStyle: TextStyle(color: scheme.onSurfaceVariant),
         labelType: NavigationRailLabelType.all,
@@ -781,6 +788,48 @@ class AppShape {
   static Color groupFill(ColorScheme scheme) => scheme.surface;
   static Color insetFill(ColorScheme scheme) => scheme.surfaceContainer;
   static Color overlayFill(ColorScheme scheme) => scheme.surfaceContainerHigh;
+}
+
+/// 桌面端轻量级右往左滑入页面过渡。
+///
+/// 替代 Windows/Linux 默认的 [ZoomPageTransitionsBuilder]（中间缩放浮入、
+/// 桌面大窗离屏合成开销高易卡顿），使用纯位移动画保持流畅。
+class _SlideFromRightPageTransitionsBuilder extends PageTransitionsBuilder {
+  const _SlideFromRightPageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final primaryCurve = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    final secondaryCurve = CurvedAnimation(
+      parent: secondaryAnimation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+
+    return SlideTransition(
+      position: Tween<Offset>(
+        begin: Offset.zero,
+        end: const Offset(-0.22, 0.0),
+      ).animate(secondaryCurve),
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(1.0, 0.0),
+          end: Offset.zero,
+        ).animate(primaryCurve),
+        child: RepaintBoundary(child: child),
+      ),
+    );
+  }
 }
 
 /// 监听该控制器即可让 MaterialApp 在运行时应用并保存主题选择。

@@ -68,7 +68,7 @@ class CourseBlock extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
                         fontSize: titleSize,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.w500,
                         color: fg,
                         height: 1.18,
                         decoration: decoration,
@@ -87,7 +87,7 @@ class CourseBlock extends StatelessWidget {
                         '补',
                         style: theme.textTheme.labelSmall?.copyWith(
                           color: brightness == Brightness.dark ? entry.darkBackground : Colors.white,
-                          fontWeight: FontWeight.w700,
+                          fontWeight: FontWeight.w500,
                           fontSize: 10,
                           height: 1.1,
                         ),
@@ -105,7 +105,7 @@ class CourseBlock extends StatelessWidget {
                         '停课',
                         style: theme.textTheme.labelSmall?.copyWith(
                           color: brightness == Brightness.dark ? entry.darkBackground : Colors.white,
-                          fontWeight: FontWeight.w700,
+                          fontWeight: FontWeight.w500,
                           fontSize: 10,
                           height: 1.1,
                         ),

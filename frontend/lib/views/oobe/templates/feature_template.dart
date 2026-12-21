@@ -24,7 +24,7 @@ class FeatureTemplate extends StatelessWidget {
             config.heading,
             style: TextStyle(
               fontSize: 26,
-              fontWeight: FontWeight.w800,
+              fontWeight: FontWeight.w500,
               height: 1.26,
               letterSpacing: -.3,
               color: scheme.onSurface,
@@ -36,7 +36,7 @@ class FeatureTemplate extends StatelessWidget {
             config.subheading,
             style: TextStyle(
               fontSize: 16,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               height: 1.45,
               color: scheme.onSurface.withValues(alpha: .82),
             ),

@@ -28,7 +28,7 @@ class WelcomeTemplate extends StatelessWidget {
             config.heading,
             style: TextStyle(
               fontSize: 30,
-              fontWeight: FontWeight.w800,
+              fontWeight: FontWeight.w500,
               height: 1.24,
               letterSpacing: -.3,
               color: scheme.onSurface,
@@ -40,7 +40,7 @@ class WelcomeTemplate extends StatelessWidget {
             config.subheading,
             style: TextStyle(
               fontSize: 17,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               height: 1.4,
               color: scheme.primary,
             ),

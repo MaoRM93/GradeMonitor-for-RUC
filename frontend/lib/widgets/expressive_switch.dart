@@ -59,6 +59,7 @@ class _ExpressiveSwitchState extends State<ExpressiveSwitch>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     // The inactive track needs enough tonal separation to remain legible on
     // every preset, particularly the near-black surfaces in dark mode.
+    final disabled = widget.onChanged == null;
     final inactiveTrack = Color.alphaBlend(
       scheme.onSurface.withValues(alpha: isDark ? .16 : .075),
       scheme.surfaceContainerHighest,
@@ -71,13 +72,11 @@ class _ExpressiveSwitchState extends State<ExpressiveSwitch>
       scheme.onSurface.withValues(alpha: isDark ? .72 : .56),
       inactiveTrack,
     );
-    return Semantics(
+    final switchWidget = Semantics(
       toggled: widget.value,
-      enabled: widget.onChanged != null,
+      enabled: !disabled,
       child: GestureDetector(
-        onTap: widget.onChanged == null
-            ? null
-            : () => widget.onChanged!(!widget.value),
+        onTap: disabled ? null : () => widget.onChanged!(!widget.value),
         child: SizedBox(
           height: widget.height,
           child: AspectRatio(
@@ -90,7 +89,7 @@ class _ExpressiveSwitchState extends State<ExpressiveSwitch>
                   animation: _controller,
                   builder: (context, _) {
                     final t = _controller.value;
-                    final thumb = lerpDouble(h * .52, h * .78, t)!;
+                    final thumb = lerpDouble(h * .58, h * .78, t)!;
                     final inset = (h - thumb) / 2;
                     final left = lerpDouble(inset, w - inset - thumb, t)!;
                     return DecoratedBox(
@@ -117,14 +116,32 @@ class _ExpressiveSwitchState extends State<ExpressiveSwitch>
                                 ),
                                 shape: BoxShape.circle,
                               ),
-                              child: Opacity(
-                                opacity: Curves.easeIn.transform(t),
-                                child: CustomPaint(
-                                  painter: _CheckPainter(
-                                    color: scheme.primary,
-                                    stroke: thumb * .105,
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  Opacity(
+                                    opacity: Curves.easeOut.transform(
+                                      (1 - t).clamp(0.0, 1.0),
+                                    ),
+                                    child: CustomPaint(
+                                      painter: _CrossPainter(
+                                        color: inactiveTrack,
+                                        stroke: thumb * .11,
+                                      ),
+                                    ),
                                   ),
-                                ),
+                                  Opacity(
+                                    opacity: Curves.easeIn.transform(
+                                      t.clamp(0.0, 1.0),
+                                    ),
+                                    child: CustomPaint(
+                                      painter: _CheckPainter(
+                                        color: scheme.primary,
+                                        stroke: thumb * .105,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
@@ -139,7 +156,38 @@ class _ExpressiveSwitchState extends State<ExpressiveSwitch>
         ),
       ),
     );
+    return disabled ? Opacity(opacity: .42, child: switchWidget) : switchWidget;
   }
+}
+
+class _CrossPainter extends CustomPainter {
+  const _CrossPainter({required this.color, required this.stroke});
+
+  final Color color;
+  final double stroke;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = stroke
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(
+      Offset(size.width * .31, size.height * .31),
+      Offset(size.width * .69, size.height * .69),
+      paint,
+    );
+    canvas.drawLine(
+      Offset(size.width * .69, size.height * .31),
+      Offset(size.width * .31, size.height * .69),
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _CrossPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.stroke != stroke;
 }
 
 class _CheckPainter extends CustomPainter {

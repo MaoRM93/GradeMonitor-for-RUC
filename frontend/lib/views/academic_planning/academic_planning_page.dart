@@ -15,6 +15,7 @@ import '../../core/service/feature_gate_service.dart';
 import '../../core/service/nav_signal.dart' as nav_signal;
 import '../../core/service/platform_info.dart';
 import '../../core/theme/app_theme.dart';
+import '../../widgets/collapsing_top_bar.dart';
 import '../../widgets/section_switch.dart';
 import '../progress/progress_page.dart';
 import '../scheme/scheme_page.dart';
@@ -189,6 +190,76 @@ class _AcademicPlanningPageState extends ConsumerState<AcademicPlanningPage> {
             ),
           );
         }
+        final segmentBar = showTabs
+            ? Padding(
+                padding: EdgeInsets.fromLTRB(hPad, 6, hPad, 8),
+                child: SectionSwitch<AcademicPlanningTab>(
+                  expand: true,
+                  sections: const [
+                    (
+                      value: AcademicPlanningTab.progress,
+                      label: '修读进度',
+                      icon: Icons.donut_large_rounded,
+                    ),
+                    (
+                      value: AcademicPlanningTab.scheme,
+                      label: '方案计算',
+                      icon: Icons.calculate_rounded,
+                    ),
+                  ],
+                  selected: effective,
+                  onSelected: _select,
+                ),
+              )
+            : null;
+
+        final stackBody = IndexedStack(
+          index: activeIndex,
+          sizing: StackFit.expand,
+          children: panes,
+        );
+
+        if (compact) {
+          final topInset = MediaQuery.paddingOf(context).top;
+          return Scaffold(
+            backgroundColor: Colors.transparent,
+            body: NestedScrollView(
+              headerSliverBuilder: (context, _) => [
+                SliverPersistentHeader(
+                  pinned: true,
+                  delegate: CollapsingTopBarDelegate(
+                    title: '学业发展',
+                    topInset: topInset,
+                    horizontalPadding: hPad,
+                    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+                    titleColor: cs.onSurface,
+                    expandedHeight: 68,
+                    collapsedHeight: 48,
+                    expandedFontSize: 26,
+                    collapsedFontSize: 18,
+                    expandedBottomOffset: 8,
+                    trailing: const PlanningActions(),
+                    revisionKey: effective,
+                  ),
+                ),
+                if (segmentBar != null)
+                  SliverPersistentHeader(
+                    pinned: true,
+                    delegate: PinnedSegmentBarDelegate(
+                      height: 58,
+                      backgroundColor: Theme.of(
+                        context,
+                      ).scaffoldBackgroundColor,
+                      revisionKey: effective,
+                      child: segmentBar,
+                    ),
+                  ),
+              ],
+              body: stackBody,
+            ),
+          );
+        }
+
         return Scaffold(
           backgroundColor: Colors.transparent,
           body: SafeArea(
@@ -196,28 +267,30 @@ class _AcademicPlanningPageState extends ConsumerState<AcademicPlanningPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    hPad,
-                    compact ? 30 : 44,
-                    hPad,
-                    0,
-                  ),
+                  padding: EdgeInsets.fromLTRB(hPad, 44, hPad, 0),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(children: [
-                      Text(
-                        '学业发展',
-                        style: TextStyle(
-                          fontFamily: AppTheme.sansFontFamily,
-                          fontSize: compact ? 26 : 30,
-                          fontWeight: FontWeight.w700,
-                          color: cs.onSurface,
-                        ),
+                      Row(
+                        children: [
+                          Text(
+                            '学业发展',
+                            style: TextStyle(
+                              fontFamily: AppTheme.sansFontFamily,
+                              fontSize: 30,
+                              fontWeight: FontWeight.w500,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: PlanningActions(),
+                            ),
+                          ),
+                        ],
                       ),
-                        const SizedBox(width: 8),
-                        const Expanded(child: Align(alignment: Alignment.centerRight, child: PlanningActions())),
-                      ]),
                       if (showTabs) ...[
                         const SizedBox(height: 14),
                         SectionSwitch<AcademicPlanningTab>(
@@ -242,13 +315,7 @@ class _AcademicPlanningPageState extends ConsumerState<AcademicPlanningPage> {
                   ),
                 ),
                 const SizedBox(height: 8),
-                Expanded(
-                  child: IndexedStack(
-                    index: activeIndex,
-                    sizing: StackFit.expand,
-                    children: panes,
-                  ),
-                ),
+                Expanded(child: stackBody),
               ],
             ),
           ),

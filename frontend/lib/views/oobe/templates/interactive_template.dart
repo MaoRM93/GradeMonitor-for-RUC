@@ -56,7 +56,7 @@ class _InteractiveTemplateState extends State<InteractiveTemplate> {
             config.heading,
             style: TextStyle(
               fontSize: 26,
-              fontWeight: FontWeight.w800,
+              fontWeight: FontWeight.w500,
               height: 1.26,
               color: scheme.onSurface,
             ),
@@ -67,7 +67,7 @@ class _InteractiveTemplateState extends State<InteractiveTemplate> {
             config.subheading,
             style: TextStyle(
               fontSize: 16,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               height: 1.45,
               color: scheme.onSurface.withValues(alpha: .82),
             ),
@@ -114,7 +114,7 @@ class _InteractiveTemplateState extends State<InteractiveTemplate> {
                   c.label,
                   style: TextStyle(
                     fontSize: 14.5,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                     color: scheme.onSurface,
                   ),
                 ),
@@ -137,7 +137,7 @@ class _InteractiveTemplateState extends State<InteractiveTemplate> {
                 c.label,
                 style: TextStyle(
                   fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w500,
                   color: scheme.onSurface,
                 ),
               ),
@@ -170,7 +170,7 @@ class _InteractiveTemplateState extends State<InteractiveTemplate> {
                               option.label,
                               style: TextStyle(
                                 fontSize: 13.5,
-                                fontWeight: FontWeight.w600,
+                                fontWeight: FontWeight.w500,
                                 color: adapter.stringValue(c) == option.value
                                     ? scheme.onPrimary
                                     : scheme.onSurface,
@@ -194,7 +194,7 @@ class _InteractiveTemplateState extends State<InteractiveTemplate> {
                 c.label,
                 style: TextStyle(
                   fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w500,
                   color: scheme.onSurface,
                 ),
               ),
@@ -242,7 +242,7 @@ class _InteractiveTemplateState extends State<InteractiveTemplate> {
                 c.label,
                 style: TextStyle(
                   fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w500,
                   color: scheme.onSurface,
                 ),
               ),
@@ -299,7 +299,7 @@ class _InteractiveTemplateState extends State<InteractiveTemplate> {
                       c.label,
                       style: TextStyle(
                         fontSize: 14.5,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w500,
                         color: scheme.onSurface,
                       ),
                     ),
@@ -441,7 +441,7 @@ class _MinutesControl extends StatelessWidget {
                   spec.label,
                   style: TextStyle(
                     fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                     color: scheme.onSurface,
                   ),
                 ),
@@ -450,7 +450,7 @@ class _MinutesControl extends StatelessWidget {
                 _formatMinutes(value),
                 style: TextStyle(
                   fontSize: 13,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w500,
                   color: scheme.primary,
                 ),
               ),
@@ -513,7 +513,7 @@ class _MinutesControl extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 12,
                     color: scheme.primary,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
             ],
@@ -562,7 +562,7 @@ class _AppearanceChooser extends StatelessWidget {
               label,
               style: TextStyle(
                 fontSize: 13,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w500,
                 color: selected ? scheme.onPrimary : scheme.onSurface,
               ),
             ),

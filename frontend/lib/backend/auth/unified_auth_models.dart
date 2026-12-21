@@ -337,6 +337,15 @@ String maskAccount(String account) {
 class AuthPolicy {
   AuthPolicy._();
 
+  /// 主动授权刷新窗口起点：5 天 = 120 小时。
+  static const Duration autoRefreshLead = Duration(hours: 120);
+
+  /// 第一次到期前提醒：6 天 = 144 小时（与 [AuthReminderService] 共用）。
+  static const Duration reminderLead = Duration(hours: 144);
+
+  /// 第二次到期前提醒：6.5 天 = 156 小时（与 [AuthReminderService] 共用）。
+  static const Duration lateReminderLead = Duration(hours: 156);
+
   /// 重新认证周期：7 天 = 168 小时。
   static const Duration reauthInterval = Duration(days: 7);
 
@@ -350,7 +359,11 @@ class AuthPolicy {
   /// 预留缓冲（约 24 小时）。
   static const Duration buffer = Duration(hours: 24);
 
-  /// 由最近一次主动认证时间计算下次要求重新认证的时间。
+  /// 由当前周期基准时间计算下次主动刷新时间（+120 小时）。
+  static DateTime autoRefreshDueAt(DateTime lastActiveAuthUtc) =>
+      lastActiveAuthUtc.toUtc().add(autoRefreshLead);
+
+  /// 由最近一次有效认证时间计算下次要求重新认证的时间（+168 小时）。
   static DateTime nextReauthAt(DateTime lastActiveAuthUtc) =>
       lastActiveAuthUtc.toUtc().add(reauthInterval);
 
@@ -477,19 +490,32 @@ class UnifiedAuthRecord {
     this.account = '',
     this.passwordsShared = true,
     this.lastActiveAuthUtc,
+    this.lastUserAuthUtc,
     this.mySessionSaved = false,
     this.careerEnabled = false,
     this.vSessionSaved = false,
     this.careerAuthorized = false,
     this.lastReminderCycle,
     this.lastReminderUtc,
+    this.lastAutoRefreshUtc,
+    this.lastAutoRefreshOkUtc,
+    this.autoRefreshCycle,
     this.migratedLegacy = false,
     this.myLoginMode = 'cas',
   });
 
   final String account;
   final bool passwordsShared;
+
+  /// 当前滚动认证周期基准时间（UTC）。
+  ///
+  /// 用户主动登录成功与 120 小时授权刷新成功都会更新本字段；
+  /// 第 120/144/156/168 小时的业务节点全部基于此时间计算。
   final DateTime? lastActiveAuthUtc;
+
+  /// 最近一次用户主动登录成功时间（UTC），用于保留历史语义。
+  final DateTime? lastUserAuthUtc;
+
   final bool mySessionSaved;
   final bool careerEnabled;
   final bool vSessionSaved;
@@ -500,6 +526,15 @@ class UnifiedAuthRecord {
 
   /// 最近一次重新登录提醒的时间（UTC），用于区分两次到期前提醒。
   final DateTime? lastReminderUtc;
+
+  /// 最近一次自动刷新尝试时间（UTC）。
+  final DateTime? lastAutoRefreshUtc;
+
+  /// 最近一次自动刷新成功时间（UTC）。
+  final DateTime? lastAutoRefreshOkUtc;
+
+  /// 最近一次自动刷新尝试所属的认证周期标识（幂等键）。
+  final String? autoRefreshCycle;
 
   /// 旧版本凭据是否已完成迁移。
   final bool migratedLegacy;
@@ -512,6 +547,11 @@ class UnifiedAuthRecord {
       ? null
       : AuthPolicy.nextReauthAt(lastActiveAuthUtc!);
 
+  /// 下次主动刷新的时间。
+  DateTime? get nextAutoRefreshUtc => lastActiveAuthUtc == null
+      ? null
+      : AuthPolicy.autoRefreshDueAt(lastActiveAuthUtc!);
+
   /// 当前周期标识。
   String? get cycleId => lastActiveAuthUtc?.toUtc().toIso8601String();
 
@@ -519,16 +559,22 @@ class UnifiedAuthRecord {
     String? account,
     bool? passwordsShared,
     DateTime? lastActiveAuthUtc,
+    DateTime? lastUserAuthUtc,
     bool? mySessionSaved,
     bool? careerEnabled,
     bool? vSessionSaved,
     bool? careerAuthorized,
     String? lastReminderCycle,
     DateTime? lastReminderUtc,
+    DateTime? lastAutoRefreshUtc,
+    DateTime? lastAutoRefreshOkUtc,
+    String? autoRefreshCycle,
     bool? migratedLegacy,
     String? myLoginMode,
     bool clearLastActiveAuth = false,
+    bool clearLastUserAuth = false,
     bool clearLastReminder = false,
+    bool clearAutoRefreshCycle = false,
   }) {
     return UnifiedAuthRecord(
       account: account ?? this.account,
@@ -536,6 +582,9 @@ class UnifiedAuthRecord {
       lastActiveAuthUtc: clearLastActiveAuth
           ? null
           : (lastActiveAuthUtc ?? this.lastActiveAuthUtc),
+      lastUserAuthUtc: clearLastUserAuth
+          ? null
+          : (lastUserAuthUtc ?? this.lastUserAuthUtc),
       mySessionSaved: mySessionSaved ?? this.mySessionSaved,
       careerEnabled: careerEnabled ?? this.careerEnabled,
       vSessionSaved: vSessionSaved ?? this.vSessionSaved,
@@ -546,6 +595,11 @@ class UnifiedAuthRecord {
       lastReminderUtc: clearLastReminder
           ? null
           : (lastReminderUtc ?? this.lastReminderUtc),
+      lastAutoRefreshUtc: lastAutoRefreshUtc ?? this.lastAutoRefreshUtc,
+      lastAutoRefreshOkUtc: lastAutoRefreshOkUtc ?? this.lastAutoRefreshOkUtc,
+      autoRefreshCycle: clearAutoRefreshCycle
+          ? null
+          : (autoRefreshCycle ?? this.autoRefreshCycle),
       migratedLegacy: migratedLegacy ?? this.migratedLegacy,
       myLoginMode: myLoginMode ?? this.myLoginMode,
     );
@@ -555,12 +609,16 @@ class UnifiedAuthRecord {
     'account': account,
     'passwords_shared': passwordsShared,
     'last_active_auth_utc': lastActiveAuthUtc?.toUtc().toIso8601String(),
+    'last_user_auth_utc': lastUserAuthUtc?.toUtc().toIso8601String(),
     'my_session_saved': mySessionSaved,
     'career_enabled': careerEnabled,
     'v_session_saved': vSessionSaved,
     'career_authorized': careerAuthorized,
     'last_reminder_cycle': lastReminderCycle,
     'last_reminder_utc': lastReminderUtc?.toUtc().toIso8601String(),
+    'last_auto_refresh_utc': lastAutoRefreshUtc?.toUtc().toIso8601String(),
+    'last_auto_refresh_ok_utc': lastAutoRefreshOkUtc?.toUtc().toIso8601String(),
+    'auto_refresh_cycle': autoRefreshCycle,
     'migrated_legacy': migratedLegacy,
     'my_login_mode': myLoginMode,
   };
@@ -575,12 +633,16 @@ class UnifiedAuthRecord {
       account: json['account']?.toString() ?? '',
       passwordsShared: json['passwords_shared'] != false,
       lastActiveAuthUtc: parse(json['last_active_auth_utc']),
+      lastUserAuthUtc: parse(json['last_user_auth_utc']),
       mySessionSaved: json['my_session_saved'] == true,
       careerEnabled: json['career_enabled'] == true,
       vSessionSaved: json['v_session_saved'] == true,
       careerAuthorized: json['career_authorized'] == true,
       lastReminderCycle: json['last_reminder_cycle']?.toString(),
       lastReminderUtc: parse(json['last_reminder_utc']),
+      lastAutoRefreshUtc: parse(json['last_auto_refresh_utc']),
+      lastAutoRefreshOkUtc: parse(json['last_auto_refresh_ok_utc']),
+      autoRefreshCycle: json['auto_refresh_cycle']?.toString(),
       migratedLegacy: json['migrated_legacy'] == true,
       myLoginMode: (json['my_login_mode']?.toString().isNotEmpty ?? false)
           ? json['my_login_mode'].toString()

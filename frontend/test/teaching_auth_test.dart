@@ -51,7 +51,7 @@ void main() {
     );
     expect(CasLogin.hasCastgc(session), isTrue);
   });
-  test('仅同账号 CAS 在主动认证后 168 小时内可续期，不开启密码重登', () {
+  test('仅同账号 CAS 在主动认证后 168 小时内可续期，并开启静默密码重登', () {
     final start = DateTime.utc(2026, 1, 1);
     final record = UnifiedAuthRecord(account: 'a', lastActiveAuthUtc: start);
     final end = start.add(const Duration(hours: 168));
@@ -71,7 +71,7 @@ void main() {
       ),
       isFalse,
     );
-    expect(LoginManager.automaticRenewal, isFalse);
+    expect(LoginManager.automaticRenewal, isTrue);
   });
 
   test('相同版本的多个401仅续期一次，迟到的401复用新版本', () async {

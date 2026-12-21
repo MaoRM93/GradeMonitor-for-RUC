@@ -258,7 +258,7 @@ class _AndroidKeepAliveChecklistState extends State<AndroidKeepAliveChecklist>
                   title,
                   style: TextStyle(
                     fontSize: 14.5,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                     color: cs.onSurface,
                   ),
                 ),
@@ -273,7 +273,7 @@ class _AndroidKeepAliveChecklistState extends State<AndroidKeepAliveChecklist>
                   statusText,
                   style: TextStyle(
                     fontSize: 11,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                     color: badgeColor,
                   ),
                 ),
@@ -336,7 +336,7 @@ class _AndroidKeepAliveChecklistState extends State<AndroidKeepAliveChecklist>
                   '允许后台运行与自启动',
                   style: TextStyle(
                     fontSize: 14.5,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                     color: cs.onSurface,
                   ),
                 ),
@@ -389,7 +389,7 @@ class _AndroidKeepAliveChecklistState extends State<AndroidKeepAliveChecklist>
                       '查看 dontkillmyapp.com 完整机型指南 ↗',
                       style: TextStyle(
                         fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w500,
                         color: cs.primary,
                         decoration: TextDecoration.underline,
                         decorationColor: cs.primary,
@@ -453,7 +453,7 @@ class _AndroidKeepAliveChecklistState extends State<AndroidKeepAliveChecklist>
                     '后台常驻保活通知',
                     style: TextStyle(
                       fontSize: 14.5,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                       color: cs.onSurface,
                     ),
                   ),
@@ -519,7 +519,7 @@ Future<void> showAndroidKeepAliveSheet(BuildContext context) {
                     '后台运行与通知权限',
                     style: TextStyle(
                       fontSize: 20,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w500,
                       color: cs.onSurface,
                     ),
                   ),
@@ -632,7 +632,7 @@ class _AndroidKeepAliveReminderBannerState
                   '建议完成后台保活设置',
                   style: TextStyle(
                     fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w500,
                     color: cs.onSurface,
                   ),
                 ),

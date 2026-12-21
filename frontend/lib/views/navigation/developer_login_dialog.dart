@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/network/api_client.dart';
@@ -18,9 +19,9 @@ import '../../core/theme/app_theme.dart';
 ///     按钮关闭弹窗，不再给重试机会。这是"别人的账号"该看到的东西。
 ///   - **网络/服务异常**（其它）：保留表单，错误用小字提示在下方，可重试。
 ///
-/// 注意：ApiClient 的 `validateStatus` 放行全部 4xx（业务接口靠状态码分支
-/// 而不是靠抛异常），所以这里必须自己判断 `statusCode`，不能"请求没抛异常
-/// 就当成功"——否则空输入会被后端拒绝、前端却当成登录成功。
+/// 注意：`ApiClient` 的 `validateStatus` 会将 4xx/5xx 视为 [DioException]，
+/// 因此在 `catch` 分支里也要按 `response.statusCode` 与 `detail` 分流处理，
+/// 不能直接把原始异常文案展示给用户。
 class DeveloperLoginDialog extends StatefulWidget {
   final ApiClient api;
   const DeveloperLoginDialog({required this.api, super.key});
@@ -63,7 +64,13 @@ class _DeveloperLoginDialogState extends State<DeveloperLoginDialog> {
 
   Future<void> _submit() async {
     final account = _account.text.trim();
-    final token = _token.text.trim();
+    var token = _token.text.trim();
+    if (token.toLowerCase().startsWith('bearer ')) {
+      token = token.substring(7).trim();
+    } else if (token.toLowerCase().startsWith('token ')) {
+      token = token.substring(6).trim();
+    }
+    token = token.replaceAll(RegExp(r'\s+'), '');
     // 空输入直接拦在前端，不发请求：后端会回 401，但没必要跑一趟网络。
     if (account.isEmpty || token.isEmpty) {
       setState(() => _error = '请输入 Account 与 Password。');
@@ -100,9 +107,18 @@ class _DeveloperLoginDialogState extends State<DeveloperLoginDialog> {
       if (!mounted) return;
       developerOptionsEnabled.value = true;
       requestNav(AppNavTarget.settings);
-      Navigator.pop(context);
-    } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      Navigator.pop(context, true);
+    } on DioException catch (e) {
+      if (!mounted) return;
+      final code = e.response?.statusCode ?? 0;
+      final data = e.response?.data;
+      if (code == 401) {
+        setState(() => _rejected = true);
+      } else {
+        setState(() => _error = _detailOfResponse(data, code));
+      }
+    } catch (_) {
+      if (mounted) setState(() => _error = '登录失败，请稍后重试。');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -129,8 +145,12 @@ class _DeveloperLoginDialogState extends State<DeveloperLoginDialog> {
       if (!mounted) return;
       developerOptionsEnabled.value = false;
       setState(() => _existingLogin = '');
-    } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+    } on DioException catch (e) {
+      if (!mounted) return;
+      final code = e.response?.statusCode ?? 0;
+      setState(() => _error = _detailOfResponse(e.response?.data, code));
+    } catch (_) {
+      if (mounted) setState(() => _error = '退出失败，请稍后重试。');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -142,22 +162,24 @@ class _DeveloperLoginDialogState extends State<DeveloperLoginDialog> {
       title: const Text('Login'),
       content: SizedBox(
         width: 340,
-        child: _probing
-            ? const Padding(
-                padding: EdgeInsets.symmetric(vertical: 18),
-                child: Center(
-                  child: SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+        child: SingleChildScrollView(
+          child: _probing
+              ? const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 18),
+                  child: Center(
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
                   ),
-                ),
-              )
-            : _rejected
-            ? _buildRejected(context)
-            : _existingLogin.isNotEmpty
-            ? _buildLoggedIn(context)
-            : _buildForm(context),
+                )
+              : _rejected
+              ? _buildRejected(context)
+              : _existingLogin.isNotEmpty
+              ? _buildLoggedIn(context)
+              : _buildForm(context),
+        ),
       ),
       actions: _buildActions(context),
     );
@@ -169,7 +191,7 @@ class _DeveloperLoginDialogState extends State<DeveloperLoginDialog> {
     style: TextStyle(
       color: AppTheme.error,
       fontSize: 14,
-      fontWeight: FontWeight.w600,
+      fontWeight: FontWeight.w500,
       height: 1.5,
     ),
   );
@@ -182,7 +204,7 @@ class _DeveloperLoginDialogState extends State<DeveloperLoginDialog> {
       children: [
         Text(
           '已登录：$_existingLogin',
-          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
         ),
         const SizedBox(height: 16),
         OutlinedButton(
@@ -207,6 +229,9 @@ class _DeveloperLoginDialogState extends State<DeveloperLoginDialog> {
         TextField(
           controller: _account,
           autofocus: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          textCapitalization: TextCapitalization.none,
           textInputAction: TextInputAction.next,
           decoration: const InputDecoration(labelText: 'Account'),
         ),
@@ -214,6 +239,10 @@ class _DeveloperLoginDialogState extends State<DeveloperLoginDialog> {
         TextField(
           controller: _token,
           obscureText: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          maxLines: 1,
+          keyboardType: TextInputType.visiblePassword,
           style: const TextStyle(letterSpacing: -1.2),
           onSubmitted: (_) => _busy ? null : _submit(),
           decoration: const InputDecoration(

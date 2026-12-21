@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Directory, File, HttpClient, Platform, Process;
+import 'dart:io' show Directory, File, HttpClient, FileMode, Platform, Process;
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
@@ -18,6 +18,38 @@ import 'feature_gate_service.dart';
 import 'platform_info.dart';
 import 'ui_prefs_service.dart';
 import 'update_verifier.dart';
+
+/// 一个弹窗持有一个下载任务。暂停保留断点，取消只清理该任务的临时文件。
+class UpdateDownload {
+  final _requests = <CancelToken>{};
+  File? _part;
+  bool _active = false;
+  bool paused = false;
+  bool cancelled = false;
+
+  void pause() {
+    paused = true;
+    for (final request in _requests) {
+      request.cancel();
+    }
+  }
+
+  void cancel() {
+    cancelled = true;
+    pause();
+    if (!_active) _discard();
+  }
+
+  void _discard() {
+    final file = _part;
+    if (file != null && file.existsSync()) file.deleteSync();
+    _part = null;
+  }
+
+  void _check() {
+    if (paused || cancelled) throw StateError('下载已停止');
+  }
+}
 
 /// GitHub Release 的安装包资源
 class ReleaseAsset {
@@ -238,6 +270,9 @@ class UpdateService {
   /// 再发请求，否则反复启动很容易耗尽 GitHub 匿名 API 限额。
   static const String _releasesListApi =
       'https://api.github.com/repos/$repoOwner/$repoName/releases?per_page=100';
+
+  /// 最近一次成功检查的结果，手动与后台检查共用。
+  static final updateAvailable = ValueNotifier<bool>(false);
 
   /// 仅在成功取得正式版后更新，网络失败时沿用上次判断。
   static final isBetaBuild = ValueNotifier<bool>(false);
@@ -761,6 +796,7 @@ class UpdateService {
               _displayVersionForTag(stableTag, isPrerelease: false),
             );
           }
+          updateAvailable.value = hasUpdate;
           if (hasUpdate) {
             _log.info('发现新版本: $latestVersion（当前 $_currentVersion，来源=$source）');
             if (silent) updateFound.value = result;
@@ -1818,6 +1854,7 @@ class UpdateService {
   Future<String> downloadRelease(
     ReleaseAsset asset, {
     void Function(int received, int total)? onProgress,
+    UpdateDownload? task,
     @visibleForTesting Directory? destinationDirectory,
   }) async {
     final dir = destinationDirectory ?? Directory(_downloadsDir());
@@ -1839,22 +1876,19 @@ class UpdateService {
 
     // 同名顺延，避免覆盖
     String targetPath = _join(dirPath, name);
-    if (File(targetPath).existsSync()) {
-      final dot = name.lastIndexOf('.');
-      final stem = dot > 0 ? name.substring(0, dot) : name;
-      final ext = dot > 0 ? name.substring(dot) : '';
-      for (int i = 2; i < 100; i++) {
-        final candidate = _join(dirPath, '$stem ($i)$ext');
-        if (!File(candidate).existsSync()) {
-          targetPath = candidate;
-          break;
-        }
-      }
+    final job = task ?? UpdateDownload();
+    if (job._active || job.cancelled) throw StateError('下载任务不可用');
+    job.paused = false;
+    if (name == '.' || name == '..' || name.contains('\\')) throw FormatException('安装包文件名无效');
+    final dot = name.lastIndexOf('.');
+    final stem = dot > 0 ? name.substring(0, dot) : name;
+    final ext = dot > 0 ? name.substring(dot) : '';
+    for (int i=2; File(targetPath).existsSync();i++) {
+      targetPath = _join(dirPath, '$stem ($i)$ext');
     }
-
     // 临时文件：下载完成后改为正式名
     final tmpPath = '$targetPath.part';
-    final tmpFile = File(tmpPath);
+    final tmpFile = job._part ?? File(tmpPath);
 
     // 上次中断留下的 .part 文件可直接续传。大于发布资产标称大小的
     // 临时文件不可能有效，避免 Range 起点落在文件末尾之后。
@@ -1863,16 +1897,10 @@ class UpdateService {
       tmpFile.deleteSync();
       resumeOffset = 0;
     }
-    if (asset.size > 0 && resumeOffset == asset.size) {
-      tmpFile.renameSync(targetPath);
-      _log.info('更新包已从完整的临时文件恢复: $targetPath');
-      onProgress?.call(asset.size, asset.size);
-      return targetPath;
-    }
-
     final dio = Dio(
       BaseOptions(
-        connectTimeout: const Duration(seconds: 30),
+        connectTimeout: const Duration(seconds: 10),
+        receiveTimeout: const Duration(seconds: 15),
         headers: {'User-Agent': 'GradeMonitor-UpdateDownload'},
         followRedirects: true,
         validateStatus: (status) => status != null && status < 400,
@@ -1896,67 +1924,119 @@ class UpdateService {
         if (u.trim().isNotEmpty && u != asset.url) u,
     ];
 
-    Future<void> runDownload(String downloadUrl, int offset) async {
-      final resuming = offset > 0;
-      await dio.download(
-        downloadUrl,
-        tmpPath,
-        onReceiveProgress: (received, total) {
-          final overallReceived = offset + received;
-          final overallTotal = total > 0
-              ? offset + total
-              : (asset.size > 0 ? asset.size : total);
-          onProgress?.call(overallReceived, overallTotal);
-        },
-        options: Options(
-          responseType: ResponseType.bytes,
-          headers: resuming ? {'Range': 'bytes=$offset-'} : null,
-          // 续传必须得到 206。若服务器忽略 Range 返回 200，
-          // Dio 会在写文件前拒绝该响应，防止把整包追加两次。
-          validateStatus: (status) => resuming
-              ? status == 206
-              : status != null && status >= 200 && status < 300,
-        ),
-        fileAccessMode: resuming ? FileAccessMode.append : FileAccessMode.write,
-        // 保留已下载内容，下次从断点继续。
-        deleteOnError: false,
-      );
-    }
-
-    try {
-      Object? lastErr;
-      var downloaded = false;
-      for (var i = 0; i < candidateUrls.length; i++) {
-        final url = candidateUrls[i];
+    // 大包同时试读两个源的前 128 KiB，直接沿用先读完的连接。
+    // 只有胜出的请求可以写文件，另一条连接立即取消。
+    Future<void> transfer(List<String> urls, int offset) async {
+      final tokens = [for(final _ in urls) CancelToken()];
+      job._requests.addAll(tokens);
+      final done = Completer<void>();
+      int remaining = urls.length;
+      int? winner;
+      Future<void> attempt(int index) async {
+        final token = tokens[index];
+        StreamIterator<List<int>>? chunks;
         try {
-          try {
-            await runDownload(url, resumeOffset);
-          } on DioException catch (e) {
-            // 一些 CDN 不支持 Range，或签名 URL 变化后不接受旧断点。
-            // 仅在“续传请求已到达服务器但未获得 206”时从头下载；
-            // DNS、连接中断等错误仍保留断点。
-            if (resumeOffset > 0 && e.response?.statusCode != null) {
-              if (tmpFile.existsSync()) tmpFile.deleteSync();
-              resumeOffset = 0;
-              await runDownload(url, 0);
-            } else {
-              rethrow;
+          final response = await dio.get<ResponseBody>(urls[index],
+            cancelToken: token,
+            options:Options(responseType:ResponseType.stream,
+              headers:{'Accept-Encoding':'identity',if(offset>0)'Range':'bytes=$offset-'},
+              validateStatus:(code)=>code==200||code==206));
+          final partial=response.statusCode==206;
+          final start=partial?offset:0;
+          final range=response.headers.value('content-range')??'';
+          if(partial && (!range.startsWith('bytes $offset-') ||
+             (asset.size>0 && range!='bytes $offset-${asset.size-1}/${asset.size}'))) {
+            throw FormatException('续传范围不匹配');
+          }
+          final length=int.tryParse(response.headers.value('content-length')??'');
+          if(length!=null && asset.size>0 && start+length!=asset.size) {
+            throw FormatException('更新包大小不匹配');
+          }
+          final total=asset.size>0?asset.size:(length??0)+start;
+          final stream=StreamIterator<List<int>>(response.data!.stream);
+          chunks=stream;
+          final prefix=<List<int>>[];
+          int count=0;
+          do {
+            if(!await stream.moveNext()) break;
+            prefix.add(stream.current);
+            count+=stream.current.length;
+          } while(urls.length>1 && count<128*1024 && start+count<total);
+          job._check();
+          if(count==0) throw FormatException('空下载响应');
+          if(winner!=null) return;
+          winner=index;
+          for(final other in tokens) {
+            if(other!=token) other.cancel();
+          }
+          candidateUrls.remove(urls[index]);
+          var received=start;
+          final output=tmpFile.openWrite(mode:partial?FileMode.append:FileMode.write);
+          Stream<List<int>> data() async* {
+            yield* Stream.fromIterable(prefix);
+            while(await stream.moveNext()) {
+              yield stream.current;
             }
           }
-          downloaded = true;
-          break;
-        } catch (e) {
-          lastErr = e;
-          if (i + 1 < candidateUrls.length) {
-            _log.warning('下载源 ${i + 1} 失败，切换备用下载源: $e');
-            resumeOffset = tmpFile.existsSync() ? tmpFile.lengthSync() : 0;
+          try {
+            await output.addStream(data().map((bytes){
+              job._check();
+              received+=bytes.length;
+              if(total>0 && received>total) throw FormatException('更新包超出预期大小');
+              onProgress?.call(received,total);
+              return bytes;
+            }));
+          } finally {
+            await output.close();
           }
+          job._check();
+          if(total>0 && received!=total) throw FormatException('下载未完成');
+          done.complete();
+        } catch(e,st) {
+          if(winner==index || (winner==null && remaining==1)) {
+            done.completeError(e,st);
+          }
+        } finally {
+          remaining--;
+          job._requests.remove(token);
+          token.cancel();
+          await chunks?.cancel();
         }
       }
-      if (!downloaded && lastErr != null) {
-        throw lastErr;
+      for(var i=0;i<urls.length;i++) {
+        unawaited(attempt(i));
       }
-      final tmp = File(tmpPath);
+      await done.future;
+    }
+
+    if(!_activeDownloads.add(tmpFile.path)) throw StateError('该安装包正在下载');
+    job._part = tmpFile;
+    job._active = true;
+    try {
+      while(asset.size<=0 || resumeOffset!=asset.size) {
+        job._check();
+        final sources=candidateUrls.take(asset.size>=1024*1024 && resumeOffset==0 ? 2 : 1).toList();
+        try {
+          await transfer(sources,resumeOffset);
+          break;
+        } catch(e) {
+          job._check();
+          if(candidateUrls.contains(sources.first) && sources.every(candidateUrls.contains)) {
+            candidateUrls.removeWhere(sources.contains);
+          }
+          if(candidateUrls.isEmpty) {
+            if (resumeOffset>0 && e is DioException && e.response?.statusCode==416) {
+              candidateUrls.add(sources.first);
+              resumeOffset=0;
+              continue;
+            }
+            rethrow;
+          }
+          resumeOffset=tmpFile.existsSync()?tmpFile.lengthSync():0;
+        }
+      }
+      final tmp = tmpFile;
+
       if (!tmp.existsSync()) {
         throw Exception('下载未完成（临时文件丢失）');
       }
@@ -1967,7 +2047,7 @@ class UpdateService {
       // 若远端资产元数据附带 SHA-256 摘要，下载落盘前先做完整性校验，损坏即清理临时文件。
       final expectedDigest = asset.digestHex;
       if (expectedDigest.length == 64) {
-        final actualDigest = (await UpdateVerifier.sha256OfFile(tmpPath))
+        final actualDigest = (await UpdateVerifier.sha256OfFile(tmp.path))
             .toLowerCase();
         if (actualDigest != expectedDigest) {
           try {
@@ -1976,16 +2056,25 @@ class UpdateService {
           throw Exception('下载文件 SHA-256 校验失败，已清理损坏文件，请重新下载');
         }
       }
+      job._check();
+      if(File(targetPath).existsSync()) throw StateError('目标文件已存在');
       tmp.renameSync(targetPath);
+      job._part=null;
+      onProgress?.call(downloadedSize,downloadedSize);
       _log.info('更新包已下载: $targetPath');
       return targetPath;
     } catch (e) {
       _log.warning('下载更新包失败（已保留断点）: $e');
       rethrow;
     } finally {
-      dio.close();
+      dio.close(force:true);
+      _activeDownloads.remove(tmpFile.path);
+      job._active=false;
+      if(job.cancelled) job._discard();
     }
   }
+
+  final _activeDownloads=<String>{};
 
   String _join(String dir, String name) => '$dir${Platform.pathSeparator}$name';
 

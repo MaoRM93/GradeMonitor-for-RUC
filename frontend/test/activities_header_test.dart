@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -421,7 +422,11 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('活动积分'), findsOneWidget);
-    expect(find.text('已参加'), findsOneWidget);
+    expect(find.text('已报名'), findsWidgets);
+    expect(find.text('候补中'), findsOneWidget);
+    expect(find.text('已完成'), findsOneWidget);
+    expect(find.text('已参加'), findsNothing);
+    expect(find.text('提醒中'), findsNothing);
     expect(find.text('讲座分'), findsOneWidget);
     expect(find.text('研讨分'), findsOneWidget);
     expect(find.text('12 分'), findsOneWidget);
@@ -448,8 +453,10 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('点击余位/未开放提醒按钮保留入口并提示紧锣密鼓开发中', (tester) async {
-    final service = ActivityService(inMemoryStore: true);
+  testWidgets('点击候补后记录余位提醒并提示', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('gm-waitlist-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final service = ActivityService(storeDir: dir.path);
     final controller = ActivityController(service: service);
     addTearDown(controller.dispose);
     addTearDown(service.close);
@@ -473,7 +480,13 @@ void main() {
     );
     await tester.tap(find.text('候补'));
     await tester.pump();
-    expect(find.text('紧锣密鼓开发中，敬请期待！'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(controller.isWaitlistOn('70001'), isFalse);
+    await tester.tap(find.text('确认'));
+    await tester.pumpAndSettle();
+    expect(controller.isWaitlistOn('70001'), isTrue);
+    expect(controller.isReminderOn('70001'), isTrue);
+    expect(find.text('已开启候补提醒'), findsOneWidget);
     await tester.pump(const Duration(seconds: 3));
     expect(tester.takeException(), isNull);
   });

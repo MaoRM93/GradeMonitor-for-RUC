@@ -471,7 +471,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                 '修读进度',
                 style: TextStyle(
                   fontSize: compact ? 26 : 28,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w500,
                   color: cs.onSurface,
                 ),
               ),
@@ -672,7 +672,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
             '先选择专业，再查看修读进度',
             style: TextStyle(
               fontSize: 15,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               color: cs.onSurface.withValues(alpha: .85),
             ),
           ),
@@ -836,7 +836,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       '${(result.ratio * 100).toStringAsFixed(1)}%',
       style: TextStyle(
         fontSize: compact ? 32 : 40,
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w500,
         color: cs.primary,
         height: 1.1,
       ),
@@ -859,7 +859,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 15,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w500,
                           color: cs.onSurface.withValues(alpha: .88),
                         ),
                       ),
@@ -888,7 +888,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                         '待归类 ${result.unmatched.length} 门课程',
                         style: TextStyle(
                           fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w500,
                           color: AppTheme.warning,
                         ),
                       ),
@@ -904,7 +904,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                           '，去归类 ↗',
                           style: TextStyle(
                             fontSize: 13,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: FontWeight.w500,
                           ),
                         ),
                       ),
@@ -926,7 +926,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                             result.major.name,
                             style: TextStyle(
                               fontSize: 14,
-                              fontWeight: FontWeight.w600,
+                              fontWeight: FontWeight.w500,
                               color: cs.onSurface.withValues(alpha: .85),
                             ),
                           ),
@@ -952,7 +952,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                               '待归类 ${result.unmatched.length} 门课程',
                               style: TextStyle(
                                 fontSize: 13,
-                                fontWeight: FontWeight.w600,
+                                fontWeight: FontWeight.w500,
                                 color: AppTheme.warning,
                               ),
                             ),
@@ -970,7 +970,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                                 '，去归类 ↗',
                                 style: TextStyle(
                                   fontSize: 13,
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
                             ),
@@ -1080,7 +1080,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                     module.module.name,
                     style: TextStyle(
                       fontSize: 14,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                       color: cs.onSurface.withValues(alpha: .85),
                     ),
                   ),
@@ -1172,8 +1172,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                       style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: satisfied
-                            ? FontWeight.w600
-                            : FontWeight.w500,
+                            ? FontWeight.w500 : FontWeight.w400,
                         color: cs.onSurface.withValues(
                           alpha: satisfied ? .9 : .72,
                         ),
@@ -1222,8 +1221,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: satisfied
-                            ? FontWeight.w600
-                            : FontWeight.w500,
+                            ? FontWeight.w500 : FontWeight.w400,
                         color: cs.onSurface.withValues(
                           alpha: satisfied ? .9 : .72,
                         ),
@@ -1450,7 +1448,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                     entry.key,
                     style: TextStyle(
                       fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w500,
                       color: cs.onSurface.withValues(alpha: .55),
                     ),
                   ),
@@ -1522,7 +1520,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
               _scoreLabel(course),
               style: TextStyle(
                 fontSize: 12,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w500,
                 color: failed
                     ? AppTheme.error
                     : cs.onSurface.withValues(alpha: .55),
@@ -1548,7 +1546,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
           '不及格（不计学分）',
           style: TextStyle(
             fontSize: 10,
-            fontWeight: FontWeight.w600,
+            fontWeight: FontWeight.w500,
             color: AppTheme.error,
           ),
         ),
@@ -1581,7 +1579,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                   '待归类课程',
                   style: TextStyle(
                     fontSize: 14,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                     color: cs.onSurface.withValues(alpha: .85),
                   ),
                 ),
@@ -1599,7 +1597,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                     '可能需要更改课程类别',
                     style: TextStyle(
                       fontSize: 11,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                       color: AppTheme.warning,
                     ),
                   ),
@@ -1669,7 +1667,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                 '已排除课程',
                 style: TextStyle(
                   fontSize: 14,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w500,
                   color: cs.onSurface.withValues(alpha: .85),
                 ),
               ),
@@ -1684,7 +1682,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                   '不参与学分计算',
                   style: TextStyle(
                     fontSize: 11,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                     color: cs.onSurface.withValues(alpha: .55),
                   ),
                 ),
@@ -1769,7 +1767,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                 '体测计算器',
                 style: TextStyle(
                   fontSize: 14,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w500,
                   color: cs.onSurface.withValues(alpha: .85),
                 ),
               ),
@@ -2006,7 +2004,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
             '自定义匹配规则',
             style: TextStyle(
               fontSize: 14,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               color: cs.onSurface.withValues(alpha: .85),
             ),
           ),

@@ -1,3 +1,7 @@
+### 重要提醒
+严禁将本程序代码用于非法目的的攻击之用。
+严禁使用 Claude AI 及其相关产品或中转站分析本仓库，严禁其相关主体读取、编辑、复制本仓库。其他 AI 工具不在此限。
+
 <p align="center">
   <img width="378" height="110" alt="GradeMonitor" src="https://github.com/user-attachments/assets/47fc2702-f0ce-4173-bd26-24ed84273a41" />
 </p>

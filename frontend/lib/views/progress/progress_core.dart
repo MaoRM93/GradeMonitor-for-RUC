@@ -126,6 +126,7 @@ class CurriculumPlan {
                   PlanModule(
                     name: (mod['name'] ?? '').toString(),
                     credits: _toDouble(mod['credits']),
+                    countsTowardOverall: mod['counts_toward_overall'] != false,
                     items: items,
                   ),
                 );
@@ -318,8 +319,12 @@ const Set<String> kManualItems = <String>{
   '毕业论文（设计）',
   '专业实践活动',
   '其他专业实践活动',
+  '其它专业实践活动',
   '学年论文',
   '科研实践训练',
+  '科研早培实践',
+  '学术训练',
+  '国际视野与学术交流',
   '创新研究与科研训练',
   '“卓越三农”综合训练',
   '能力训练与素质拓展',

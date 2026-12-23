@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../backend/service/curriculum_service.dart';
+import '../../widgets/curriculum_choice_dialog.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/network/api_client.dart';
 import '../../providers/settings_provider.dart';
@@ -76,19 +76,11 @@ class _SchemePageState extends ConsumerState<SchemePage> {
       ToastHost().show('当前登录账号未匹配可用培养方案');
       return;
     }
+    final choice = await showCurriculumChoice(context);
+    if (!mounted || choice == null) return;
     setState(() => _openingCurriculum = true);
-    if (isMobilePlatform && !CurriculumService.isGradeCachedLocally(grade)) {
-      ToastHost().show('正在下载 $grade 级培养方案，请稍候…');
-    }
     try {
-      await ApiClient().openCurriculum();
-      if (mounted) {
-        ToastHost().show(
-          isMobilePlatform
-              ? '已打开培养方案，如未弹出请确认已安装 PDF 查看器。'
-              : '已在浏览器中打开培养方案。',
-        );
-      }
+      await ApiClient().openCurriculum(top: choice == CurriculumChoice.top);
     } catch (e) {
       if (mounted) {
         ToastHost().show(

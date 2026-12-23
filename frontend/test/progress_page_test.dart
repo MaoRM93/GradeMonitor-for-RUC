@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:grademonitor/backend/service/planning/in_progress_service.dart';
 import 'package:grademonitor/backend/storage/app_prefs_storage.dart';
 import 'package:grademonitor/core/service/feature_gate_service.dart';
 import 'package:grademonitor/core/network/api_client.dart';
@@ -52,6 +53,27 @@ void main() {
     UiPrefsService.debugFilePath = '${dir.path}/ui_prefs.json';
   });
 
+  test('普通方案跨列、合并行与旧归类键', () {
+    final plan = _plan();
+    for (final year in ['2025', '2026']) {
+      final items = _major(plan, year, '哲学').modules[1].items;
+      expect(items.singleWhere((i) => i.name == '专业核心课').credits, 22);
+    }
+    final ad = _major(plan, '2026', '广告学').modules.first;
+    expect(ad.name, '立本模块');
+    expect(ad.items.first.name, '思政课');
+    expect(_major(plan, '2024', '劳动经济学').total, 142);
+    expect(_major(plan, '2024', '应用心理学').modules.last.credits, 10);
+    final ru = _major(plan, '2024', '俄语').modules.first.items;
+    expect(ru.take(2).map((i) => i.credits), [21, 6]);
+    final state = ProgressState.fromJson({
+      'overrides': {'a': '思立本模块/思想政治理论课'},
+      'manual': {'专业模块/毕业论文': true},
+    });
+    expect(state.overrides['a'], '立本模块/思政课');
+    expect(state.manual['创新训练与科学研究/毕业论文'], true);
+  });
+
   test('培养方案数据覆盖三个年级且专业齐全', () {
     final plan = _plan();
     expect(plan.gradeList, containsAll(<String>['2024', '2025', '2026']));
@@ -66,14 +88,19 @@ void main() {
   test('普通金融学与中法学院金融学独立核算', () {
     final plan = _plan();
     Map<String, double> credits(String year, String name) {
-      final module = _major(plan, year, name).modules.singleWhere(
-        (m) => m.name == '专业模块',
-      );
+      final module = _major(
+        plan,
+        year,
+        name,
+      ).modules.singleWhere((m) => m.name == '专业模块');
       return {for (final item in module.items) item.name: item.credits};
     }
 
     expect(credits('2025', '金融学'), {
-      '部类共同课': 31, '部类基础课': 6, '专业核心课': 16, '专业选修课': 15,
+      '部类共同课': 31,
+      '部类基础课': 6,
+      '专业核心课': 16,
+      '专业选修课': 15,
     });
     expect(credits('2026', '金融学')['部类共同课'], 29);
     for (final year in ['2025', '2026']) {
@@ -87,7 +114,7 @@ void main() {
     final plan = _plan();
     expect(_major(plan, '2024', '马克思主义理论').total, 140);
     expect(_major(plan, '2025', '马克思主义理论').total, 126);
-    expect(_major(plan, '2026', '马克思主义理论').total, 126);
+    expect(_major(plan, '2026', '马克思主义理论').total, 130);
     final modules2025 = _major(plan, '2025', '马克思主义理论').modules;
     expect(modules2025.map((m) => m.name), contains('立本模块'));
     expect(modules2025.map((m) => m.name), contains('卓越模块'));
@@ -552,5 +579,324 @@ void main() {
     await tester.pump();
     expect(find.text('已获得48积分，要求获得80积分'), findsOneWidget);
     expect(find.text('已获得36积分，要求获得80积分'), findsOneWidget);
+  });
+  test('2025/2026 级拔尖创新及双学位培养方案已纳入且独立核算', () {
+    final plan = _plan();
+    expect(plan.years['2024']!.length, 126);
+    expect(plan.years['2025']!.length, 114);
+    expect(plan.years['2026']!.length, 121);
+
+    final philosophy25 = _major(plan, '2025', '哲学拔尖人才班');
+    expect(philosophy25.total, 124);
+    expect(philosophy25.modules.map((m) => m.name), ['立本模块', '专业模块', '卓越模块']);
+    expect(
+      philosophy25.courseCategories[normalizeCourseTitle('大学英语听说Ⅱ')],
+      '立本模块/公共外语课',
+    );
+
+    // 同一项目两个方向独立成方案，学分互不覆盖。
+    final smart25 = _major(plan, '2025', '数据计算及应用拔尖人才班（智能科学）');
+    final data25 = _major(plan, '2025', '数据计算及应用拔尖人才班（数据智能）');
+    expect(smart25.total, 149);
+    expect(data25.total, 149);
+    Map<String, double> professional(PlanMajor m) => {
+      for (final it in m.modules.singleWhere((x) => x.name == '专业模块').items)
+        it.name: it.credits,
+    };
+    expect(professional(smart25)['专业核心课'], 46);
+    expect(professional(smart25)['专业选修课'], 16);
+    expect(professional(data25)['专业核心课'], 44);
+    expect(professional(data25)['专业选修课'], 18);
+
+    // 历史学类两个方向沿用同一套课程目录，但培养要求分别核算。
+    final history25 = _major(plan, '2025', '历史学类拔尖人才班·历史学（含世界史）');
+    final archaeology25 = _major(plan, '2025', '历史学类拔尖人才班·考古学');
+    expect(history25.total, 135);
+    expect(archaeology25.total, 135);
+    expect(history25.modules.singleWhere((m) => m.name == '卓越模块').credits, 14);
+    expect(
+      archaeology25.modules.singleWhere((m) => m.name == '卓越模块').credits,
+      22,
+    );
+
+    // 2026 级按第一外语分叉的项目独立核算。
+    final lawEn = _major(plan, '2026', '“涉外法治”创新人才班（英语）');
+    final lawOther = _major(plan, '2026', '“涉外法治”创新人才班（非通用语种）');
+    expect(lawEn.total, 168);
+    expect(lawOther.total, 172);
+    expect(professional(lawEn)['专业核心课'], 64);
+    expect(professional(lawEn)['专业选修课'], 24);
+    expect(professional(lawOther)['专业核心课'], 74);
+    expect(professional(lawOther)['专业选修课'], 20);
+
+    final globalEn = _major(plan, '2026', '“全球治理”创新人才班（英语）');
+    final globalOther = _major(plan, '2026', '“全球治理”创新人才班（非通用语种）');
+    expect(globalEn.total, 154);
+    expect(globalOther.total, 154);
+    expect(professional(globalEn)['专业核心课'], 72);
+    expect(professional(globalEn)['专业选修课'], 24);
+    expect(professional(globalOther)['专业核心课'], 82);
+    expect(professional(globalOther)['专业选修课'], 16);
+
+    // 国际学生项目曾把相邻行学分粘成“216”，应按原文计 2 学分。
+    final intl = _major(plan, '2026', '中意美三学位管理学战略人才班（国际学生）');
+    expect(intl.total, 129);
+    final intlItems = {
+      for (final mod in intl.modules)
+        for (final it in mod.items) it.name: it.credits,
+    };
+    expect(intlItems['中国概况课程'], 2);
+    expect(intlItems['汉语类课程'], 16);
+
+    // 新增方案每门子项都不重名，且模块与总学分闭合。
+    final baseNames = <String>{
+      for (final y in ['2024', '2025', '2026'])
+        for (final m in _plan().years[y]!)
+          if (!m.name.contains('拔尖') &&
+              !m.name.contains('创新人才班') &&
+              !m.name.contains('战略人才班'))
+            m.name,
+    };
+    for (final year in ['2025', '2026']) {
+      for (final major in plan.years[year]!) {
+        if (baseNames.contains(major.name)) continue;
+        expect(major.modules, isNotEmpty);
+        expect(
+          major.total,
+          closeTo(major.modules.fold<double>(0, (s, m) => s + m.credits), 0.01),
+        );
+        final keys = <String>{};
+        for (final mod in major.modules) {
+          expect(
+            mod.credits,
+            closeTo(mod.items.fold<double>(0, (s, it) => s + it.credits), 0.01),
+            reason: '${major.name}/${mod.name}',
+          );
+          for (final it in mod.items) {
+            expect(
+              keys.add('${mod.name}/${it.name}'),
+              isTrue,
+              reason: '${major.name}/${mod.name}/${it.name}',
+            );
+          }
+        }
+      }
+    }
+  });
+
+  test('拔尖方案课程体系映射修复后在修课程可精准匹配', () {
+    final plan = _plan();
+    final philosophy25 = _major(plan, '2025', '哲学拔尖人才班');
+    expect(
+      matchRequirementForCourse(
+        name: '大学英语听说Ⅱ',
+        major: philosophy25,
+      ).requirementId,
+      '立本模块/公共外语课',
+    );
+    expect(
+      matchRequirementForCourse(
+        name: '学术研究与写作',
+        major: philosophy25,
+      ).requirementId,
+      '卓越模块/专业特色创新训练',
+    );
+    final history25 = _major(plan, '2025', '历史学类拔尖人才班·历史学（含世界史）');
+    expect(
+      matchRequirementForCourse(
+        name: '中国历史人文地理',
+        major: history25,
+      ).requirementId,
+      '专业模块/专业选修课',
+    );
+  });
+
+  test('课程体系小节标题与外文课程不能被归入错误子项', () {
+    final plan = _plan();
+    final english24 = _major(plan, '2024', '英语');
+    expect(
+      matchRequirementForCourse(name: '英语演讲', major: english24).requirementId,
+      '通识模块/公共外语课',
+    );
+    expect(
+      matchRequirementForCourse(name: '大学英语综合A', major: english24).requirementId,
+      '通识模块/公共外语课',
+    );
+
+    final frenchMajor25 = _major(plan, '2025', '数学与应用数学（中法学院）');
+    expect(
+      matchRequirementForCourse(
+        name: '人工智能与数据技术基础',
+        major: frenchMajor25,
+      ).requirementId,
+      '立本模块/人工智能与数据技术平台课',
+    );
+    expect(frenchMajor25.courseCategories.containsKey('学分'), isFalse);
+
+    final news25 = _major(plan, '2025', '国际新闻传播战略人才班');
+    expect(
+      matchRequirementForCourse(
+        name: '人工智能与数据技术基础',
+        major: news25,
+      ).requirementId,
+      '立本模块/人工智能与数据技术平台课',
+    );
+    expect(news25.courseCategories.containsKey('学分'), isFalse);
+
+    final finance25 = _major(plan, '2025', '金融学');
+    expect(
+      matchRequirementForCourse(name: '英语演讲', major: finance25).requirementId,
+      '立本模块/公共外语课',
+    );
+  });
+
+  test('拔尖方案成绩单归类支持 2025 传统思政与 2026 思政课拆分', () {
+    final plan = _plan();
+    final p25 = _major(plan, '2025', '哲学拔尖人才班');
+    final r25 = computeProgress(
+      major: p25,
+      grades: [
+        GradeCourse(
+          kth: 'a1',
+          kcname: '思想道德与法治',
+          xf: '3',
+          kclbname: '思想政治理论课',
+          zcj: '90',
+        ),
+        GradeCourse(
+          kth: 'a2',
+          kcname: '专业核心课示例',
+          xf: '4',
+          kclbname: '专业核心课',
+          zcj: '90',
+        ),
+      ],
+      overrides: const {},
+      manual: const {},
+    );
+    expect(r25.earned, 7);
+    expect(r25.unmatched, isEmpty);
+
+    final p26 = _major(plan, '2026', '哲学拔尖人才班');
+    final r26 = computeProgress(
+      major: p26,
+      grades: [
+        GradeCourse(
+          kth: 'b1',
+          kcname: '习近平新时代中国特色社会主义思想概论',
+          xf: '3',
+          kclbname: '思政课',
+          zcj: '90',
+        ),
+        GradeCourse(
+          kth: 'b2',
+          kcname: '专业核心课示例',
+          xf: '4',
+          kclbname: '专业核心课',
+          zcj: '90',
+        ),
+      ],
+      overrides: const {},
+      manual: const {},
+    );
+    expect(r26.earned, 7);
+    expect(r26.unmatched, isEmpty);
+    final politics = r26.allItems.firstWhere((it) => it.item.name == '思政课');
+    expect(politics.required, 12); // 14 学分中拆出形势与政策 2 学分
+    expect(politics.courses.single.kth, 'b1');
+    final current = r26.allItems.firstWhere((it) => it.item.name == '形势与政策');
+    expect(current.required, 2);
+    expect(current.courses, isEmpty);
+  });
+
+  test('2024 级拔尖创新及双学位方案已纳入并兼容四大模块', () {
+    final plan = _plan();
+    final philosophy = _major(plan, '2024', '哲学强基班');
+    expect(philosophy.total, 129);
+    expect(philosophy.modules.map((m) => m.name).toList(), [
+      '通识模块',
+      '专业模块',
+      '创新训练与科学研究',
+      '素质拓展与发展指导',
+    ]);
+    double itemCredits(PlanMajor major, String module, String item) => major
+        .modules
+        .firstWhere((m) => m.name == module)
+        .items
+        .firstWhere((i) => i.name == item)
+        .credits;
+    expect(itemCredits(philosophy, '通识模块', '公共外语'), 6);
+    expect(itemCredits(philosophy, '通识模块', '通识课程群'), 9);
+    expect(itemCredits(philosophy, '专业模块', '学科基础课'), 32);
+    expect(itemCredits(philosophy, '创新训练与科学研究', '专业实习'), 4);
+
+    // 表格合并单元格导致的连写子项名应被正确拆分并归属正确模块。
+    final physics = _major(plan, '2024', '物理学拔尖班（含严济慈物理学英才班）');
+    expect(physics.total, 158);
+    expect(itemCredits(physics, '创新训练与科学研究', '研究训练'), 2);
+    expect(itemCredits(physics, '创新训练与科学研究', '科研实践训练'), 6);
+    expect(itemCredits(physics, '创新训练与科学研究', '毕业论文'), 4);
+    expect(itemCredits(physics, '素质拓展与发展指导', '公共选修课'), 2);
+    expect(itemCredits(physics, '素质拓展与发展指导', '军事课'), 4);
+    expect(itemCredits(physics, '素质拓展与发展指导', '志愿服务'), 2);
+
+    final chemistry = _major(plan, '2024', '化学拔尖班');
+    expect(chemistry.total, 150);
+    expect(itemCredits(chemistry, '通识模块', '思想政治理论课'), 21);
+    expect(itemCredits(chemistry, '通识模块', '通识课程群'), 12);
+    expect(itemCredits(chemistry, '通识模块', '公共外语'), 6);
+
+    final bigData = _major(plan, '2024', '“大数据技术—农林经济管理”双学士学位复合型人才培养项目');
+    expect(bigData.total, 167);
+    expect(itemCredits(bigData, '创新训练与科学研究', '“卓越三农”综合训练'), 4);
+    expect(itemCredits(bigData, '素质拓展与发展指导', '公共选修课'), 2);
+    expect(itemCredits(bigData, '素质拓展与发展指导', '军事课'), 4);
+
+    final statAdmin = _major(plan, '2024', '“统计—公共管理”双学士学位复合型人才培养项目');
+    expect(statAdmin.total, 169);
+    expect(itemCredits(statAdmin, '专业模块', '部类共同课'), 20);
+    expect(itemCredits(statAdmin, '专业模块', '部类基础课'), 35);
+    expect(itemCredits(statAdmin, '通识模块', '公共外语'), 6);
+
+    final worldHistory = _major(plan, '2024', '历史学类强基班·世界史专业方向');
+    expect(worldHistory.total, 139);
+    expect(itemCredits(worldHistory, '通识模块', '数据与信息技术平台课'), 2);
+    expect(itemCredits(worldHistory, '通识模块', '通识课程群'), 9);
+
+    // 本研贯通培养模块单独核验，不计入本科总学分。
+    final turing = _major(plan, '2024', '图灵计算机拔尖班');
+    expect(turing.total, 156);
+    final postgraduate = turing.modules.firstWhere((m) => m.name == '本研贯通培养模块');
+    expect(postgraduate.countsTowardOverall, isFalse);
+    final result = computeProgress(
+      major: turing,
+      grades: [
+        GradeCourse(
+          kth: 't1',
+          kcname: '本研贯通课程',
+          xf: '4',
+          kclbname: '本研贯通课',
+          zcj: '90',
+        ),
+        GradeCourse(
+          kth: 't2',
+          kcname: '专业核心课示例',
+          xf: '4',
+          kclbname: '专业核心课',
+          zcj: '90',
+        ),
+      ],
+      overrides: const <String, String>{'t1': '本研贯通培养模块/本研贯通课'},
+      manual: const <String, bool>{},
+    );
+    expect(result.earned, 4);
+    expect(
+      result.allItems
+          .firstWhere((it) => it.item.name == '本研贯通课')
+          .courses
+          .single
+          .kth,
+      't1',
+    );
   });
 }

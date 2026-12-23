@@ -78,6 +78,27 @@ class ProgressState {
   };
 
   static ProgressState fromJson(Map<String, dynamic> raw) {
+    // 旧版 PDF 识读错误产生的子项键，仅转换归类目标。
+    String canonical(String key) {
+      if (key.startsWith('思立本模块/')) {
+        return key
+            .replaceFirst('思立本模块/', '立本模块/')
+            .replaceFirst('/思想政治理论课', '/思政课');
+      }
+      return <String, String>{
+            '专业模块/专业核心课原典选修二级学科选修': '专业模块/专业核心课',
+            '通识模块/思想政治理论课1选修模块': '通识模块/思想政治理论课',
+            '通识模块/通识课课程群': '通识模块/通识课程群',
+            '专业模块/创新研究与科研训练': '创新训练与科学研究/研究训练',
+            '专业模块/专业实习': '创新训练与科学研究/专业实习',
+            '专业模块/毕业论文': '创新训练与科学研究/毕业论文',
+            '创新训练与科学研究/素质拓展与发展指': '素质拓展与发展指导/公共选修课',
+            for (final name in ['劳动教育', '军事课', '职业生涯规划', '志愿服务'])
+              '创新训练与科学研究/$name': '素质拓展与发展指导/$name',
+          }[key] ??
+          key;
+    }
+
     final overrides = <String, String>{};
     final manual = <String, bool>{};
     final rules = <CustomRule>[];
@@ -86,20 +107,21 @@ class ProgressState {
     final rawOverrides = raw['overrides'];
     if (rawOverrides is Map) {
       for (final entry in rawOverrides.entries) {
-        overrides[entry.key.toString()] = entry.value.toString();
+        overrides[entry.key.toString()] = canonical(entry.value.toString());
       }
     }
     final rawManual = raw['manual'];
     if (rawManual is Map) {
       for (final entry in rawManual.entries) {
-        manual[entry.key.toString()] = entry.value == true;
+        manual[canonical(entry.key.toString())] = entry.value == true;
       }
     }
     final rawRules = raw['rules'];
     if (rawRules is List) {
       for (final item in rawRules) {
         final rule = CustomRule.fromJson(item);
-        if (rule != null) rules.add(rule);
+        if (rule != null)
+          rules.add(CustomRule(left: rule.left, right: canonical(rule.right)));
       }
     }
     final rawExcluded = raw['excluded'];

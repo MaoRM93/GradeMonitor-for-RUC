@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from pypinyin import Style, lazy_pinyin
@@ -29,9 +30,16 @@ def main() -> None:
             if name:
                 names.add(name)
 
+    def pinyin_of(raw: str) -> str:
+        # 项目名常带中文引号（“经济学—数学”…），首字母分组要落在 J 而不是 #。
+        text = re.sub(r"[“”\"'《》]", "", raw)
+        text = re.sub(r"^[^0-9A-Za-z\u4e00-\u9fff]+", "", text)
+        py = "".join(lazy_pinyin(text, style=Style.NORMAL)).replace(" ", "")
+        return re.sub(r"^[^0-9A-Za-z]+", "", py)
+
     rows = []
-    for name in sorted(names, key=lambda n: "".join(lazy_pinyin(n))):
-        pinyin = "".join(lazy_pinyin(name, style=Style.NORMAL)).replace(" ", "")
+    for name in sorted(names, key=lambda n: pinyin_of(n)):
+        pinyin = pinyin_of(name)
         rows.append(f"  '{name}': '{pinyin}',")
 
     body = "\n".join(rows)

@@ -10,6 +10,7 @@ import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:grademonitor/core/logger/app_logger.dart';
 import 'package:grademonitor/core/service/android_platform_service.dart';
+import 'package:grademonitor/core/service/ios_platform_service.dart';
 import 'package:grademonitor/core/service/platform_info.dart';
 import 'package:grademonitor/core/service/update_service.dart';
 import 'package:path/path.dart' as p;
@@ -52,9 +53,16 @@ class CurriculumService {
   CurriculumService._();
 
   static final AppLogger _logger = AppLogger('curriculum_service');
-  static final List<int> _keyBytes =
-      utf8.encode('SnShSAul5176K4h4hufxCrmSs7zUfvbo');
-  static const List<int> _magicHeader = <int>[0x47, 0x4D, 0x43, 0x50, 0x31]; // GMCP1
+  static final List<int> _keyBytes = utf8.encode(
+    'SnShSAul5176K4h4hufxCrmSs7zUfvbo',
+  );
+  static const List<int> _magicHeader = <int>[
+    0x47,
+    0x4D,
+    0x43,
+    0x50,
+    0x31,
+  ]; // GMCP1
   static const Set<String> _supportedAccountGrades = <String>{
     '2024',
     '2025',
@@ -97,11 +105,14 @@ class CurriculumService {
   /// - Android 端采用按需云端下载 + 本地缓存，不再把全年级大体积 PDF 打进 APK，
   ///   返回已支持年级与本地已缓存/内置年级的并集。
   static List<String> availableGrades({String? curriculaDir}) {
-    if ((Platform.isAndroid || forceRemoteFallbackForTesting == true) &&
+    if ((isMobilePlatform || forceRemoteFallbackForTesting == true) &&
         (curriculaDir == null || curriculaDir.trim().isEmpty)) {
       final grades = <String>{
         ..._supportedAccountGrades,
-        ...AndroidPlatformService.instance.bundledCurriculumGrades,
+        if (Platform.isAndroid)
+          ...AndroidPlatformService.instance.bundledCurriculumGrades.map(
+            (g) => g.replaceFirst(RegExp(r'-top$'), ''),
+          ),
         ..._cachedGrades(),
       };
       final sorted = grades.toList()..sort();
@@ -115,7 +126,11 @@ class CurriculumService {
         if (entity is! File) continue;
         final name = p.basename(entity.path);
         if (name.endsWith('.pdf.enc') && name.length > 8) {
-          grades.add(name.substring(0, name.length - 8));
+          grades.add(
+            name
+                .substring(0, name.length - 8)
+                .replaceFirst(RegExp(r'-top$'), ''),
+          );
         }
       }
       final sorted = grades.toList()..sort();
@@ -158,7 +173,7 @@ class CurriculumService {
         )) {
       return true;
     }
-    if (!Platform.isAndroid) {
+    if (!isMobilePlatform) {
       final dir = _resolveCurriculaDir();
       final file = File(p.join(dir.path, '$clean.pdf.enc'));
       if (file.existsSync() && file.lengthSync() > 0) return true;
@@ -175,7 +190,11 @@ class CurriculumService {
         if (entity is! File) continue;
         final name = p.basename(entity.path);
         if (name.endsWith('.pdf.enc') && name.length > 8) {
-          grades.add(name.substring(0, name.length - 8));
+          grades.add(
+            name
+                .substring(0, name.length - 8)
+                .replaceFirst(RegExp(r'-top$'), ''),
+          );
         }
       }
       return grades;
@@ -193,10 +212,11 @@ class CurriculumService {
   /// 4) Android 按需云端下载（CNB 国内源优先 → GitHub 兜底），经 AES-GCM 验真后原子写入缓存。
   static Future<Uint8List> decrypt(String grade, {String? curriculaDir}) async {
     final cleanGrade = grade.trim();
-    final hasExplicitDir = curriculaDir != null && curriculaDir.trim().isNotEmpty;
+    final hasExplicitDir =
+        curriculaDir != null && curriculaDir.trim().isNotEmpty;
     final allowRemote =
         !hasExplicitDir &&
-        (Platform.isAndroid || forceRemoteFallbackForTesting == true);
+        (isMobilePlatform || forceRemoteFallbackForTesting == true);
 
     if (!allowRemote || hasExplicitDir) {
       final dir = _resolveCurriculaDir(curriculaDir: curriculaDir);
@@ -258,11 +278,7 @@ class CurriculumService {
 
       final algorithm = AesGcm.with256bits();
       final secretKey = SecretKey(_keyBytes);
-      final secretBox = SecretBox(
-        cipherText,
-        nonce: nonce,
-        mac: Mac(macBytes),
-      );
+      final secretBox = SecretBox(cipherText, nonce: nonce, mac: Mac(macBytes));
       final plainBytes = await algorithm.decrypt(
         secretBox,
         secretKey: secretKey,
@@ -305,9 +321,7 @@ class CurriculumService {
         connectTimeout: _remoteConnectTimeout,
         receiveTimeout: _remoteReceiveTimeout,
         sendTimeout: _remoteConnectTimeout,
-        headers: const <String, String>{
-          'User-Agent': 'GradeMonitor-Client',
-        },
+        headers: const <String, String>{'User-Agent': 'GradeMonitor-Client'},
         validateStatus: (_) => true,
       ),
     );
@@ -365,6 +379,7 @@ class CurriculumService {
   /// - `grade` 显式给出：仅当该年级的培养方案确实存在时放行，否则抛 403。
   static Future<String> openCurriculum({
     String? grade,
+    bool top = false,
     String? curriculaDir,
   }) async {
     final String target;
@@ -377,16 +392,28 @@ class CurriculumService {
       }
     }
 
-    final pdfBytes = await decrypt(target, curriculaDir: curriculaDir);
+    final asset = top ? '$target-top' : target;
+    final pdfBytes = await decrypt(asset, curriculaDir: curriculaDir);
     if (Platform.isAndroid &&
         (curriculaDir == null || curriculaDir.trim().isEmpty)) {
       final opened = await AndroidPlatformService.instance.openPdfBytes(
-        fileName: 'curriculum_$target.pdf',
+        fileName: 'curriculum_$asset.pdf',
         bytes: pdfBytes,
       );
       if (opened) {
         return target;
       }
+    }
+    if (Platform.isIOS &&
+        (curriculaDir == null || curriculaDir.trim().isEmpty)) {
+      final opened = await IosPlatformService.instance.openPdfBytes(
+        fileName: 'curriculum_$asset.pdf',
+        bytes: pdfBytes,
+      );
+      if (opened) {
+        return target;
+      }
+      throw const CurriculumException(500, '无法打开培养方案预览');
     }
 
     final token = _generateUrlSafeToken(32);
@@ -604,7 +631,9 @@ class CurriculumService {
     try {
       final exeDir = File(Platform.resolvedExecutable).parent;
       // 打包态：macOS .app/Contents/Resources/assets/curricula
-      addCandidate(p.join(exeDir.path, '..', 'Resources', 'assets', 'curricula'));
+      addCandidate(
+        p.join(exeDir.path, '..', 'Resources', 'assets', 'curricula'),
+      );
       // 打包态：Windows/Linux exe 同级 assets/curricula
       addCandidate(p.join(exeDir.path, 'assets', 'curricula'));
       // 向上查找项目根 assets/curricula（兼容 flutter run / 单元测试）

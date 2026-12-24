@@ -139,8 +139,8 @@ class StartupUtil {
           _logger.error('无法确定应用可执行文件路径');
           return false;
         }
-        // 路径加引号，避免含空格路径无法正确启动
-        final quoted = '"$exePath"';
+        // 路径加引号，避免含空格路径无法正确启动；附加 --autostart 以支持静默自启动
+        final quoted = '"$exePath" --autostart';
         final result = await Process.run(
           'reg',
           <String>[

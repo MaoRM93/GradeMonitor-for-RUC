@@ -5,8 +5,10 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:grademonitor/core/logger/app_logger.dart';
+import 'package:grademonitor/core/service/ios_platform_service.dart';
 
 import '../auth/login_manager.dart';
+import '../auth/unified_auth_service.dart';
 import '../auth/session_store.dart';
 import 'activities/activity_transport.dart';
 import 'schedule/schedule_coordinator.dart';
@@ -142,10 +144,26 @@ class DataCleanupService {
         source: 'DataCleanupService.clearAllData',
       ),
     );
+    await runStep(
+      'credentials_v_password',
+      () => CredentialsStorage.clearSecretAsync(
+        UnifiedAuthService.vPasswordSecret,
+        reason: CredentialClearReason.dataCleanup,
+        source: 'DataCleanupService.clearAllData',
+      ),
+    );
+    await runStep(
+      'career_secrets',
+      () => UnifiedAuthService.instance.career.clearAll(),
+    );
     await runStep('developer_auth', () {
       logoutDeveloper();
       return true;
     });
+    await runStep(
+      'secure_storage_commit',
+      () => IosPlatformService.instance.commitSecureWrites(),
+    );
 
     final cacheResult = CacheStorage.clearAllAccountsAndLegacyCache();
     cleaned.addAll(cacheResult.deleted);

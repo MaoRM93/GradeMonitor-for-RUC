@@ -536,11 +536,10 @@ class ApiClient {
 
   /// 打开培养方案。
   ///
-  /// [grade] 为 null 时不发送请求体 —— 后端据此沿用账号匹配逻辑，
-  /// 与老版本调用完全一致；显式传年级时才发 `{"grade": "..."}`。
-  Future<Response> openCurriculum({String? grade}) => dio.post(
+  /// 未传年级时匹配账号年级，默认打开大类培养方案。
+  Future<Response> openCurriculum({String? grade, bool top = false}) => dio.post(
     ApiPath.curriculumOpen,
-    data: grade == null ? null : {'grade': grade},
+    data: grade == null && !top ? null : {'grade': ?grade, if (top) 'top': true},
   );
 
   // ---- Dev Tools ----

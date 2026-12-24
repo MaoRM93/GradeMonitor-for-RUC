@@ -15,6 +15,7 @@ import '../../core/constants/api_token.dart';
 import '../logger/app_logger.dart';
 import 'android_platform_service.dart';
 import 'feature_gate_service.dart';
+import 'ios_platform_service.dart';
 import 'platform_info.dart';
 import 'ui_prefs_service.dart';
 import 'update_verifier.dart';
@@ -742,8 +743,9 @@ class UpdateService {
             );
           }
 
-          final platformAssetAvailable =
-              !Platform.isAndroid || pickPlatformAsset(assets) != null;
+          final platformAssetAvailable = (Platform.isAndroid || Platform.isIOS)
+              ? pickPlatformAsset(assets) != null
+              : true;
           final hasUpdate =
               platformAssetAvailable &&
               _isNewer(latestVersion, _currentVersion);
@@ -771,7 +773,9 @@ class UpdateService {
               }
             }
           }
-          if (currentReleaseNotes.isEmpty && !hasUpdate && releaseNotes.isNotEmpty) {
+          if (currentReleaseNotes.isEmpty &&
+              !hasUpdate &&
+              releaseNotes.isNotEmpty) {
             currentReleaseNotes = releaseNotes;
             currentNotesVersion = _normalizeVersion(latestVersion);
           }
@@ -1048,13 +1052,10 @@ class UpdateService {
     List<Map<String, dynamic>>? githubReleases,
     required bool allowPrerelease,
   }) {
-    final candidates = <({Map<String, dynamic> data, String source, int rank})>[];
+    final candidates =
+        <({Map<String, dynamic> data, String source, int rank})>[];
 
-    void addList(
-      List<Map<String, dynamic>>? list,
-      String source,
-      int rank,
-    ) {
+    void addList(List<Map<String, dynamic>>? list, String source, int rank) {
       if (list == null) return;
       for (final item in list) {
         final tag = (item['tag_name'] ?? '').toString().trim();
@@ -1137,7 +1138,9 @@ class UpdateService {
             final url = directUrl.isNotEmpty
                 ? directUrl
                 : (path.isNotEmpty
-                      ? (path.startsWith('http') ? path : '$cnbMirrorOrigin$path')
+                      ? (path.startsWith('http')
+                            ? path
+                            : '$cnbMirrorOrigin$path')
                       : buildCnbMirrorDownloadUrl(tag, name));
             if (name.isEmpty && url.isEmpty) continue;
             final hashValue = (asset['hash_value'] ?? '').toString().trim();
@@ -1620,8 +1623,7 @@ class UpdateService {
       final hits = <ReleaseNotice>[];
       for (final raw in candidates) {
         final tag = _normalizeVersion(raw.tag);
-        final isBroadcast =
-            isBroadcastTag(tag) || raw.kindHint == 'broadcast';
+        final isBroadcast = isBroadcastTag(tag) || raw.kindHint == 'broadcast';
         if (!isBroadcast) continue;
         // 广播同样必须验签：只有签名能把“拥有私钥”与“能让用户看到这条广播”绑定起来。
         final rawBody = raw.body.trim();
@@ -1694,11 +1696,7 @@ class UpdateService {
         _log.warning('通知 $tag 缺少有效签名，按未生效处理');
         return const _TagProbe(exists: null);
       }
-      return _TagProbe(
-        exists: true,
-        title: item.title,
-        body: verified,
-      );
+      return _TagProbe(exists: true, title: item.title, body: verified);
     } catch (e) {
       // 超时 / 连接失败 / 5xx：无法判定，绝不当作删除
       _log.warning('通知 $tag 查询失败（保持原状态）: $e');
@@ -1806,11 +1804,15 @@ class UpdateService {
     final bool isMac = Platform.isMacOS;
     final bool isWin = Platform.isWindows;
     final bool isAndroid = Platform.isAndroid;
+    final bool isIOS = Platform.isIOS;
     ReleaseAsset? fallback;
     for (final a in assets) {
       final n = a.name.toLowerCase();
       if (isAndroid) {
         if (n.endsWith('.apk')) return a;
+      } else if (isIOS) {
+        // iOS 自签分发不参与应用内自动更新；仅显式提供 .ipa 时才视为可用。
+        if (n.endsWith('.ipa')) return a;
       } else if (isMac) {
         if (n.contains('mac')) {
           // 自动更新只接受 zip；dmg/pkg 留作手动安装
@@ -1829,6 +1831,9 @@ class UpdateService {
 
   /// 用户“下载”文件夹路径
   String _downloadsDir() {
+    if (Platform.isIOS) {
+      return IosPlatformService.instance.tempDir ?? Directory.systemTemp.path;
+    }
     if (Platform.isAndroid) {
       final base = AndroidPlatformService.instance.appDataDir;
       if (base != null && base.isNotEmpty) {
@@ -1879,11 +1884,12 @@ class UpdateService {
     final job = task ?? UpdateDownload();
     if (job._active || job.cancelled) throw StateError('下载任务不可用');
     job.paused = false;
-    if (name == '.' || name == '..' || name.contains('\\')) throw FormatException('安装包文件名无效');
+    if (name == '.' || name == '..' || name.contains('\\'))
+      throw FormatException('安装包文件名无效');
     final dot = name.lastIndexOf('.');
     final stem = dot > 0 ? name.substring(0, dot) : name;
     final ext = dot > 0 ? name.substring(dot) : '';
-    for (int i=2; File(targetPath).existsSync();i++) {
+    for (int i = 2; File(targetPath).existsSync(); i++) {
       targetPath = _join(dirPath, '$stem ($i)$ext');
     }
     // 临时文件：下载完成后改为正式名
@@ -1927,7 +1933,7 @@ class UpdateService {
     // 大包同时试读两个源的前 128 KiB，直接沿用先读完的连接。
     // 只有胜出的请求可以写文件，另一条连接立即取消。
     Future<void> transfer(List<String> urls, int offset) async {
-      final tokens = [for(final _ in urls) CancelToken()];
+      final tokens = [for (final _ in urls) CancelToken()];
       job._requests.addAll(tokens);
       final done = Completer<void>();
       int remaining = urls.length;
@@ -1936,65 +1942,87 @@ class UpdateService {
         final token = tokens[index];
         StreamIterator<List<int>>? chunks;
         try {
-          final response = await dio.get<ResponseBody>(urls[index],
+          final response = await dio.get<ResponseBody>(
+            urls[index],
             cancelToken: token,
-            options:Options(responseType:ResponseType.stream,
-              headers:{'Accept-Encoding':'identity',if(offset>0)'Range':'bytes=$offset-'},
-              validateStatus:(code)=>code==200||code==206));
-          final partial=response.statusCode==206;
-          final start=partial?offset:0;
-          final range=response.headers.value('content-range')??'';
-          if(partial && (!range.startsWith('bytes $offset-') ||
-             (asset.size>0 && range!='bytes $offset-${asset.size-1}/${asset.size}'))) {
+            options: Options(
+              responseType: ResponseType.stream,
+              headers: {
+                'Accept-Encoding': 'identity',
+                if (offset > 0) 'Range': 'bytes=$offset-',
+              },
+              validateStatus: (code) => code == 200 || code == 206,
+            ),
+          );
+          final partial = response.statusCode == 206;
+          final start = partial ? offset : 0;
+          final range = response.headers.value('content-range') ?? '';
+          if (partial &&
+              (!range.startsWith('bytes $offset-') ||
+                  (asset.size > 0 &&
+                      range !=
+                          'bytes $offset-${asset.size - 1}/${asset.size}'))) {
             throw FormatException('续传范围不匹配');
           }
-          final length=int.tryParse(response.headers.value('content-length')??'');
-          if(length!=null && asset.size>0 && start+length!=asset.size) {
+          final length = int.tryParse(
+            response.headers.value('content-length') ?? '',
+          );
+          if (length != null &&
+              asset.size > 0 &&
+              start + length != asset.size) {
             throw FormatException('更新包大小不匹配');
           }
-          final total=asset.size>0?asset.size:(length??0)+start;
-          final stream=StreamIterator<List<int>>(response.data!.stream);
-          chunks=stream;
-          final prefix=<List<int>>[];
-          int count=0;
+          final total = asset.size > 0 ? asset.size : (length ?? 0) + start;
+          final stream = StreamIterator<List<int>>(response.data!.stream);
+          chunks = stream;
+          final prefix = <List<int>>[];
+          int count = 0;
           do {
-            if(!await stream.moveNext()) break;
+            if (!await stream.moveNext()) break;
             prefix.add(stream.current);
-            count+=stream.current.length;
-          } while(urls.length>1 && count<128*1024 && start+count<total);
+            count += stream.current.length;
+          } while (urls.length > 1 &&
+              count < 128 * 1024 &&
+              start + count < total);
           job._check();
-          if(count==0) throw FormatException('空下载响应');
-          if(winner!=null) return;
-          winner=index;
-          for(final other in tokens) {
-            if(other!=token) other.cancel();
+          if (count == 0) throw FormatException('空下载响应');
+          if (winner != null) return;
+          winner = index;
+          for (final other in tokens) {
+            if (other != token) other.cancel();
           }
           candidateUrls.remove(urls[index]);
-          var received=start;
-          final output=tmpFile.openWrite(mode:partial?FileMode.append:FileMode.write);
+          var received = start;
+          final output = tmpFile.openWrite(
+            mode: partial ? FileMode.append : FileMode.write,
+          );
           Stream<List<int>> data() async* {
             yield* Stream.fromIterable(prefix);
-            while(await stream.moveNext()) {
+            while (await stream.moveNext()) {
               yield stream.current;
             }
           }
+
           try {
-            await output.addStream(data().map((bytes){
-              job._check();
-              received+=bytes.length;
-              if(total>0 && received>total) throw FormatException('更新包超出预期大小');
-              onProgress?.call(received,total);
-              return bytes;
-            }));
+            await output.addStream(
+              data().map((bytes) {
+                job._check();
+                received += bytes.length;
+                if (total > 0 && received > total)
+                  throw FormatException('更新包超出预期大小');
+                onProgress?.call(received, total);
+                return bytes;
+              }),
+            );
           } finally {
             await output.close();
           }
           job._check();
-          if(total>0 && received!=total) throw FormatException('下载未完成');
+          if (total > 0 && received != total) throw FormatException('下载未完成');
           done.complete();
-        } catch(e,st) {
-          if(winner==index || (winner==null && remaining==1)) {
-            done.completeError(e,st);
+        } catch (e, st) {
+          if (winner == index || (winner == null && remaining == 1)) {
+            done.completeError(e, st);
           }
         } finally {
           remaining--;
@@ -2003,36 +2031,42 @@ class UpdateService {
           await chunks?.cancel();
         }
       }
-      for(var i=0;i<urls.length;i++) {
+
+      for (var i = 0; i < urls.length; i++) {
         unawaited(attempt(i));
       }
       await done.future;
     }
 
-    if(!_activeDownloads.add(tmpFile.path)) throw StateError('该安装包正在下载');
+    if (!_activeDownloads.add(tmpFile.path)) throw StateError('该安装包正在下载');
     job._part = tmpFile;
     job._active = true;
     try {
-      while(asset.size<=0 || resumeOffset!=asset.size) {
+      while (asset.size <= 0 || resumeOffset != asset.size) {
         job._check();
-        final sources=candidateUrls.take(asset.size>=1024*1024 && resumeOffset==0 ? 2 : 1).toList();
+        final sources = candidateUrls
+            .take(asset.size >= 1024 * 1024 && resumeOffset == 0 ? 2 : 1)
+            .toList();
         try {
-          await transfer(sources,resumeOffset);
+          await transfer(sources, resumeOffset);
           break;
-        } catch(e) {
+        } catch (e) {
           job._check();
-          if(candidateUrls.contains(sources.first) && sources.every(candidateUrls.contains)) {
+          if (candidateUrls.contains(sources.first) &&
+              sources.every(candidateUrls.contains)) {
             candidateUrls.removeWhere(sources.contains);
           }
-          if(candidateUrls.isEmpty) {
-            if (resumeOffset>0 && e is DioException && e.response?.statusCode==416) {
+          if (candidateUrls.isEmpty) {
+            if (resumeOffset > 0 &&
+                e is DioException &&
+                e.response?.statusCode == 416) {
               candidateUrls.add(sources.first);
-              resumeOffset=0;
+              resumeOffset = 0;
               continue;
             }
             rethrow;
           }
-          resumeOffset=tmpFile.existsSync()?tmpFile.lengthSync():0;
+          resumeOffset = tmpFile.existsSync() ? tmpFile.lengthSync() : 0;
         }
       }
       final tmp = tmpFile;
@@ -2047,8 +2081,9 @@ class UpdateService {
       // 若远端资产元数据附带 SHA-256 摘要，下载落盘前先做完整性校验，损坏即清理临时文件。
       final expectedDigest = asset.digestHex;
       if (expectedDigest.length == 64) {
-        final actualDigest = (await UpdateVerifier.sha256OfFile(tmp.path))
-            .toLowerCase();
+        final actualDigest = (await UpdateVerifier.sha256OfFile(
+          tmp.path,
+        )).toLowerCase();
         if (actualDigest != expectedDigest) {
           try {
             tmp.deleteSync();
@@ -2057,29 +2092,30 @@ class UpdateService {
         }
       }
       job._check();
-      if(File(targetPath).existsSync()) throw StateError('目标文件已存在');
+      if (File(targetPath).existsSync()) throw StateError('目标文件已存在');
       tmp.renameSync(targetPath);
-      job._part=null;
-      onProgress?.call(downloadedSize,downloadedSize);
+      job._part = null;
+      onProgress?.call(downloadedSize, downloadedSize);
       _log.info('更新包已下载: $targetPath');
       return targetPath;
     } catch (e) {
       _log.warning('下载更新包失败（已保留断点）: $e');
       rethrow;
     } finally {
-      dio.close(force:true);
+      dio.close(force: true);
       _activeDownloads.remove(tmpFile.path);
-      job._active=false;
-      if(job.cancelled) job._discard();
+      job._active = false;
+      if (job.cancelled) job._discard();
     }
   }
 
-  final _activeDownloads=<String>{};
+  final _activeDownloads = <String>{};
 
   String _join(String dir, String name) => '$dir${Platform.pathSeparator}$name';
 
   /// 在系统文件管理器中显示已下载的文件 / 文件夹
   Future<void> revealInFileManager(String path) async {
+    if (Platform.isIOS) return;
     try {
       if (Platform.isMacOS) {
         await Process.run('open', ['-R', path]);

@@ -12,9 +12,8 @@ import 'schedule_reminder_service.dart';
 import 'schedule_widget_bridge.dart';
 import 'unified_schedule_service.dart';
 
-typedef ScheduleDeepLinkHandler = FutureOr<void> Function(
-  Map<String, dynamic> payload,
-);
+typedef ScheduleDeepLinkHandler =
+    FutureOr<void> Function(Map<String, dynamic> payload);
 
 /// 统一日程协调器（进程内单例）。
 class ScheduleCoordinator {
@@ -48,9 +47,11 @@ class ScheduleCoordinator {
   /// 报名、退报和个人活动刷新共用串行队列，不让通知故障影响报名结果。
   void onEnrollmentChanged(String account) {
     if (account.isEmpty || account != CacheStorage.activeAccount) return;
-    unawaited(syncAll(account: account).catchError((Object e) {
-      _log.warning('报名后更新日程失败: ${e.runtimeType}');
-    }));
+    unawaited(
+      syncAll(account: account).catchError((Object e) {
+        _log.warning('报名后更新日程失败: ${e.runtimeType}');
+      }),
+    );
   }
 
   /// 刷新本地统一日程快照，并立即对账及投递到期提醒。
@@ -62,8 +63,9 @@ class ScheduleCoordinator {
     return _enqueue(() async {
       final explicit = (account ?? '').trim();
       if (explicit.isNotEmpty && explicit != CacheStorage.activeAccount) return;
-      final resolved =
-          explicit.isNotEmpty ? explicit : (CacheStorage.activeAccount ?? '').trim();
+      final resolved = explicit.isNotEmpty
+          ? explicit
+          : (CacheStorage.activeAccount ?? '').trim();
       final targetAccount = resolved.isEmpty ? null : resolved;
       final snapshot = await _unifiedService.refreshFromLocalStorage(
         account: targetAccount,
@@ -82,8 +84,9 @@ class ScheduleCoordinator {
   Future<void> syncSnapshotOnly({String? account, String? semesterId}) {
     return _enqueue(() async {
       final explicit = (account ?? '').trim();
-      final resolved =
-          explicit.isNotEmpty ? explicit : (CacheStorage.activeAccount ?? '').trim();
+      final resolved = explicit.isNotEmpty
+          ? explicit
+          : (CacheStorage.activeAccount ?? '').trim();
       final targetAccount = resolved.isEmpty ? null : resolved;
       await _unifiedService.refreshFromLocalStorage(
         account: targetAccount,
@@ -100,9 +103,12 @@ class ScheduleCoordinator {
     });
   }
 
-  /// 启动桌面端（Windows / macOS / Linux）轻量级 60 秒前景/托盘提醒轮询。
+  /// 启动桌面端或 iOS 前景的轻量级 60 秒日程提醒对账轮询。
   void startForegroundReminderTimer() {
-    if (!(Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
+    if (!(Platform.isWindows ||
+        Platform.isMacOS ||
+        Platform.isLinux ||
+        Platform.isIOS)) {
       return;
     }
     if (_foregroundTimer != null) return;

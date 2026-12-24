@@ -13,8 +13,10 @@ library;
 
 import 'dart:async';
 import 'unified_auth_models.dart';
-import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
+import '../storage/credentials_storage.dart';
 import '../storage/settings_storage.dart';
+import '../../core/service/ios_platform_service.dart';
 import 'dart:io';
 
 import 'package:grademonitor/backend/auth/cas_login.dart';
@@ -691,6 +693,33 @@ class TeachingAuth {
       user.isNotEmpty &&
       (password.isNotEmpty || owns(user, SessionStore.load()));
 
+  static Future<void> _rollbackIosCommit(
+    _IosSecureSnapshot snapshot,
+    int expected, {
+    required bool restorePassword,
+  }) async {
+    _flight.check(expected);
+    final restored = await snapshot.restore(restorePassword: restorePassword);
+    _flight.check(expected);
+    if (!restored) {
+      _account = null;
+      _flight.current = const <StoredCookie>[];
+      state.value = AuthState.signedOut;
+      throw StateError('登录状态写入及回滚均失败，已退出当前账号状态，请解锁设备后重新登录');
+    }
+    throw StateError('登录状态写入系统安全存储失败，请保持设备解锁后重试');
+  }
+
+  @visibleForTesting
+  static Future<String> Function(
+    HttpSession session,
+    String user,
+    String password,
+    String mode,
+    String captcha,
+    bool remember,
+  )? debugLoginOverride;
+
   static Future<String> signIn(
     HttpSession session,
     String user,
@@ -706,26 +735,65 @@ class TeachingAuth {
     _interactive = true;
     state.value = AuthState.refreshing;
     try {
-      final actual = await LoginManager._loginByMode(
-        session,
-        user,
-        password,
-        mode: mode,
-        captcha: captcha,
-        rememberMe: remember,
-      );
+      final actual = debugLoginOverride != null
+          ? await debugLoginOverride!(
+              session,
+              user,
+              password,
+              mode,
+              captcha,
+              remember,
+            )
+          : await LoginManager._loginByMode(
+              session,
+              user,
+              password,
+              mode: mode,
+              captcha: captcha,
+              rememberMe: remember,
+            );
       _flight.check(expected);
       await beforeCommit?.call();
       _flight.check(expected);
-      SettingsStorage.updateSettings({
-        'username': user,
-        'password': password,
-        'remember_me': remember,
-        'login_mode': actual,
-      });
-      SessionStore.clearSession();
-      SessionStore.memoryOnly = !remember;
-      _store(session, user, actual);
+      final iosSupported = IosPlatformService.instance.isSupported;
+      final snapshot = iosSupported ? _IosSecureSnapshot.capture() : null;
+      var stored = false;
+      final batch = iosSupported
+          ? IosPlatformService.instance.captureWrites(() {
+              SettingsStorage.updateSettings({
+                'username': user,
+                'password': password,
+                'remember_me': remember,
+                'login_mode': actual,
+              });
+              SessionStore.clearSession();
+              SessionStore.memoryOnly = !remember;
+              stored = _store(session, user, actual);
+            })
+          : null;
+      if (!iosSupported) {
+        SettingsStorage.updateSettings({
+          'username': user,
+          'password': password,
+          'remember_me': remember,
+          'login_mode': actual,
+        });
+        SessionStore.clearSession();
+        SessionStore.memoryOnly = !remember;
+        stored = _store(session, user, actual);
+      }
+      if (batch != null) {
+        final committed = stored && await batch.commit();
+        _flight.check(expected);
+        if (!committed) {
+          await _rollbackIosCommit(
+            snapshot!,
+            expected,
+            restorePassword: true,
+          );
+        }
+      }
+      _flight.check(expected);
       _account = user;
       _flight.current = session.exportCookies();
       state.value = AuthState.authenticated;
@@ -739,10 +807,12 @@ class TeachingAuth {
     }
   }
 
-  static void _store(HttpSession session, String user, String mode) {
+  static bool _store(HttpSession session, String user, String mode) {
     if (!SessionStore.saveSession(session, loginMode: mode, username: user)) {
       _logger.warning('会话仅在当前进程可用');
+      return false;
     }
+    return true;
   }
 
   static Future<List<StoredCookie>> _restore(
@@ -778,8 +848,26 @@ class TeachingAuth {
       if (!restored ||
           renew ||
           session.getCookieDict(domain: 'cas.ruc.edu.cn').isNotEmpty) {
-        _store(session, user, mode);
+        if (IosPlatformService.instance.isSupported) {
+          final snapshot = _IosSecureSnapshot.capture();
+          var stored = false;
+          final batch = IosPlatformService.instance.captureWrites(() {
+            stored = _store(session, user, mode);
+          });
+          final committed = stored && await batch.commit();
+          _flight.check(expected);
+          if (!committed) {
+            await _rollbackIosCommit(
+              snapshot,
+              expected,
+              restorePassword: false,
+            );
+          }
+        } else {
+          _store(session, user, mode);
+        }
       }
+      _flight.check(expected);
       state.value = AuthState.authenticated;
       _logger.info('教务认证完成，渠道=$mode，恢复=$restored，续期=$renew');
       return session.exportCookies();
@@ -854,7 +942,39 @@ class TeachingAuth {
           throw StateError('刷新期间认证周期已变化');
         }
       }
-      _store(session, user, mode);
+      if (IosPlatformService.instance.isSupported) {
+        final snapshot = _IosSecureSnapshot.capture();
+        var stored = false;
+        final batch = IosPlatformService.instance.captureWrites(() {
+          stored = _store(session, user, mode);
+        });
+        final committed = stored && await batch.commit();
+        _flight.check(expectedEpoch);
+        final afterSettings = SettingsStorage.publicSettings();
+        if ((afterSettings['username'] ?? '').toString() != user ||
+            _interactive) {
+          throw StateError('刷新提交期间登录身份已变化');
+        }
+        if (expectedCycleId != null) {
+          final afterRecord = UnifiedAuthRecord.fromJsonString(
+            afterSettings['unified_auth'],
+          );
+          if (afterRecord.account != user ||
+              afterRecord.cycleId != expectedCycleId) {
+            throw StateError('刷新提交期间认证周期已变化');
+          }
+        }
+        if (!committed) {
+          await _rollbackIosCommit(
+            snapshot,
+            expectedEpoch,
+            restorePassword: false,
+          );
+        }
+      } else {
+        _store(session, user, mode);
+      }
+      _flight.check(expectedEpoch);
       _account = user;
       _flight.current = session.exportCookies();
       _flight.version++;
@@ -962,5 +1082,81 @@ class TeachingAuth {
         session.close();
       }
     }
+  }
+}
+
+/// iOS Keychain 登录提交前的状态快照与补偿恢复。
+class _IosSecureSnapshot {
+  const _IosSecureSnapshot({
+    required this.password,
+    required this.session,
+    required this.settings,
+    required this.memoryOnly,
+  });
+
+  final SecureReadResult password;
+  final SecureReadResult session;
+  final Map<String, dynamic> settings;
+  final bool memoryOnly;
+
+  static _IosSecureSnapshot capture() {
+    final ios = IosPlatformService.instance;
+    return _IosSecureSnapshot(
+      password: ios.readSecure(IosPlatformService.keyJwPassword),
+      session: ios.readSecure(IosPlatformService.keySessionCookies),
+      settings: Map<String, dynamic>.from(SettingsStorage.publicSettings()),
+      memoryOnly: SessionStore.memoryOnly,
+    );
+  }
+
+  /// 执行补偿恢复，返回 Keychain 恢复操作是否全部成功。
+  Future<bool> restore({required bool restorePassword}) async {
+    final ios = IosPlatformService.instance;
+    final ops = <Future<bool>>[];
+    if (restorePassword) {
+      if (password.state == SecureReadState.present &&
+          password.value != null &&
+          password.value!.isNotEmpty) {
+        ops.add(
+          ios.putSecure(IosPlatformService.keyJwPassword, password.value!),
+        );
+      } else if (password.state == SecureReadState.missing) {
+        ops.add(ios.deleteSecure(IosPlatformService.keyJwPassword));
+      }
+    }
+    if (session.state == SecureReadState.present &&
+        session.value != null &&
+        session.value!.isNotEmpty) {
+      ops.add(
+        ios.putSecure(IosPlatformService.keySessionCookies, session.value!),
+      );
+    } else if (session.state == SecureReadState.missing) {
+      ops.add(ios.deleteSecure(IosPlatformService.keySessionCookies));
+    }
+
+    var restored = true;
+    if (ops.isNotEmpty) {
+      final results = await Future.wait<bool>(ops);
+      restored = results.every((ok) => ok);
+    }
+    await ios.reloadSecure();
+    CredentialsStorage.resetMemoryCache();
+    SessionStore.resetMemoryCache();
+    SessionStore.memoryOnly = memoryOnly;
+    if (restored) {
+      SettingsStorage.updateSettings({
+        'username': settings['username'] ?? '',
+        'remember_me': settings['remember_me'] ?? false,
+        'login_mode': settings['login_mode'] ?? 'cas',
+      });
+    } else {
+      // 补偿恢复本身失败：清空当前账号配置，避免混用旧用户名与新凭据或继续自动认证。
+      SettingsStorage.updateSettings({
+        'username': '',
+        'remember_me': false,
+        'login_mode': settings['login_mode'] ?? 'cas',
+      });
+    }
+    return restored;
   }
 }

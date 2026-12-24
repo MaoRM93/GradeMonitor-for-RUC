@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../core/service/android_platform_service.dart';
-import '../core/theme/app_theme.dart';
 
 /// 全局 Toast 专用导航器 Key（main.dart 中注册到 MaterialApp）
 final toastNavigatorKey = GlobalKey<NavigatorState>();
@@ -102,36 +101,37 @@ class _ToastCardState extends State<_ToastCard>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     return IgnorePointer(
       child: SafeArea(
         minimum: const EdgeInsets.symmetric(horizontal: 16),
         child: Align(
-          alignment: Alignment.topCenter,
+          alignment: Alignment.bottomCenter,
           child: Padding(
-            padding: const EdgeInsets.only(top: 56),
+            padding: const EdgeInsets.only(bottom: 32),
             child: FadeTransition(
               opacity: _ctrl,
               child: Semantics(
                 liveRegion: true,
                 child: Material(
-                  color: scheme.inverseSurface,
-                  elevation: 4,
-                  borderRadius: AppShape.outer,
+                  color: const Color(0xFFE0E0E0),
+                  elevation: 6,
+                  shadowColor: Colors.black.withValues(alpha: 0.25),
+                  borderRadius: BorderRadius.circular(999),
                   child: Container(
                     constraints: const BoxConstraints(maxWidth: 480),
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 12,
+                      horizontal: 20,
+                      vertical: 11,
                     ),
                     child: Text(
                       widget.message,
+                      textAlign: TextAlign.center,
                       softWrap: true,
                       style: theme.textTheme.bodyMedium?.copyWith(
-                        fontSize: 15,
+                        fontSize: 14,
                         fontWeight: FontWeight.w500,
                         height: 1.4,
-                        color: scheme.onInverseSurface,
+                        color: Colors.black,
                         decoration: TextDecoration.none,
                       ),
                     ),

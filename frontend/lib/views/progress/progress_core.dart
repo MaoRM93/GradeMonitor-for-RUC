@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart' show rootBundle;
 
+import '../../backend/service/planning/course_matcher.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../providers/grades_provider.dart';
 import 'progress_store.dart';
@@ -62,6 +63,10 @@ class PlanMajor {
     required this.total,
     required this.modules,
     this.courseCategories = const <String, String>{},
+    this.catalogCandidates = const <String, List<String>>{},
+    this.majorCatalogCandidates = const <String, List<String>>{},
+    this.unresolvedCatalogEntries = const <String>[],
+    this.year = '',
   });
 
   final String name;
@@ -69,7 +74,22 @@ class PlanMajor {
   final List<PlanModule> modules;
 
   /// 课程体系表内的“归一化课程名 -> 模块/子项 key”精准映射。
+  ///
+  /// 保留为兼容入口；存在多候选时只保存第一个，匹配时应优先读取
+  /// [catalogCandidates] / [majorCatalogCandidates]。
   final Map<String, String> courseCategories;
+
+  /// 培养方案公共课程目录：归一化课程名 -> 全部候选子项 key。
+  final Map<String, List<String>> catalogCandidates;
+
+  /// 当前专业专属课程映射（`scoped` 与 `courses`）：归一化课程名 -> 全部候选 key。
+  final Map<String, List<String>> majorCatalogCandidates;
+
+  /// 无法解析到当前培养方案有效子项的目录条目（`课程名=>类别`），用于数据核验。
+  final List<String> unresolvedCatalogEntries;
+
+  /// 培养方案所属年级；手写测试方案可能为空。
+  final String year;
 }
 
 class CurriculumPlan {
@@ -97,6 +117,7 @@ class CurriculumPlan {
     if (decoded is Map && decoded['years'] is Map) {
       for (final entry in (decoded['years'] as Map).entries) {
         final majors = <PlanMajor>[];
+        final year = entry.key.toString();
         final yearMap = entry.value is Map ? entry.value as Map : null;
         final catalogs = _parseCatalogs(yearMap?['catalogs']);
         final list = yearMap?['majors'];
@@ -137,8 +158,9 @@ class CurriculumPlan {
               total: _toDouble(m['total']),
               modules: modules,
             );
-            final courseCategories = _resolveCourseCategories(
+            final resolved = _resolveCourseCategories(
               major: baseMajor,
+              year: year,
               catalogs: catalogs,
               catalogIndex: m['catalog'],
               rawScoped: m['scoped'],
@@ -149,7 +171,11 @@ class CurriculumPlan {
                 name: baseMajor.name,
                 total: baseMajor.total,
                 modules: baseMajor.modules,
-                courseCategories: courseCategories,
+                courseCategories: resolved.primary,
+                catalogCandidates: resolved.catalogCandidates,
+                majorCatalogCandidates: resolved.majorCatalogCandidates,
+                unresolvedCatalogEntries: resolved.unresolvedEntries,
+                year: year,
               ),
             );
           }
@@ -178,111 +204,195 @@ String normalizeCourseTitle(String raw) {
   return s.toUpperCase();
 }
 
-const Map<String, List<String>> _catalogAliases = <String, List<String>>{
-  '思想政治理论课': <String>['思想政治理论课', '思政课'],
-  '公共外语课': <String>['公共外语课', '公共外语'],
-  '公共数学课': <String>['公共数学课', '公共数学'],
-  '公共体育课': <String>['公共体育课', '公共体育'],
-  '人工智能与数据技术平台课': <String>['人工智能与数据技术平台课', '数据与信息技术平台课'],
-  '职业生涯教育': <String>['职业生涯教育', '职业生涯规划'],
-  '毕业论文（设计）': <String>['毕业论文（设计）', '毕业论文'],
-  '个性化选修课': <String>['个性化选修课', '专业选修课'],
-  '专业选修课': <String>['专业选修课', '个性化选修课'],
-  '专业特色创新训练': <String>['专业特色创新训练', '专业特色创新训练（创研进阶课）', '专业特色创新训练（创研课）'],
-  '通识课': <String>['通识课', '通识课程群', '通识课课程群', '科学与人文素养课'],
-  '科学与人文素养课': <String>['科学与人文素养课', '通识课', '通识课程群'],
-};
+/// 兼容旧目录格式（字符串值）与扩展格式（字符串数组值）。
+List<String> _readCatalogCats(Object? raw) {
+  if (raw is String) {
+    final s = raw.trim();
+    return s.isEmpty ? const <String>[] : <String>[s];
+  }
+  if (raw is List) {
+    return <String>[
+      for (final v in raw)
+        if (v.toString().trim().isNotEmpty) v.toString().trim(),
+    ];
+  }
+  return const <String>[];
+}
 
-List<Map<String, String>> _parseCatalogs(Object? raw) {
-  if (raw is! List) return const <Map<String, String>>[];
+List<Map<String, List<String>>> _parseCatalogs(Object? raw) {
+  if (raw is! List) return const <Map<String, List<String>>>[];
   return raw.map((entry) {
-    if (entry is! Map) return const <String, String>{};
-    final out = <String, String>{};
+    if (entry is! Map) return const <String, List<String>>{};
+    final out = <String, List<String>>{};
     for (final kv in entry.entries) {
       final courseNorm = normalizeCourseTitle(kv.key.toString());
-      final cat = kv.value.toString().trim();
-      if (courseNorm.isNotEmpty && cat.isNotEmpty) {
-        out[courseNorm] = cat;
+      final cats = _readCatalogCats(kv.value);
+      if (courseNorm.isEmpty || cats.isEmpty) continue;
+      final list = out.putIfAbsent(courseNorm, () => <String>[]);
+      for (final cat in cats) {
+        if (!list.contains(cat)) list.add(cat);
       }
     }
     return out;
   }).toList(growable: false);
 }
 
-Map<String, String> _resolveCourseCategories({
+class _CatalogResolution {
+  const _CatalogResolution({
+    required this.primary,
+    required this.catalogCandidates,
+    required this.majorCatalogCandidates,
+    required this.unresolvedEntries,
+  });
+
+  final Map<String, String> primary;
+  final Map<String, List<String>> catalogCandidates;
+  final Map<String, List<String>> majorCatalogCandidates;
+  final List<String> unresolvedEntries;
+}
+
+_CatalogResolution _resolveCourseCategories({
   required PlanMajor major,
-  required List<Map<String, String>> catalogs,
+  required String year,
+  required List<Map<String, List<String>>> catalogs,
   Object? catalogIndex,
   Object? rawScoped,
   Object? rawCourses,
 }) {
   final effective = progressModules(major);
   final validKeys = <String>{};
-  final exactByItem = <String, String>{};
-  final itemEntries = <(String normItem, String key)>[];
+  final exactItems = <String, List<String>>{};
   for (final mod in effective) {
     for (final item in mod.items) {
       final key = itemKey(mod.name, item.name);
       validKeys.add(key);
       final itemNorm = normalizeCategory(item.name);
       if (itemNorm.isNotEmpty) {
-        exactByItem.putIfAbsent(itemNorm, () => key);
-        itemEntries.add((itemNorm, key));
+        final hits = exactItems.putIfAbsent(itemNorm, () => <String>[]);
+        if (!hits.contains(key)) hits.add(key);
       }
     }
   }
-  final resolvedCatCache = <String, String?>{};
-  String? resolveCat(String rawCat) {
-    if (rawCat.isEmpty) return null;
-    if (resolvedCatCache.containsKey(rawCat)) return resolvedCatCache[rawCat];
+
+  final resolvedCatCache = <String, List<String>>{};
+  List<String> resolveCat(String rawCat) {
+    if (rawCat.isEmpty) return const <String>[];
+    final cached = resolvedCatCache[rawCat];
+    if (cached != null) return cached;
+
+    List<String> result = const <String>[];
     if (validKeys.contains(rawCat)) {
-      resolvedCatCache[rawCat] = rawCat;
-      return rawCat;
-    }
-    final candidates = _catalogAliases[rawCat] ?? <String>[rawCat];
-    String? hit;
-    for (final cand in candidates) {
-      final candNorm = normalizeCategory(cand);
-      if (candNorm.isEmpty) continue;
-      hit = exactByItem[candNorm];
-      if (hit != null) break;
-    }
-    if (hit == null) {
-      for (final cand in candidates) {
-        final candNorm = normalizeCategory(cand);
-        if (candNorm.length < 3) continue;
-        for (final (itemNorm, key) in itemEntries) {
-          if (itemNorm.contains(candNorm) || candNorm.contains(itemNorm)) {
-            hit = key;
+      result = <String>[rawCat];
+    } else {
+      final norm = normalizeCategory(rawCat);
+      final exact = norm.isEmpty ? null : exactItems[norm];
+      if (exact != null && exact.isNotEmpty) {
+        result = List<String>.of(exact);
+      } else {
+        // 仅在当前方案确有对应子项时启用少量经核验的年级别名，不做全局同义扩展。
+        final aliases = _yearCatalogAliases(rawCat, year);
+        for (final alias in aliases) {
+          final aliasNorm = normalizeCategory(alias);
+          if (aliasNorm.isEmpty) continue;
+          final hits = exactItems[aliasNorm];
+          if (hits != null && hits.isNotEmpty) {
+            result = List<String>.of(hits);
             break;
           }
         }
-        if (hit != null) break;
       }
     }
-    resolvedCatCache[rawCat] = hit;
-    return hit;
+    resolvedCatCache[rawCat] = result;
+    return result;
   }
 
-  final out = <String, String>{};
-  void applyMap(Object? source, {required bool overwrite}) {
+  final catalogCandidates = <String, List<String>>{};
+  final majorCandidates = <String, List<String>>{};
+  final unresolved = <String>[];
+
+  void applyMap(Object? source, Map<String, List<String>> target) {
     if (source is! Map) return;
     for (final kv in source.entries) {
       final courseNorm = normalizeCourseTitle(kv.key.toString());
-      final resolved = resolveCat(kv.value.toString().trim());
-      if (courseNorm.isEmpty || resolved == null) continue;
-      if (overwrite || !out.containsKey(courseNorm)) {
-        out[courseNorm] = resolved;
+      if (courseNorm.isEmpty) continue;
+      final cats = _readCatalogCats(kv.value);
+      for (final rawCat in cats) {
+        final resolved = resolveCat(rawCat);
+        if (resolved.isEmpty) {
+          final entry = '$courseNorm=>$rawCat';
+          if (!unresolved.contains(entry)) unresolved.add(entry);
+          continue;
+        }
+        final list = target.putIfAbsent(courseNorm, () => <String>[]);
+        for (final key in resolved) {
+          if (!list.contains(key)) list.add(key);
+        }
       }
     }
   }
 
-  if (catalogIndex is int && catalogIndex >= 0 && catalogIndex < catalogs.length) {
-    applyMap(catalogs[catalogIndex], overwrite: false);
+  if (catalogIndex is int &&
+      catalogIndex >= 0 &&
+      catalogIndex < catalogs.length) {
+    applyMap(catalogs[catalogIndex], catalogCandidates);
   }
-  applyMap(rawScoped, overwrite: true);
-  applyMap(rawCourses, overwrite: true);
-  return Map<String, String>.unmodifiable(out);
+  applyMap(rawScoped, majorCandidates);
+  applyMap(rawCourses, majorCandidates);
+
+  // 兼容旧入口：按 公共目录 -> 专业专属 顺序取首个候选。
+  final primary = <String, String>{};
+  for (final map in <Map<String, List<String>>>[
+    catalogCandidates,
+    majorCandidates,
+  ]) {
+    for (final entry in map.entries) {
+      if (entry.value.isEmpty) continue;
+      primary[entry.key] = entry.value.first;
+    }
+  }
+
+  return _CatalogResolution(
+    primary: Map<String, String>.unmodifiable(primary),
+    catalogCandidates: Map<String, List<String>>.unmodifiable(
+      catalogCandidates.map(
+        (k, v) => MapEntry(k, List<String>.unmodifiable(v)),
+      ),
+    ),
+    majorCatalogCandidates: Map<String, List<String>>.unmodifiable(
+      majorCandidates.map(
+        (k, v) => MapEntry(k, List<String>.unmodifiable(v)),
+      ),
+    ),
+    unresolvedEntries: List<String>.unmodifiable(unresolved),
+  );
+}
+
+/// 经过培养方案核验的有限别名：必须由调用方确认本专业存在目标子项。
+List<String> _yearCatalogAliases(String rawCat, String year) {
+  switch (rawCat.trim()) {
+    case '思政课':
+    case '思想政治理论课':
+      return const <String>['思政课', '思想政治理论课'];
+    case '人工智能与数据技术平台课':
+      return year == '2024'
+          ? const <String>['数据与信息技术平台课']
+          : const <String>[];
+    case '数据与信息技术平台课':
+      return year.isNotEmpty && year != '2024'
+          ? const <String>['人工智能与数据技术平台课']
+          : const <String>[];
+    case '职业生涯教育':
+      return year == '2024' ? const <String>['职业生涯规划'] : const <String>[];
+    case '新生研讨课':
+    case '美育课程':
+    case '心理健康教育':
+      return year == '2024'
+          ? const <String>['通识课程群']
+          : const <String>[];
+    case '专业特色创新训练':
+      return const <String>['专业特色创新训练（创研进阶课）', '专业特色创新训练（创研课）'];
+  }
+  return const <String>[];
 }
 
 /// 类别名的字面归一：只抹平**同一个词的不同写法**，不做同义猜测。
@@ -454,22 +564,52 @@ bool _failedFilterEnabled() => FeatureGateService.instance.isEnabled(
 
 /// 同名课程重修通过后，旧的不及格记录不再占位。
 ///
-/// 只丢弃“同名且有通过记录”的不及格课：像“美育实践”这种同名但分学期
-/// 各修一次的课，两次都通过时仍然各算各的学分，不会被误合并。
+/// 优先使用官方课程标识 `jczy010id` 判断同一门课；缺少可靠标识时回退到严格
+/// 课程名称（保留上下册、序号、等级等语义，仅统一全/半角括号、空白与大小写）。
+/// 因此“西方哲学史（上）”不及格不会被“西方哲学史（下）”通过覆盖。
 List<GradeCourse> dropCoveredFailures(List<GradeCourse> grades) {
   if (!_failedFilterEnabled()) return grades;
+  final passedIds = <String>{};
   final passedNames = <String>{};
   for (final course in grades) {
-    if (!isCourseFailed(course)) {
-      passedNames.add(normalizeCategory(course.kcname));
-    }
+    if (isCourseFailed(course)) continue;
+    final id = course.jczy010id.trim();
+    if (id.isNotEmpty) passedIds.add('id:$id');
+    final norm = normalizeCourseTitle(course.kcname);
+    if (norm.isNotEmpty) passedNames.add(norm);
   }
+  bool covered(GradeCourse course) {
+    final id = course.jczy010id.trim();
+    if (id.isNotEmpty) return passedIds.contains('id:$id');
+    return passedNames.contains(normalizeCourseTitle(course.kcname));
+  }
+
   return <GradeCourse>[
     for (final course in grades)
-      if (!(isCourseFailed(course) &&
-          passedNames.contains(normalizeCategory(course.kcname))))
-        course,
+      if (!(isCourseFailed(course) && covered(course))) course,
   ];
+}
+
+bool _zeroCreditExplicitlyNotRequired(PlanItem item) {
+  if (item.credits > 0) return false;
+  final note = item.note;
+  return note.contains('无专业实习要求') ||
+      note.contains('不计学分') ||
+      note.contains('不计入学分') ||
+      note.contains('不计入毕业学分');
+}
+
+/// 零学分要求中仍写明具体学分/门数要求的条项：数据抽取未拿到学分时不能直接
+/// 当成“已完成”，需要人工核验。明确不计学分或写明无要求的条项不算异常。
+bool _zeroCreditRequiresWork(PlanItem item) {
+  if (item.credits > 0) return false;
+  if (_zeroCreditExplicitlyNotRequired(item)) return false;
+  final note = item.note;
+  final count = r'(?:\d+(?:\.\d+)?|[一二三四五六七八九十两]+)';
+  return RegExp(
+    '(?:至少|最低|需|须|应|完成|修读|选修|必修|计)\\D{0,16}'
+    '$count\\s*(?:个)?\\s*(?:学分|门)',
+  ).hasMatch(note);
 }
 
 class ItemProgress {
@@ -480,6 +620,7 @@ class ItemProgress {
     required this.manualDone,
     required this.situationLectureDone,
     required this.situationSeminarDone,
+    this.matchDetails = const <String, CourseMatchResult>{},
   });
 
   final PlanModule module;
@@ -488,6 +629,9 @@ class ItemProgress {
   final bool manualDone;
   final bool situationLectureDone;
   final bool situationSeminarDone;
+
+  /// 本子项内课程 kth -> 完整匹配依据，供展开明细展示。
+  final Map<String, CourseMatchResult> matchDetails;
 
   String get key => itemKey(module.name, item.name);
 
@@ -519,17 +663,32 @@ class ItemProgress {
   /// 当前归类课程超过本子项学分上限的部分；这不是无效课程的结论。
   double get excessCredits => earned > required ? earned - required : 0;
 
-  bool get satisfied => required <= 0 || earned + 1e-9 >= required;
+  /// 零学分但修读文字仍写明学分/门数要求的条项：数据异常，不能视为已满足。
+  bool get zeroCreditUnverified => _zeroCreditRequiresWork(item);
+
+  bool get satisfied {
+    if (required <= 0) {
+      if (isSituationAndPolicy) {
+        return situationLectureDone && situationSeminarDone;
+      }
+      if (zeroCreditUnverified) return false;
+      if (_zeroCreditExplicitlyNotRequired(item)) return true;
+      if (manualCapable) return manualDone;
+      return true;
+    }
+    return earned + 1e-9 >= required;
+  }
 
   /// 已经修了但没修满：界面画圆圈，不画横线。
   bool get partial =>
       !satisfied &&
       (courses.isNotEmpty ||
+          zeroCreditUnverified ||
           (isSituationAndPolicy &&
               (situationLectureDone || situationSeminarDone)));
 
   double get ratio {
-    if (required <= 0) return 1;
+    if (required <= 0) return satisfied ? 1 : 0;
     final r = earned / required;
     return r > 1 ? 1 : r;
   }
@@ -568,6 +727,7 @@ class ProgressResult {
     required this.unmatched,
     required this.assigned,
     this.excluded = const <GradeCourse>[],
+    this.matchDetails = const <String, CourseMatchResult>{},
   });
 
   final PlanMajor major;
@@ -581,6 +741,9 @@ class ProgressResult {
 
   /// 用户排除的课程：不参与任何学分累加，但仍在成绩单里。
   final List<GradeCourse> excluded;
+
+  /// kth -> 完整匹配结果（来源、状态、候选列表与依据说明）。
+  final Map<String, CourseMatchResult> matchDetails;
 
   double get required => major.total;
 
@@ -603,20 +766,11 @@ class ProgressResult {
 
 /// 按培养方案把成绩单课程分摊到子项。
 ///
-/// 匹配优先级（自上而下，先命中先得）：
-///   0. [excluded]：用户排除这门课 → 不参与任何累加，单独进“已排除课程”；
-///   0b. [unclassified]：用户“取消归类”这门课 → 直接进“待归类课程”；
-///   1. [overrides]：用户对**这一门课**（kth）手工指定的类别；
-///   2. [rules] 里左边等于课程名的自定义组合；
-///   3. [rules] 里左边等于课程类别名的自定义组合；
-///   4. 课程类别名与子项名归一后**全字相等**；
-///   5. 都不中 → 进“待归类”，由用户自己挑。
-///
-/// 前两条是用户的人工决定，永远压过后面所有自动规则；它们按 kth 存进
-/// [ProgressState]，所以刷新成绩、重进页面都不会被自动规则重新抢走。
-///
-/// 第 4 步是唯一自动匹配，刻意保守：只认字面（允许少个“课”字），
-/// 不做同义扩展，宁可漏判也不错配。
+/// 匹配统一委托给 [matchCourse]：人工排除/取消归类 > 手动指定 > 自定义规则 >
+/// 专业特殊规则 > 专业专属课程目录 > 公共课程目录 > 无条件修读要求 >
+/// 课程类别/子项名精确匹配。多个来源冲突、条件认定或多候选时保留候选并进入
+/// 待归类，不再按成绩顺序强行分配。人工决定按 kth 存进 [ProgressState]，
+/// 刷新成绩、重进页面都不会被自动规则抢走。
 ProgressResult computeProgress({
   required PlanMajor major,
   required List<GradeCourse> grades,
@@ -626,28 +780,9 @@ ProgressResult computeProgress({
   Map<String, bool> excluded = const <String, bool>{},
   Map<String, bool> unclassified = const <String, bool>{},
 }) {
-  // 归一后的子项名 -> 候选 key 列表（同一专业内可能重名，按模块顺序先到先得）
-  final byItemName = <String, List<String>>{};
-  for (final module in major.modules) {
-    for (final item in module.items) {
-      byItemName
-          .putIfAbsent(normalizeCategory(item.name), () => <String>[])
-          .add(itemKey(module.name, item.name));
-    }
-  }
-
-  final byCourseName = <String, String>{};
-  final byCategoryName = <String, String>{};
-  for (final rule in rules) {
-    final left = normalizeCategory(rule.left);
-    final right = rule.right;
-    if (left.isEmpty || !_keyExists(major, right)) continue;
-    byCourseName.putIfAbsent(left, () => right);
-    byCategoryName.putIfAbsent(left, () => right);
-  }
-
   final buckets = <String, List<GradeCourse>>{};
   final assigned = <String, String>{};
+  final matchDetails = <String, CourseMatchResult>{};
   final unmatched = <GradeCourse>[];
   final excludedCourses = <GradeCourse>[];
 
@@ -655,54 +790,29 @@ ProgressResult computeProgress({
   final effective = dropCoveredFailures(grades);
 
   for (final course in effective) {
-    // 人工决定先于一切自动规则：排除 → 只记账不参与计算；
-    // 取消归类 → 直接回到待归类，即使自动规则本来能命中。
-    if (excluded[course.kth] == true) {
+    final result = matchCourse(
+      major: major,
+      name: course.kcname,
+      category: course.kclbname,
+      overrideKey: overrides[course.kth],
+      isExcluded: excluded[course.kth] == true,
+      isUnclassified: unclassified[course.kth] == true,
+      rules: rules,
+      matchItemNameDirectly: true,
+      enforceSpecialRules: true,
+    );
+    matchDetails[course.kth] = result;
+
+    if (result.status == CourseMatchStatus.excluded) {
       excludedCourses.add(course);
       continue;
     }
-    if (unclassified[course.kth] == true) {
+    if (result.status == CourseMatchStatus.unclassified ||
+        result.requirementId == null) {
       unmatched.add(course);
       continue;
     }
-
-    String? hit;
-    final isIdeologicalPractice =
-        normalizeCategory(course.kcname) == normalizeCategory('思政实践课');
-    final skipDefaultIdeologicalPractice =
-        major.name == '马克思主义理论' && isIdeologicalPractice;
-    final isSituationAndPolicy =
-        normalizeCategory(course.kcname) == normalizeCategory('形势与政策') ||
-        normalizeCategory(course.kclbname) == normalizeCategory('形势与政策');
-
-    final override = overrides[course.kth];
-    if (override != null && _keyExists(major, override)) {
-      hit = override;
-    }
-
-    if (hit == null && byCourseName.isNotEmpty) {
-      hit = byCourseName[normalizeCategory(course.kcname)];
-    }
-    if (hit == null && byCategoryName.isNotEmpty) {
-      hit = byCategoryName[normalizeCategory(course.kclbname)];
-    }
-    if (hit == null &&
-        !skipDefaultIdeologicalPractice &&
-        !isSituationAndPolicy) {
-      final keys = byItemName[normalizeCategory(course.kclbname)];
-      if (keys != null && keys.isNotEmpty) {
-        // 同名子项优先挑还没被填满的那个，避免全部堆进第一个模块
-        hit = keys.firstWhere(
-          (k) => _sumXf(buckets[k]) < _requiredOf(major, k),
-          orElse: () => keys.first,
-        );
-      }
-    }
-
-    if (hit == null) {
-      unmatched.add(course);
-      continue;
-    }
+    final hit = result.requirementId!;
     buckets.putIfAbsent(hit, () => <GradeCourse>[]).add(course);
     assigned[course.kth] = hit;
   }
@@ -712,14 +822,19 @@ ProgressResult computeProgress({
     final items = <ItemProgress>[];
     for (final item in module.items) {
       final key = itemKey(module.name, item.name);
+      final courses = buckets[key] ?? const <GradeCourse>[];
       items.add(
         ItemProgress(
           module: module,
           item: item,
-          courses: buckets[key] ?? const <GradeCourse>[],
+          courses: courses,
           manualDone: manual[key] ?? false,
           situationLectureDone: manual['$key/形势与政策讲座'] ?? false,
           situationSeminarDone: manual['$key/形势与政策研讨'] ?? false,
+          matchDetails: <String, CourseMatchResult>{
+            for (final c in courses)
+              if (matchDetails[c.kth] != null) c.kth: matchDetails[c.kth]!,
+          },
         ),
       );
     }
@@ -732,32 +847,6 @@ ProgressResult computeProgress({
     unmatched: unmatched,
     assigned: assigned,
     excluded: excludedCourses,
+    matchDetails: matchDetails,
   );
-}
-
-bool _keyExists(PlanMajor major, String key) {
-  for (final module in major.modules) {
-    for (final item in module.items) {
-      if (itemKey(module.name, item.name) == key) return true;
-    }
-  }
-  return false;
-}
-
-double _requiredOf(PlanMajor major, String key) {
-  for (final module in major.modules) {
-    for (final item in module.items) {
-      if (itemKey(module.name, item.name) == key) return item.credits;
-    }
-  }
-  return 0;
-}
-
-double _sumXf(List<GradeCourse>? courses) {
-  if (courses == null) return 0;
-  var sum = 0.0;
-  for (final c in courses) {
-    sum += courseCredits(c);
-  }
-  return sum;
 }

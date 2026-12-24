@@ -55,9 +55,15 @@ class PlanningOverlay {
     return upsert(f(course));
   }
 
-  /// 清空手动关联但保留自动匹配结果。
-  PlanningOverlay clearManualLink(String kth) =>
-      update(kth, (c) => c.copyWith(manualRequirementId: null));
+  /// 清空手动关联及手动不计入状态，恢复自动匹配结果，并记录操作时间戳。
+  PlanningOverlay clearManualLink(String kth) => update(
+        kth,
+        (c) => c.copyWith(
+          manualRequirementId: null,
+          manualUnlinked: false,
+          manualUpdatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'version': 1,

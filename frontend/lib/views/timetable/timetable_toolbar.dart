@@ -10,6 +10,7 @@ import '../../backend/service/timetable/timetable_models.dart';
 import '../../backend/service/timetable/timetable_time.dart';
 import '../../core/theme/app_theme.dart';
 import '../../providers/timetable_provider.dart';
+import '../../widgets/expressive_switch.dart';
 
 const BoxConstraints _kCompactIconConstraints = BoxConstraints(minWidth: 32, minHeight: 32);
 const EdgeInsets _kCompactIconPadding = EdgeInsets.all(2);
@@ -220,11 +221,15 @@ class TimetableToolbar extends StatelessWidget {
         : null;
 
     final actions = <Widget>[
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS)
+      if (!kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.macOS ||
+              defaultTargetPlatform == TargetPlatform.windows))
         (compact ? compactIcon : iconButton)(
           tooltip: '添加今日课表小组件',
           icon: Icons.file_download_outlined,
-          onPressed: () => _showMacWidget(context),
+          onPressed: () => defaultTargetPlatform == TargetPlatform.windows
+              ? _showWindowsWidget(context)
+              : _showMacWidget(context),
         ),
       if (!compact && !_isCurrentWeek(state))
         iconButton(
@@ -306,10 +311,13 @@ class TimetableToolbar extends StatelessWidget {
               const SizedBox(width: 12),
               FilledButton.icon(
                 style: FilledButton.styleFrom(
+                  fixedSize: const Size.fromHeight(36),
                   minimumSize: const Size(0, 36),
+                  maximumSize: const Size(double.infinity, 36),
                   padding: const EdgeInsets.symmetric(horizontal: 14),
                   shape: const StadiumBorder(),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.standard,
                 ),
                 onPressed: onAddCustom,
                 icon: const Icon(Icons.add_rounded, size: 18),
@@ -342,6 +350,74 @@ class TimetableToolbar extends StatelessWidget {
       }
     }
     return maxWeek > 0 ? '共 $maxWeek 教学周' : '教学周';
+  }
+
+  Future<void> _showWindowsWidget(BuildContext context) async {
+    var busy = false;
+    var message = '';
+    var enabled = await ScheduleWidgetBridge.instance.isDesktopWidgetEnabled();
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, update) {
+          Future<void> toggleOrAdd() async {
+            update(() => busy = true);
+            try {
+              final next = !enabled;
+              await ScheduleWidgetBridge.instance.setDesktopWidgetEnabled(next);
+              if (next) {
+                await UnifiedScheduleService().refreshFromLocalStorage(
+                  account: state.account,
+                  semesterId: state.selectedSemesterId,
+                );
+              }
+              enabled = next;
+              message = next ? '已添加桌面小组件，可拖动顶部移动或拖动四角等比例缩放' : '已关闭桌面小组件';
+            } catch (_) {
+              message = '操作失败，请稍后重试';
+            } finally {
+              if (context.mounted) update(() => busy = false);
+            }
+          }
+
+          return AlertDialog(
+            title: const Text('今日课表小组件'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  enabled
+                      ? '桌面小组件当前已开启。你可以拖动顶部标题栏移动位置，或拖动四角等比例缩放（75%–125%）。'
+                      : '点击下方按钮即可一键将今日课表小组件添加到桌面。',
+                ),
+                if (message.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Text(message),
+                  ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: const Text('关闭'),
+              ),
+              FilledButton.icon(
+                onPressed: busy ? null : toggleOrAdd,
+                icon: Icon(
+                  enabled ? Icons.visibility_off_outlined : Icons.add_to_queue_rounded,
+                ),
+                label: Text(
+                  busy ? '处理中' : (enabled ? '隐藏小组件' : '一键添加到桌面'),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _showMacWidget(BuildContext context) async {
@@ -649,8 +725,9 @@ class _ViewMenuButton extends StatelessWidget {
               Icon(Icons.remove_red_eye_outlined, size: 19, color: scheme.onSurfaceVariant),
               const SizedBox(width: 10),
               const Expanded(child: Text('显示非本周课程')),
-              Switch(
+              ExpressiveSwitch(
                 value: state.showNonCurrentWeek,
+                height: 26,
                 onChanged: onToggleNonCurrent == null ? null : (_) => onToggleNonCurrent!.call(),
               ),
             ],
@@ -663,8 +740,9 @@ class _ViewMenuButton extends StatelessWidget {
               Icon(Icons.campaign_rounded, size: 19, color: scheme.onSurfaceVariant),
               const SizedBox(width: 10),
               const Expanded(child: Text('显示讲座')),
-              Switch(
+              ExpressiveSwitch(
                 value: state.showLectures,
+                height: 26,
                 onChanged: onToggleLectures == null ? null : (_) => onToggleLectures!.call(),
               ),
             ],
@@ -677,8 +755,9 @@ class _ViewMenuButton extends StatelessWidget {
               Icon(Icons.event_note_rounded, size: 19, color: scheme.onSurfaceVariant),
               const SizedBox(width: 10),
               const Expanded(child: Text('显示自定义日程')),
-              Switch(
+              ExpressiveSwitch(
                 value: state.showCustom,
+                height: 26,
                 onChanged: onToggleCustom == null ? null : (_) => onToggleCustom!.call(),
               ),
             ],

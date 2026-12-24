@@ -6,14 +6,22 @@ import UserNotifications
 class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
   private var flutterHasRenderedFirstFrame = false
   private var startupAttentionRequest: Int?
+  private var launchedSilently = false
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
+    launchedSilently = Self.detectLaunchedAsHiddenLoginItem()
     configureLaunchChannel()
-    requestStartupAttention()
+    if !launchedSilently {
+      requestStartupAttention()
+    }
     // FlutterViewController 在 viewWillAppear 启动引擎。先挂载透明窗口，
-    // 让引擎开始绘制，等 Dart 确认首帧后再恢复可见性。
+    // 让引擎开始绘制，等 Dart 确认首帧后再恢复可见性或保持静默隐藏。
     mainFlutterWindow?.alphaValue = 0
-    mainFlutterWindow?.orderFront(nil)
+    if launchedSilently {
+      mainFlutterWindow?.orderBack(nil)
+    } else {
+      mainFlutterWindow?.orderFront(nil)
+    }
 
     // 请求 macOS 通知权限（仅一次，用户拒绝也不影响 App 运行）
     let center = UNUserNotificationCenter.current()
@@ -118,15 +126,37 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
       binaryMessenger: controller.engine.binaryMessenger
     )
     channel.setMethodCallHandler { [weak self] call, result in
-      guard call.method == "firstFrameRendered" else {
+      switch call.method {
+      case "shouldStartHidden":
+        result(self?.launchedSilently ?? false)
+      case "firstFrameRendered":
+        let args = call.arguments as? [String: Any]
+        let silent = (args?["silent"] as? Bool) ?? false
+        self?.flutterHasRenderedFirstFrame = true
+        self?.finishStartupAttention()
+        if silent {
+          self?.mainFlutterWindow?.orderOut(nil)
+          self?.mainFlutterWindow?.alphaValue = 1
+        } else {
+          self?.mainFlutterWindow?.alphaValue = 1
+        }
+        result(nil)
+      default:
         result(FlutterMethodNotImplemented)
-        return
       }
-      self?.flutterHasRenderedFirstFrame = true
-      self?.mainFlutterWindow?.alphaValue = 1
-      self?.finishStartupAttention()
-      result(nil)
     }
+  }
+
+  private static func detectLaunchedAsHiddenLoginItem() -> Bool {
+    if NSApplication.shared.isHidden {
+      return true
+    }
+    if let event = NSAppleEventManager.shared().currentAppleEvent,
+       event.eventID == kAEOpenApplication,
+       let propData = event.paramDescriptor(forKeyword: keyAEPropData) {
+      return propData.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+    return false
   }
 
   private func requestStartupAttention() {

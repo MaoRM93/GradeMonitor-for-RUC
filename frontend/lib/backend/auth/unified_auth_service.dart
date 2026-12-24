@@ -29,6 +29,7 @@ import 'package:grademonitor/backend/storage/credentials_storage.dart';
 import 'package:grademonitor/backend/storage/settings_storage.dart';
 import 'package:grademonitor/backend/utils/http_session.dart';
 import 'package:grademonitor/core/logger/app_logger.dart';
+import 'package:grademonitor/core/service/ios_platform_service.dart';
 
 final AppLogger _logger = AppLogger('backend.auth.unified');
 
@@ -368,7 +369,11 @@ class UnifiedAuthService {
                 : pending == null || passwordsShared,
             remember: true,
           );
-          if (warning != null) throw StateError(warning);
+          if (warning != null) {
+            // 凭据写入失败时回滚尚未完成提交的认证记录，避免下次启动停在半登录态。
+            saveRecord(previous);
+            throw StateError(warning);
+          }
         },
       );
       final v = storageFailure ?? await vFuture;
@@ -602,19 +607,40 @@ class UnifiedAuthService {
     }
     if (!remember) {
       await CredentialsStorage.clearPasswordAsync();
-      CredentialsStorage.clearSecret(vPasswordSecret);
+      final cleared = await CredentialsStorage.clearSecretAsync(
+        vPasswordSecret,
+      );
+      if (IosPlatformService.instance.isSupported && !cleared) {
+        return '系统安全存储清理失败，请保持设备解锁后重试';
+      }
       return null;
     }
     final saved = CredentialsStorage.savePassword(password);
     if (!saved) {
-      return '系统安全存储不可用，请开启后重试';
+      return '系统安全存储不可用，请保持设备解锁后重试';
     }
     if (passwordsShared) {
       // 共用密码时不重复持久化，并清除不再使用的独立密码。
-      CredentialsStorage.clearSecret(vPasswordSecret);
+      final cleared = await CredentialsStorage.clearSecretAsync(
+        vPasswordSecret,
+      );
+      if (IosPlatformService.instance.isSupported && !cleared) {
+        return '系统安全存储写入失败，请保持设备解锁后重试';
+      }
     } else if ((vPassword ?? '').isNotEmpty) {
       final ok = CredentialsStorage.saveSecret(vPasswordSecret, vPassword!);
-      if (!ok) CredentialsStorage.clearSecret(vPasswordSecret);
+      if (!ok) {
+        await CredentialsStorage.clearSecretAsync(vPasswordSecret);
+        return '系统安全存储写入失败，请保持设备解锁后重试';
+      }
+    }
+    if (IosPlatformService.instance.isSupported) {
+      final committed = await IosPlatformService.instance.commitSecureWrites();
+      if (!committed) {
+        await IosPlatformService.instance.reloadSecure();
+        CredentialsStorage.resetMemoryCache();
+        return '系统安全存储写入失败，请保持设备解锁后重试';
+      }
     }
 
     return null;
@@ -1248,20 +1274,48 @@ class UnifiedAuthService {
   // ---------------------------------------------------------------- 清理
 
   /// 退出登录 / 切换账号：清除全部敏感数据与生命周期记录。
-  Future<void> clearAll() async {
+  ///
+  /// 即使安全存储删除失败，也会立即释放当前会话并清空内存认证记录以阻止继续
+  /// 发起自动认证，同时返回 `false` 供上层提示用户重新清理。
+  Future<bool> clearAll() async {
     _mySession?.close();
     _mySession = null;
     _vContext?.session.close();
     _vContext = null;
-    await career.clearAll();
-    CredentialsStorage.clearSecret(vPasswordSecret);
+    final careerOk = await career.clearAll();
+    final vOk = await CredentialsStorage.clearSecretAsync(
+      vPasswordSecret,
+      reason: CredentialClearReason.userLogout,
+      source: 'UnifiedAuthService.clearAll',
+    );
     saveRecord(const UnifiedAuthRecord(account: ''));
+    final ok = careerOk && vOk;
+    if (!ok) {
+      _logger.warning(
+        '退出登录清理安全存储未全部成功: career=$careerOk, vPassword=$vOk',
+      );
+    }
+    return ok;
   }
 
-  /// 只清除已保存的登录凭据，保留会话与缓存。
-  Future<void> clearSavedCredentials() async {
-    await CredentialsStorage.clearPasswordAsync();
-    CredentialsStorage.clearSecret(vPasswordSecret);
+  /// 只清除已保存的登录凭据，保留会话与缓存；返回是否全部清理成功。
+  Future<bool> clearSavedCredentials() async {
+    final pwOk = await CredentialsStorage.clearPasswordAsync(
+      reason: CredentialClearReason.userRequested,
+      source: 'UnifiedAuthService.clearSavedCredentials',
+    );
+    final vOk = await CredentialsStorage.clearSecretAsync(
+      vPasswordSecret,
+      reason: CredentialClearReason.userRequested,
+      source: 'UnifiedAuthService.clearSavedCredentials',
+    );
+    final ok = pwOk && vOk;
+    if (!ok) {
+      _logger.warning(
+        '清除已保存凭据未全部成功: password=$pwOk, vPassword=$vOk',
+      );
+    }
+    return ok;
   }
 
   /// 读取可用于自动填充的已保存密码（不会写日志）。

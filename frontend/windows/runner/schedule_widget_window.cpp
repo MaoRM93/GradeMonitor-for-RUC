@@ -30,6 +30,9 @@ constexpr int kLogicalBottomPad = 10;
 constexpr int kLogicalCardHeight = 52;
 constexpr int kLogicalCardGap = 8;
 constexpr int kLogicalCardRadius = 10;
+constexpr float kMinUserScale = 0.75f;
+constexpr float kMaxUserScale = 1.25f;
+constexpr int kLogicalResizeGrip = 14;
 constexpr UINT_PTR kRefreshTimerId = 1001;
 
 #ifndef PBT_APMRESUMEAUTOMATIC
@@ -190,6 +193,31 @@ UINT QueryDpiForWindow(HWND hwnd) {
   return dpi;
 }
 
+UINT QueryDpiForMonitor(HMONITOR mon, UINT fallback_dpi) {
+  if (mon == nullptr) return fallback_dpi;
+  using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+  static HMODULE shcore = ::LoadLibraryW(L"shcore.dll");
+  static auto get_dpi_for_monitor_fn =
+      shcore != nullptr
+          ? reinterpret_cast<GetDpiForMonitorFn>(
+                ::GetProcAddress(shcore, "GetDpiForMonitor"))
+          : nullptr;
+  if (get_dpi_for_monitor_fn != nullptr) {
+    UINT dpi_x = 0;
+    UINT dpi_y = 0;
+    // MDT_EFFECTIVE_DPI == 0
+    if (SUCCEEDED(get_dpi_for_monitor_fn(mon, 0, &dpi_x, &dpi_y)) &&
+        dpi_x >= 96) {
+      return dpi_x;
+    }
+  }
+  return fallback_dpi;
+}
+
+float ClampUserScale(float scale) {
+  return std::max(kMinUserScale, std::min(kMaxUserScale, scale));
+}
+
 Gdiplus::Color ArgbToGdiColor(uint32_t argb) {
   return Gdiplus::Color(static_cast<BYTE>((argb >> 24) & 0xFF),
                         static_cast<BYTE>((argb >> 16) & 0xFF),
@@ -317,13 +345,41 @@ bool ScheduleWidgetWindow::CreateAndShow() {
     return false;
   }
 
-  dpi_ = QueryDpiForWindow(main_hwnd_);
+  bool has_saved_pos = false;
+  int x = 0;
+  int y = 0;
+  UINT saved_dpi = 0;
+  float saved_scale = 1.0f;
+  LoadSavedState(x, y, has_saved_pos, saved_dpi, saved_scale);
+  user_scale_ = ClampUserScale(saved_scale);
+
+  UINT fallback_dpi = QueryDpiForWindow(main_hwnd_);
+  if (has_saved_pos) {
+    POINT pt{x, y};
+    HMONITOR target_mon = ::MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    dpi_ = QueryDpiForMonitor(target_mon,
+                              saved_dpi >= 96 ? saved_dpi : fallback_dpi);
+  } else {
+    dpi_ = fallback_dpi;
+  }
+
   int width = ScalePx(kLogicalWidth);
   int height = ScalePx(kLogicalHeight);
 
-  int x = 0;
-  int y = 0;
-  LoadSavedPosition(width, height, x, y);
+  if (!has_saved_pos) {
+    POINT pt{0, 0};
+    HMONITOR mon = ::MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (::GetMonitorInfoW(mon, &mi)) {
+      int margin = ::MulDiv(24, static_cast<int>(dpi_), 96);
+      x = mi.rcWork.right - width - margin;
+      y = mi.rcWork.top + margin;
+    } else {
+      x = 100;
+      y = 100;
+    }
+  }
 
   // Use WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE so the widget
   // renders true per-pixel alpha transparency with anti-aliased rounded
@@ -339,10 +395,15 @@ bool ScheduleWidgetWindow::CreateAndShow() {
     return false;
   }
 
-  // Re-query DPI for the actual monitor the window landed on.
+  // Re-query DPI for the actual monitor the window landed on and restore
+  // exact saved x/y so Per-Monitor DPI transitions cannot shift the widget.
   UINT actual_dpi = QueryDpiForWindow(hwnd_);
   if (actual_dpi != dpi_) {
-    ApplyDpiAndSize(actual_dpi);
+    dpi_ = actual_dpi;
+    width = ScalePx(kLogicalWidth);
+    height = ScalePx(kLogicalHeight);
+    ::SetWindowPos(hwnd_, HWND_BOTTOM, x, y, width, height,
+                   SWP_NOACTIVATE | SWP_NOZORDER);
   }
   ClampToWorkArea(false);
   ApplyBackdrop();
@@ -458,40 +519,39 @@ void ScheduleWidgetWindow::ApplyDpiAndSize(UINT dpi) {
   ApplyRoundedCorners();
 }
 
-void ScheduleWidgetWindow::LoadSavedPosition(int width, int height, int& out_x,
-                                             int& out_y) const {
-  bool loaded = false;
-  std::wstring pos_path = GetPositionFilePath();
-  if (!pos_path.empty()) {
-    std::ifstream file(pos_path, std::ios::binary);
-    if (file.is_open()) {
-      std::ostringstream ss;
-      ss << file.rdbuf();
-      std::string content = ss.str();
-      int px = 0;
-      int py = 0;
-      if (ParseIntField(content, "x", px) &&
-          ParseIntField(content, "y", py)) {
-        out_x = px;
-        out_y = py;
-        loaded = true;
-      }
-    }
-  }
+void ScheduleWidgetWindow::LoadSavedState(int& out_x, int& out_y,
+                                          bool& out_has_pos, UINT& out_dpi,
+                                          float& out_scale) const {
+  out_x = 0;
+  out_y = 0;
+  out_has_pos = false;
+  out_dpi = 0;
+  out_scale = 1.0f;
 
-  if (!loaded) {
-    POINT pt{0, 0};
-    HMONITOR mon = ::MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
-    MONITORINFO mi{};
-    mi.cbSize = sizeof(mi);
-    if (::GetMonitorInfoW(mon, &mi)) {
-      int margin = ScalePx(24);
-      out_x = mi.rcWork.right - width - margin;
-      out_y = mi.rcWork.top + margin;
-    } else {
-      out_x = 100;
-      out_y = 100;
-    }
+  std::wstring pos_path = GetPositionFilePath();
+  if (pos_path.empty()) return;
+
+  std::ifstream file(pos_path, std::ios::binary);
+  if (!file.is_open()) return;
+
+  std::ostringstream ss;
+  ss << file.rdbuf();
+  std::string content = ss.str();
+
+  int px = 0;
+  int py = 0;
+  if (ParseIntField(content, "x", px) && ParseIntField(content, "y", py)) {
+    out_x = px;
+    out_y = py;
+    out_has_pos = true;
+  }
+  int saved_dpi = 0;
+  if (ParseIntField(content, "dpi", saved_dpi) && saved_dpi >= 96) {
+    out_dpi = static_cast<UINT>(saved_dpi);
+  }
+  int scale_pct = 0;
+  if (ParseIntField(content, "scale", scale_pct) && scale_pct > 0) {
+    out_scale = ClampUserScale(static_cast<float>(scale_pct) / 100.0f);
   }
 }
 
@@ -502,7 +562,9 @@ void ScheduleWidgetWindow::SavePosition(int x, int y) const {
   std::wstring path = dir + L"\\widget_position.json";
   std::ofstream file(path, std::ios::binary | std::ios::trunc);
   if (file.is_open()) {
-    file << "{\"x\":" << x << ",\"y\":" << y << "}";
+    int scale_pct = static_cast<int>(std::lround(user_scale_ * 100.0f));
+    file << "{\"x\":" << x << ",\"y\":" << y << ",\"dpi\":" << dpi_
+         << ",\"scale\":" << scale_pct << "}";
   }
 }
 
@@ -618,11 +680,34 @@ int ScheduleWidgetWindow::HeaderHeightPx() const {
 }
 
 int ScheduleWidgetWindow::ScalePx(int logical_px) const {
-  return ::MulDiv(logical_px, static_cast<int>(dpi_), 96);
+  const float effective_dpi = static_cast<float>(dpi_) * user_scale_;
+  return static_cast<int>(
+      std::lround(static_cast<float>(logical_px) * effective_dpi / 96.0f));
 }
 
 float ScheduleWidgetWindow::ScalePxF(float logical_px) const {
-  return logical_px * static_cast<float>(dpi_) / 96.0f;
+  return logical_px * static_cast<float>(dpi_) * user_scale_ / 96.0f;
+}
+
+ScheduleWidgetWindow::ResizeCorner ScheduleWidgetWindow::HitTestResizeCorner(
+    int x, int y) const {
+  if (hwnd_ == nullptr || !::IsWindow(hwnd_)) return ResizeCorner::kNone;
+  RECT rc{};
+  if (!::GetClientRect(hwnd_, &rc)) return ResizeCorner::kNone;
+  const int w = rc.right - rc.left;
+  const int h = rc.bottom - rc.top;
+  const int grip = ::MulDiv(kLogicalResizeGrip, static_cast<int>(dpi_), 96);
+
+  const bool near_left = (x >= 0 && x <= grip);
+  const bool near_right = (x >= w - grip && x <= w);
+  const bool near_top = (y >= 0 && y <= grip);
+  const bool near_bottom = (y >= h - grip && y <= h);
+
+  if (near_top && near_left) return ResizeCorner::kTopLeft;
+  if (near_top && near_right) return ResizeCorner::kTopRight;
+  if (near_bottom && near_left) return ResizeCorner::kBottomLeft;
+  if (near_bottom && near_right) return ResizeCorner::kBottomRight;
+  return ResizeCorner::kNone;
 }
 
 void ScheduleWidgetWindow::HandleMouseWheel(WPARAM wparam) {
@@ -640,9 +725,13 @@ void ScheduleWidgetWindow::HandleMouseWheel(WPARAM wparam) {
 }
 
 void ScheduleWidgetWindow::HandleLeftButtonDown(LPARAM lparam) {
+  int x = static_cast<short>(LOWORD(lparam));
   int y = static_cast<short>(HIWORD(lparam));
   pointer_down_ = true;
-  pointer_in_header_ = (y < HeaderHeightPx());
+  active_resize_corner_ = HitTestResizeCorner(x, y);
+  resize_start_scale_ = user_scale_;
+  pointer_in_header_ =
+      (active_resize_corner_ == ResizeCorner::kNone) && (y < HeaderHeightPx());
   is_dragging_ = false;
   ::GetCursorPos(&drag_start_cursor_);
   ::GetWindowRect(hwnd_, &drag_start_window_);
@@ -651,11 +740,89 @@ void ScheduleWidgetWindow::HandleLeftButtonDown(LPARAM lparam) {
 
 void ScheduleWidgetWindow::HandleMouseMove(LPARAM lparam) {
   (void)lparam;
-  if (!pointer_down_ || !pointer_in_header_) return;
+  if (!pointer_down_) return;
+
   POINT cur{};
   ::GetCursorPos(&cur);
   int dx = cur.x - drag_start_cursor_.x;
   int dy = cur.y - drag_start_cursor_.y;
+
+  if (active_resize_corner_ != ResizeCorner::kNone) {
+    if (!is_dragging_) {
+      int drag_x = std::max(2, ::GetSystemMetrics(SM_CXDRAG) / 2);
+      int drag_y = std::max(2, ::GetSystemMetrics(SM_CYDRAG) / 2);
+      if (std::abs(dx) < drag_x && std::abs(dy) < drag_y) {
+        return;
+      }
+      is_dragging_ = true;
+    }
+
+    const int start_w = drag_start_window_.right - drag_start_window_.left;
+    const int start_h = drag_start_window_.bottom - drag_start_window_.top;
+    if (start_w <= 0 || start_h <= 0) return;
+
+    int delta_w = 0;
+    int delta_h = 0;
+    switch (active_resize_corner_) {
+      case ResizeCorner::kTopLeft:
+        delta_w = -dx;
+        delta_h = -dy;
+        break;
+      case ResizeCorner::kTopRight:
+        delta_w = dx;
+        delta_h = -dy;
+        break;
+      case ResizeCorner::kBottomLeft:
+        delta_w = -dx;
+        delta_h = dy;
+        break;
+      case ResizeCorner::kBottomRight:
+        delta_w = dx;
+        delta_h = dy;
+        break;
+      case ResizeCorner::kNone:
+        return;
+    }
+
+    const float ratio_x = static_cast<float>(start_w + delta_w) /
+                          static_cast<float>(start_w);
+    const float ratio_y = static_cast<float>(start_h + delta_h) /
+                          static_cast<float>(start_h);
+    // Use the dominant axis change for smooth proportional corner scaling.
+    const float ratio =
+        (std::abs(ratio_x - 1.0f) >= std::abs(ratio_y - 1.0f)) ? ratio_x
+                                                               : ratio_y;
+    const float next_scale = ClampUserScale(resize_start_scale_ * ratio);
+    if (std::fabs(next_scale - user_scale_) < 0.002f) {
+      return;
+    }
+
+    user_scale_ = next_scale;
+    const int new_w = ScalePx(kLogicalWidth);
+    const int new_h = ScalePx(kLogicalHeight);
+
+    int new_left = drag_start_window_.left;
+    int new_top = drag_start_window_.top;
+    if (active_resize_corner_ == ResizeCorner::kTopLeft ||
+        active_resize_corner_ == ResizeCorner::kBottomLeft) {
+      new_left = drag_start_window_.right - new_w;
+    }
+    if (active_resize_corner_ == ResizeCorner::kTopLeft ||
+        active_resize_corner_ == ResizeCorner::kTopRight) {
+      new_top = drag_start_window_.bottom - new_h;
+    }
+
+    ::SetWindowPos(hwnd_, HWND_BOTTOM, new_left, new_top, new_w, new_h,
+                   SWP_NOACTIVATE | SWP_NOZORDER);
+    RebuildVisibleItemsAndTimer();
+    RECT rc{};
+    if (::GetClientRect(hwnd_, &rc)) {
+      Paint(nullptr, rc);
+    }
+    return;
+  }
+
+  if (!pointer_in_header_) return;
   if (!is_dragging_) {
     int drag_x = std::max(4, ::GetSystemMetrics(SM_CXDRAG));
     int drag_y = std::max(4, ::GetSystemMetrics(SM_CYDRAG));
@@ -673,12 +840,14 @@ void ScheduleWidgetWindow::HandleLeftButtonUp(LPARAM lparam) {
   (void)lparam;
   if (!pointer_down_) return;
   ::ReleaseCapture();
-  bool was_dragging = is_dragging_;
+  const bool was_dragging = is_dragging_;
+  const bool was_resizing = (active_resize_corner_ != ResizeCorner::kNone);
   pointer_down_ = false;
   pointer_in_header_ = false;
   is_dragging_ = false;
+  active_resize_corner_ = ResizeCorner::kNone;
 
-  if (was_dragging) {
+  if (was_dragging || was_resizing) {
     ClampToWorkArea(true);
     return;
   }
@@ -1017,10 +1186,33 @@ LRESULT ScheduleWidgetWindow::HandleMessage(HWND hwnd, UINT message,
     }
 
     case WM_DISPLAYCHANGE: {
-      ClampToWorkArea(true);
+      ClampToWorkArea(false);
       RECT rc{};
       if (::GetClientRect(hwnd, &rc)) Paint(nullptr, rc);
       return 0;
+    }
+
+    case WM_SETCURSOR: {
+      if (LOWORD(lparam) == HTCLIENT) {
+        POINT pt{};
+        ::GetCursorPos(&pt);
+        ::ScreenToClient(hwnd, &pt);
+        const ResizeCorner corner =
+            (active_resize_corner_ != ResizeCorner::kNone)
+                ? active_resize_corner_
+                : HitTestResizeCorner(pt.x, pt.y);
+        if (corner == ResizeCorner::kTopLeft ||
+            corner == ResizeCorner::kBottomRight) {
+          ::SetCursor(::LoadCursorW(nullptr, IDC_SIZENWSE));
+          return TRUE;
+        }
+        if (corner == ResizeCorner::kTopRight ||
+            corner == ResizeCorner::kBottomLeft) {
+          ::SetCursor(::LoadCursorW(nullptr, IDC_SIZENESW));
+          return TRUE;
+        }
+      }
+      return ::DefWindowProcW(hwnd, message, wparam, lparam);
     }
 
     case WM_SETTINGCHANGE:
@@ -1075,6 +1267,7 @@ LRESULT ScheduleWidgetWindow::HandleMessage(HWND hwnd, UINT message,
       pointer_down_ = false;
       pointer_in_header_ = false;
       is_dragging_ = false;
+      active_resize_corner_ = ResizeCorner::kNone;
       return 0;
 
     case WM_PAINT: {

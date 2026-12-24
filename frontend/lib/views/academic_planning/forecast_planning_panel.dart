@@ -21,6 +21,7 @@ import '../../providers/planning_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../providers/timetable_provider.dart';
 import '../progress/progress_core.dart';
+import '../progress/progress_store.dart';
 import '../../widgets/glass_card.dart';
 
 /// 预计进度摘要 + 可展开的在修课程/模拟面板。
@@ -29,10 +30,18 @@ class ForecastPlanningPanel extends ConsumerStatefulWidget {
     super.key,
     required this.major,
     required this.result,
+    this.rules = const <CustomRule>[],
+    this.onInheritManualLink,
   });
 
   final PlanMajor major;
   final ProgressResult result;
+
+  /// 用户在修读进度页维护的自定义匹配规则，与正式成绩共用。
+  final List<CustomRule> rules;
+
+  /// 正式成绩出现后继承在修课程的人工归属：参数为正式成绩 kth 与目标子项 key。
+  final void Function(String kth, String key)? onInheritManualLink;
 
   @override
   ConsumerState<ForecastPlanningPanel> createState() => _ForecastPlanningPanelState();
@@ -42,13 +51,20 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
   bool _expanded = false;
   bool _importing = false;
 
+  /// 仅在同名课程的所有历史正式成绩类别唯一时才返回，避免成绩顺序决定归属。
   Map<String, String> _officialCategoryMap(List<GradeCourse> grades) {
-    final map = <String, String>{};
+    final categoriesByTitle = <String, Set<String>>{};
     for (final g in grades) {
       final name = normalizeCourseTitle(g.kcname);
       final cat = g.kclbname.trim();
       if (name.isNotEmpty && cat.isNotEmpty) {
-        map[name] = cat;
+        categoriesByTitle.putIfAbsent(name, () => <String>{}).add(cat);
+      }
+    }
+    final map = <String, String>{};
+    for (final entry in categoriesByTitle.entries) {
+      if (entry.value.length == 1) {
+        map[entry.key] = entry.value.first;
       }
     }
     return map;
@@ -67,14 +83,42 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
       ref.read(planningOverlayProvider.notifier).rematch(
             widget.major,
             officialCategoryByName: _officialCategoryMap(grades),
+            rules: widget.rules,
           );
+      _inheritManualLinks(grades);
     });
+  }
+
+  /// 在修期间由用户手动指定的归属，在对应课程出正式成绩后继承为正式人工指定。
+  void _inheritManualLinks(List<GradeCourse> grades) {
+    final callback = widget.onInheritManualLink;
+    if (callback == null || grades.isEmpty) return;
+    final overlay = ref.read(planningOverlayProvider);
+    for (final link in inheritableManualLinks(
+      courses: overlay.courses,
+      grades: grades,
+    )) {
+      callback(link.officialKth, link.requirementKey);
+    }
   }
 
   @override
   void didUpdateWidget(covariant ForecastPlanningPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.major.name != widget.major.name) {
+    var rulesChanged = oldWidget.rules.length != widget.rules.length;
+    if (!rulesChanged) {
+      for (var i = 0; i < widget.rules.length; i++) {
+        final a = oldWidget.rules[i];
+        final b = widget.rules[i];
+        if (a.left != b.left || a.right != b.right) {
+          rulesChanged = true;
+          break;
+        }
+      }
+    }
+    if (oldWidget.major != widget.major ||
+        oldWidget.result != widget.result ||
+        rulesChanged) {
       _scheduleRematch();
     }
   }
@@ -108,14 +152,30 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
         return;
       }
       final grades = ref.read(gradesProvider).asData?.value ?? const <GradeCourse>[];
-      final officialNames = <String>{for (final g in grades) g.kcname.trim()};
-      final officialKths = <String>{for (final g in grades) g.kth.trim()};
+      final officialNames = <String>{
+        for (final g in grades)
+          if (!isCourseFailed(g)) g.kcname.trim(),
+      };
+      final officialSemestersByName = <String, Set<String>>{};
+      for (final g in grades) {
+        if (isCourseFailed(g)) continue;
+        final name = g.kcname.trim();
+        final sem = g.xnxq.trim();
+        if (name.isEmpty || sem.isEmpty) continue;
+        officialSemestersByName.putIfAbsent(name, () => <String>{}).add(sem);
+      }
+      final officialKths = <String>{
+        for (final g in grades)
+          if (!isCourseFailed(g)) g.kth.trim(),
+      };
       final added = ref.read(planningOverlayProvider.notifier).importFromTimetable(
             snapshot,
             officialCourseNames: officialNames,
+            officialSemestersByName: officialSemestersByName,
             officialKths: officialKths,
             officialCategoryByName: _officialCategoryMap(grades),
             major: widget.major,
+            rules: widget.rules,
             defaultSimulatedGrade: '-',
           );
       if (added > 0 && !_expanded) {
@@ -134,11 +194,18 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<AsyncValue<List<GradeCourse>>>(gradesProvider, (prev, next) {
+      if (next.hasValue && !identical(prev?.asData?.value, next.asData?.value)) {
+        _scheduleRematch();
+      }
+    });
     final cs = Theme.of(context).colorScheme;
     final overlay = ref.watch(planningOverlayProvider);
+    final grades = ref.watch(gradesProvider).asData?.value ?? const <GradeCourse>[];
     final estimate = computePlanningEstimate(
       official: widget.result,
       courses: overlay.courses,
+      allGrades: grades,
     );
     final list = overlay.courses;
     return Column(
@@ -297,6 +364,17 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
     final notifier = ref.read(planningOverlayProvider.notifier);
     final linkedKey = course.requirementId;
     final validLinked = linkedKey != null && options.any((o) => o.key == linkedKey) ? linkedKey : null;
+    final autoDetail = matchRequirementForCourse(
+      name: course.name,
+      category: course.category,
+      major: widget.major,
+      rules: widget.rules,
+    );
+    final basis = course.manuallyLinked
+        ? '已手动指定'
+        : (validLinked != null
+            ? autoDetail.reason
+            : (autoDetail.needsConfirmation ? autoDetail.reason : ''));
     return Container(
       key: ValueKey<String>('in-progress-${course.kth}'),
       padding: const EdgeInsets.all(12),
@@ -330,6 +408,18 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
                         color: cs.onSurface.withValues(alpha: .58),
                       ),
                     ),
+                    if (basis.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        basis,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: cs.onSurface.withValues(alpha: .45),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -351,10 +441,54 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
             label: '匹配课程类别',
             value: validLinked,
             options: options,
-            unmatchedLabel: '未匹配（不计入）',
-            onChanged: (value) => notifier.link(course.kth, value, major: widget.major),
+            unmatchedLabel: '不计入毕业学分',
+            onChanged: (value) {
+              notifier.link(course.kth, value, major: widget.major);
+              final suggestedId = course.matchedRequirementId;
+              if (value != null &&
+                  suggestedId != null &&
+                  suggestedId != value &&
+                  mounted) {
+                final suggested = options
+                    .where((o) => o.key == suggestedId)
+                    .map((o) => '${o.module} / ${o.item}')
+                    .firstOrNull;
+                final chosen = options
+                    .where((o) => o.key == value)
+                    .map((o) => '${o.module} / ${o.item}')
+                    .firstOrNull;
+                showDialog<void>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('课程归属与培养方案建议不同'),
+                    content: Text(
+                      '你已将「${course.name}」归入${chosen ?? '所选类别'}，'
+                      '培养方案建议归入${suggested ?? '其他类别'}。已保留你的选择。',
+                    ),
+                    actions: [
+                      if (suggested != null)
+                        TextButton(
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            notifier.link(
+                              course.kth,
+                              suggestedId,
+                              major: widget.major,
+                            );
+                          },
+                          child: const Text('采用建议'),
+                        ),
+                      FilledButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        child: const Text('保留我的选择'),
+                      ),
+                    ],
+                  ),
+                );
+              }
+            },
           ),
-          if (validLinked != null && course.manuallyLinked) ...[
+          if ((validLinked != null && course.manuallyLinked) || course.manualUnlinked) ...[
             const SizedBox(height: 2),
             Align(
               alignment: Alignment.centerLeft,
@@ -366,7 +500,10 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
                   minimumSize: const Size(0, 26),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                child: const Text('取消手动关联', style: TextStyle(fontSize: 12)),
+                child: Text(
+                  course.manualUnlinked ? '恢复自动匹配' : '取消手动关联',
+                  style: const TextStyle(fontSize: 12),
+                ),
               ),
             ),
           ],
@@ -406,7 +543,9 @@ class _ForecastPlanningPanelState extends ConsumerState<ForecastPlanningPanel> {
       context: context,
       builder: (_) => _AddCourseDialog(options: options),
     );
-    if (added != null) notifier.addCourse(added, major: major);
+    if (added != null) {
+      notifier.addCourse(added, major: major, rules: widget.rules);
+    }
   }
 }
 

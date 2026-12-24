@@ -67,8 +67,18 @@ class ScheduleWidgetWindow {
   void ApplyBackdrop();
   void ApplyDpiAndSize(UINT dpi);
   void ClampToWorkArea(bool save_position);
-  void LoadSavedPosition(int width, int height, int& out_x, int& out_y) const;
+  void LoadSavedState(int& out_x, int& out_y, bool& out_has_pos,
+                      UINT& out_dpi, float& out_scale) const;
   void SavePosition(int x, int y) const;
+
+  enum class ResizeCorner {
+    kNone,
+    kTopLeft,
+    kTopRight,
+    kBottomLeft,
+    kBottomRight,
+  };
+  ResizeCorner HitTestResizeCorner(int x, int y) const;
 
   void EnforceBottomZOrder();
   HWND TryFindDesktopWorkerW() const;
@@ -91,6 +101,7 @@ class ScheduleWidgetWindow {
   HWND hwnd_ = nullptr;
   HWND main_hwnd_ = nullptr;
   UINT dpi_ = 96;
+  float user_scale_ = 1.0f;
   bool backdrop_enabled_ = false;
 
   ScheduleWidgetSnapshot snapshot_;
@@ -102,6 +113,8 @@ class ScheduleWidgetWindow {
   bool pointer_down_ = false;
   bool pointer_in_header_ = false;
   bool is_dragging_ = false;
+  ResizeCorner active_resize_corner_ = ResizeCorner::kNone;
+  float resize_start_scale_ = 1.0f;
   POINT drag_start_cursor_{};
   RECT drag_start_window_{};
 

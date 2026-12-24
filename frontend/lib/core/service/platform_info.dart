@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'android_platform_service.dart';
 
@@ -14,13 +15,20 @@ bool get isMobilePlatform => Platform.isAndroid || Platform.isIOS;
 bool isCompactLayout(BuildContext context) =>
     isMobilePlatform || MediaQuery.sizeOf(context).width < 720;
 
-/// 跨平台打开外部链接（Android 走系统 Intent，桌面走系统默认浏览器）。
+/// 跨平台打开外部链接（Android 走系统 Intent，iOS 走 url_launcher，桌面走系统默认浏览器）。
 Future<bool> openExternalUrl(String url) async {
   final target = url.trim();
   if (target.isEmpty) return false;
+  final uri = Uri.tryParse(target);
+  if (uri == null || !const <String>{'http', 'https'}.contains(uri.scheme)) {
+    return false;
+  }
   try {
     if (Platform.isAndroid) {
       return await AndroidPlatformService.instance.openUrl(target);
+    }
+    if (Platform.isIOS) {
+      return await launchUrl(uri, mode: LaunchMode.externalApplication);
     }
     if (Platform.isMacOS) {
       await Process.start('open', <String>[target]);

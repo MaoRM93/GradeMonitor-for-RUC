@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../../core/logger/app_logger.dart';
@@ -1221,10 +1223,11 @@ class _DeveloperOptionsState extends State<DeveloperOptions> {
                   ),
                   _toolButton('BL_Full_Page', () => _showFullPageTest(false)),
                   _toolButton('RE_Full_Page', () => _showFullPageTest(true)),
-                  _toolButton(
-                    '打开数据目录',
-                    () => _local('打开数据目录', _api.openLogDir),
-                  ),
+                  if (!Platform.isIOS)
+                    _toolButton(
+                      '打开数据目录',
+                      () => _local('打开数据目录', _api.openLogDir),
+                    ),
                   _toolButton('清理缓存', () => _local('清理缓存', _api.clearCache)),
                   _toolButton(
                     '清除所有数据',

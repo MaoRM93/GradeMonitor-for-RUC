@@ -112,6 +112,11 @@ class UpdateInstaller {
         );
       }
       if (Platform.isWindows) return _prepareWindows(zipPath);
+      if (Platform.isIOS) {
+        return const PrepareOutcome(
+          reason: 'iOS 自签版本无法自动安装，请在 Mac 上通过 Xcode 重新运行安装更新',
+        );
+      }
       return PrepareOutcome(reason: '当前平台不支持自动安装');
     } catch (e) {
       _log.error('自动安装准备失败: $e');

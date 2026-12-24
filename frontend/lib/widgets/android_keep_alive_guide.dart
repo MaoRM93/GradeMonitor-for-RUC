@@ -85,6 +85,16 @@ class _AndroidKeepAliveChecklistState extends State<AndroidKeepAliveChecklist>
   Future<void> _refreshStatus() async {
     await UiPrefsService.ensureLoaded();
     final notif = await NotificationService().areAndroidNotificationsEnabled();
+    if (Platform.isIOS) {
+      if (!mounted) return;
+      setState(() {
+        _notificationsEnabled = notif;
+        _ignoringBattery = true;
+        _loading = false;
+      });
+      widget.onStatusChanged?.call();
+      return;
+    }
     final battery = await AndroidPlatformService.instance
         .isIgnoringBatteryOptimizations();
     final fg = UiPrefsService.readBoolPref(
@@ -103,10 +113,13 @@ class _AndroidKeepAliveChecklistState extends State<AndroidKeepAliveChecklist>
 
   Future<void> _requestNotificationPermission() async {
     final granted = await NotificationService().requestAndroidPermission();
-    if (!granted) {
+    if (!granted && Platform.isAndroid) {
       await AndroidPlatformService.instance.openNotificationSettings();
     }
     await _refreshStatus();
+    if (!granted && mounted) {
+      ToastHost().show('未开启通知权限，仍可正常查分；可在系统设置中随时允许通知');
+    }
   }
 
   Future<void> _requestBatteryOptimization() async {
@@ -159,35 +172,43 @@ class _AndroidKeepAliveChecklistState extends State<AndroidKeepAliveChecklist>
         cs,
         icon: Icons.notifications_outlined,
         title: '系统通知权限',
-        statusText: _loading
-            ? '检测中'
-            : (_notificationsEnabled ? '已开启' : '未开启'),
+        statusText: _loading ? '检测中' : (_notificationsEnabled ? '已开启' : '未开启'),
         statusOk: _notificationsEnabled,
-        subtitle: '成绩或排名更新时及时向手机通知栏推送提醒。',
-        actionLabel: _notificationsEnabled ? '通知设置' : '立即开启',
+        subtitle: Platform.isIOS
+            ? '成绩或排名更新时以横幅提醒；拒绝后仍可正常查分，可稍后开启。'
+            : '成绩或排名更新时及时向手机通知栏推送提醒。',
+        actionLabel: _notificationsEnabled
+            ? (Platform.isIOS ? '重新检测' : '通知设置')
+            : '立即开启',
         actionFilled: !_notificationsEnabled,
         onAction: _notificationsEnabled
-            ? () => AndroidPlatformService.instance.openNotificationSettings()
+            ? () {
+                if (Platform.isIOS) {
+                  _refreshStatus();
+                } else {
+                  AndroidPlatformService.instance.openNotificationSettings();
+                }
+              }
             : _requestNotificationPermission,
       ),
-      _buildCheckItem(
-        cs,
-        icon: Icons.battery_saver_outlined,
-        title: '忽略电池优化',
-        statusText: _loading
-            ? '检测中'
-            : (_ignoringBattery ? '已忽略' : '建议开启'),
-        statusOk: _ignoringBattery,
-        subtitle: '避免息屏后系统省电机制冻结应用，显著提升定时监测的准时度。',
-        actionLabel: _ignoringBattery ? '电池设置' : '一键开启',
-        actionFilled: !_ignoringBattery,
-        onAction: _ignoringBattery
-            ? () => AndroidPlatformService.instance
-                  .openBatteryOptimizationSettings()
-            : _requestBatteryOptimization,
-      ),
-      _buildOemItem(cs, guide),
-      if (widget.showForegroundToggle &&
+      if (!Platform.isIOS)
+        _buildCheckItem(
+          cs,
+          icon: Icons.battery_saver_outlined,
+          title: '忽略电池优化',
+          statusText: _loading ? '检测中' : (_ignoringBattery ? '已忽略' : '建议开启'),
+          statusOk: _ignoringBattery,
+          subtitle: '避免息屏后系统省电机制冻结应用，显著提升定时监测的准时度。',
+          actionLabel: _ignoringBattery ? '电池设置' : '一键开启',
+          actionFilled: !_ignoringBattery,
+          onAction: _ignoringBattery
+              ? () => AndroidPlatformService.instance
+                    .openBatteryOptimizationSettings()
+              : _requestBatteryOptimization,
+        ),
+      if (!Platform.isIOS) _buildOemItem(cs, guide),
+      if (!Platform.isIOS &&
+          widget.showForegroundToggle &&
           (featureEnabled(FeatureGateService.flag1090AutoGrades) ||
               featureEnabled(FeatureGateService.flag1091AutoRank)))
         _buildForegroundToggleItem(cs),
@@ -516,7 +537,7 @@ Future<void> showAndroidKeepAliveSheet(BuildContext context) {
               children: [
                 Expanded(
                   child: Text(
-                    '后台运行与通知权限',
+                    Platform.isIOS ? '通知权限' : '后台运行与通知权限',
                     style: TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.w500,

@@ -4,7 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../widgets/curriculum_choice_dialog.dart';
-import '../../backend/service/planning/in_progress_service.dart' show RequirementOption, requirementOptions;
+import '../../backend/service/planning/course_matcher.dart';
+import '../../backend/service/planning/in_progress_service.dart'
+    show
+        RequirementOption,
+        inheritableManualLinks,
+        isValidRequirementKey,
+        requirementOptions;
 import '../../backend/service/planning/planning_snapshot.dart';
 import '../../core/network/api_client.dart';
 import '../../core/service/feature_gate_service.dart';
@@ -247,7 +253,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
 
   @override
   void dispose() {
-    _saveTimer?.cancel();
+    _flushSave();
     for (final c in _fitCtrl) {
       c.dispose();
     }
@@ -293,6 +299,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   void _switchYear(String year) {
     final plan = _plan;
     if (plan == null) return;
+    _flushSave();
     final majors = plan.years[year] ?? const <PlanMajor>[];
     final saved = ProgressStore.loadMajor(year);
     final majorName = majors.any((m) => m.name == saved) ? saved : null;
@@ -318,6 +325,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       current: _majorName,
     );
     if (picked == null || picked == _majorName) return;
+    _flushSave();
     setState(() {
       _majorName = picked;
       _state = ProgressStore.load(year, picked);
@@ -326,15 +334,92 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     ProgressStore.saveMajor(year, picked);
   }
 
-  /// 写盘做防抖：勾选与文本框都会高频触发，避免每次按键都落一次文件。
-  void _persist() {
+  void _inheritManualLink(
+    PlanMajor major,
+    String kth,
+    String key, {
+    bool unlinked = false,
+  }) {
+    if (!mounted) return;
+    if (!unlinked && !isValidRequirementKey(major, key)) return;
+    if (_state.overrides.containsKey(kth) ||
+        _state.unclassified[kth] == true ||
+        _state.excluded[kth] == true ||
+        _state.inheritHandled[kth] == true) {
+      return;
+    }
+    setState(() {
+      if (unlinked) {
+        _state.unclassified[kth] = true;
+      } else {
+        _state.overrides[kth] = key;
+      }
+    });
+    _persist(immediate: true);
+  }
+
+  void _scheduleInheritManualLinks(
+    PlanMajor major,
+    List<GradeCourse> grades,
+  ) {
+    if (grades.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final overlay = ref.read(planningOverlayProvider);
+      if (overlay.courses.isEmpty) return;
+      for (final link in inheritableManualLinks(
+        courses: overlay.courses,
+        grades: grades,
+      )) {
+        _inheritManualLink(
+          major,
+          link.officialKth,
+          link.requirementKey,
+          unlinked: link.unlinked,
+        );
+      }
+    });
+  }
+
+  String? _pendingSaveYear;
+  String? _pendingSaveMajor;
+  ProgressState? _pendingSaveState;
+
+  void _flushSave() {
+    if (_saveTimer == null) return;
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    final year = _pendingSaveYear;
+    final major = _pendingSaveMajor;
+    final snapshot = _pendingSaveState;
+    _pendingSaveYear = null;
+    _pendingSaveMajor = null;
+    _pendingSaveState = null;
+    if (year != null && major != null && snapshot != null) {
+      ProgressStore.save(year, major, snapshot);
+    }
+  }
+
+  /// 写盘：明确的用户操作立即落盘；文本框等高频输入使用防抖并固定快照，
+  /// 防止快速切换专业或退出页面时丢失或串写。
+  void _persist({bool immediate = false}) {
     final year = _year;
     final major = _majorName;
     if (year == null || major == null) return;
+    final snapshot = ProgressState.fromJson(_state.toJson());
     _saveTimer?.cancel();
-    _saveTimer = Timer(const Duration(milliseconds: 350), () {
-      ProgressStore.save(year, major, _state);
-    });
+    if (immediate) {
+      _saveTimer = null;
+      _pendingSaveYear = null;
+      _pendingSaveMajor = null;
+      _pendingSaveState = null;
+      ProgressStore.save(year, major, snapshot);
+      return;
+    }
+    _pendingSaveYear = year;
+    _pendingSaveMajor = major;
+    _pendingSaveState = snapshot;
+    _saveTimer = Timer(const Duration(milliseconds: 350), _flushSave);
   }
 
   void _setOverride(String kth, String? key) {
@@ -348,7 +433,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
         _state.excluded.remove(kth);
       }
     });
-    _persist();
+    _persist(immediate: true);
   }
 
   /// × 取消归类：把这门课从自动归好的子项里踢回“待归类课程”，等用户重新指派。
@@ -360,7 +445,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       _state.excluded.remove(kth);
       _state.unclassified[kth] = true;
     });
-    _persist();
+    _persist(immediate: true);
   }
 
   /// - 排除：不参与学分计算，但课程本身仍留在成绩单里，随时可以恢复。
@@ -370,7 +455,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       _state.unclassified.remove(kth);
       _state.excluded[kth] = true;
     });
-    _persist();
+    _persist(immediate: true);
   }
 
   /// ↑ 恢复为待归类：从“已排除课程”退出来，回到待指派状态。
@@ -379,22 +464,23 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       _state.excluded.remove(kth);
       _state.unclassified[kth] = true;
     });
-    _persist();
+    _persist(immediate: true);
   }
 
-  /// 勾 恢复自动归类：清掉这门课的全部人工决定，交还给自动规则。
+  /// 勾 恢复自动归类：清掉这门课的全部人工决定，交还给自动规则，并标记不再重新继承旧的在修人工归属。
   void _restoreAuto(String kth) {
     setState(() {
       _state.excluded.remove(kth);
       _state.unclassified.remove(kth);
       _state.overrides.remove(kth);
+      _state.inheritHandled[kth] = true;
     });
-    _persist();
+    _persist(immediate: true);
   }
 
   void _toggleManual(String key, bool value) {
     setState(() => _state.manual[key] = value);
-    _persist();
+    _persist(immediate: true);
   }
 
   void _toggleExpanded(String key) {
@@ -733,10 +819,13 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     final forecastEnabled = featureEnabled(
       FeatureGateService.flag1112ForecastPlanning,
     );
+    // 即使关闭了预计进度面板，正式成绩出现后也要继承用户在在修期间作出的手动归属或“不计入”决定。
+    _scheduleInheritManualLinks(major, grades);
     final estimate = forecastEnabled
         ? computePlanningEstimate(
             official: result,
             courses: ref.watch(planningOverlayProvider).courses,
+            allGrades: grades,
           )
         : null;
 
@@ -744,7 +833,13 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
       _buildOverall(cs, result, estimate: estimate),
       const SizedBox(height: AppShape.gapGroup),
       if (forecastEnabled) ...[
-        ForecastPlanningPanel(major: major, result: result),
+        ForecastPlanningPanel(
+          major: major,
+          result: result,
+          rules: _state.rules,
+          onInheritManualLink: (kth, key) =>
+              _inheritManualLink(major, kth, key),
+        ),
         const SizedBox(height: AppShape.gapGroup),
       ],
       for (final module in result.modules) ...[
@@ -752,7 +847,12 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
         const SizedBox(height: AppShape.gapGroup),
       ],
       if (result.unmatched.isNotEmpty && unmatchedEnabled) ...[
-        _buildUnmatched(cs, major, result.unmatched),
+        _buildUnmatched(
+          cs,
+          major,
+          result.unmatched,
+          result.matchDetails,
+        ),
         const SizedBox(height: AppShape.gapGroup),
       ],
       if (result.excluded.isNotEmpty && unmatchedEnabled) ...[
@@ -1455,7 +1555,8 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                 ],
               ),
             ),
-          for (final course in entry.value) _buildCourseRow(cs, course),
+          for (final course in entry.value)
+            _buildCourseRow(cs, course, detail: item.matchDetails[course.kth]),
         ],
       ],
     );
@@ -1467,8 +1568,13 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     color: cs.onSurface.withValues(alpha: .62),
   );
 
-  Widget _buildCourseRow(ColorScheme cs, GradeCourse course) {
+  Widget _buildCourseRow(
+    ColorScheme cs,
+    GradeCourse course, {
+    CourseMatchResult? detail,
+  }) {
     final failed = isCourseFailed(course);
+    final basis = detail?.reason.trim() ?? '';
     return _HoverReveal(
       builder: (hovered) => Padding(
         // 课程名一行接一行时行距太紧会看串行，这里留出 5px 上下呼吸。
@@ -1483,6 +1589,15 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                 style: _courseDetailStyle(cs),
               ),
             ),
+            if (basis.isNotEmpty)
+              Tooltip(
+                message: basis,
+                child: _SymbolAction(
+                  icon: Icons.info_outline,
+                  tooltip: basis,
+                  onTap: () => ToastHost().show(basis),
+                ),
+              ),
             // × 取消归类 / - 排除：桌面悬停显现，移动端触屏直接常驻显示以便操作。
             AnimatedOpacity(
               duration: const Duration(milliseconds: 120),
@@ -1556,8 +1671,12 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
     ColorScheme cs,
     PlanMajor major,
     List<GradeCourse> courses,
+    Map<String, CourseMatchResult> matchDetails,
   ) {
     final options = requirementOptions(major);
+    final optionByKey = <String, RequirementOption>{
+      for (final o in options) o.key: o,
+    };
     return KeyedSubtree(
       key: _unmatchedAnchorKey,
       child: GlassCard(
@@ -1599,30 +1718,41 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
             for (final course in courses)
               Padding(
                 padding: const EdgeInsets.only(top: 10),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: Text(
-                        course.kcname,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 13, color: cs.onSurface),
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            course.kcname,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 13, color: cs.onSurface),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${course.xf} 学分',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: cs.onSurface.withValues(alpha: .55),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        _assignMenu(course.kth, options),
+                        _SymbolAction(
+                          icon: Icons.remove,
+                          tooltip: '排除',
+                          onTap: () => _exclude(course.kth),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '${course.xf} 学分',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: cs.onSurface.withValues(alpha: .55),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    _assignMenu(course.kth, options),
-                    _SymbolAction(
-                      icon: Icons.remove,
-                      tooltip: '排除',
-                      onTap: () => _exclude(course.kth),
+                    ..._unmatchedMatchHint(
+                      cs,
+                      course,
+                      matchDetails[course.kth],
+                      optionByKey,
                     ),
                   ],
                 ),
@@ -1631,6 +1761,53 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
         ),
       ),
     );
+  }
+
+  List<Widget> _unmatchedMatchHint(
+    ColorScheme cs,
+    GradeCourse course,
+    CourseMatchResult? detail,
+    Map<String, RequirementOption> optionByKey,
+  ) {
+    if (detail == null) return const <Widget>[];
+    final reason = detail.reason.trim();
+    final candidates = <String>[
+      for (final key in detail.candidates)
+        if (optionByKey.containsKey(key)) key,
+    ];
+    if (reason.isEmpty && candidates.isEmpty) return const <Widget>[];
+    return <Widget>[
+      if (reason.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 3),
+          child: Text(
+            reason,
+            style: TextStyle(
+              fontSize: 11,
+              color: cs.onSurface.withValues(alpha: .48),
+            ),
+          ),
+        ),
+      if (candidates.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              for (final key in candidates)
+                ActionChip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(
+                    '归入 ${optionByKey[key]!.item}',
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                  onPressed: () => _setOverride(course.kth, key),
+                ),
+            ],
+          ),
+        ),
+    ];
   }
 
   void _scrollToUnmatched() {
@@ -2389,6 +2566,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
   /// 子项学分展示：超额课程要明确保留，避免把兴趣多修或待改类课程误说成
   /// “没有修过”。但模块进度仍只按本项上限计算。
   String _itemLabel(ItemProgress item) {
+    if (item.zeroCreditUnverified) return '修读要求待核验';
     if (item.required <= 0) return '已修 ${_fmt(item.earned)} 分';
     if (item.excessCredits > 0) {
       return '当前实际修读${_fmt(item.earned)}分，要求修读${_fmt(item.required)}分，超出了${_fmt(item.excessCredits)}分。';

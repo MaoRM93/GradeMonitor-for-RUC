@@ -15,6 +15,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:grademonitor/core/logger/app_logger.dart';
 import 'package:grademonitor/core/service/android_platform_service.dart';
 import 'package:grademonitor/core/service/ui_prefs_service.dart';
+import 'package:grademonitor/views/welcome/agreement_consent.dart';
 
 import '../storage/cache_storage.dart';
 import '../storage/feature_gates_storage.dart';
@@ -60,10 +61,18 @@ class MonitorService {
 
   bool _running = false;
   bool _checking = false;
+  bool _foregroundPaused = false;
   int _loopGeneration = 0;
   Future<void>? _loopFuture;
   Timer? _sleepTimer;
   Completer<void>? _sleepCompleter;
+  Completer<void>? _resumeCompleter;
+  DateTime? _nextDueAt;
+  DateTime Function()? debugClockOverride;
+
+  DateTime _now() => debugClockOverride?.call() ?? DateTime.now();
+  bool get isForegroundPaused => _foregroundPaused;
+  DateTime? get nextDueAt => _nextDueAt;
 
   /// 最近一次完成查询的时间（未查询过时为 `null`）。
   DateTime? lastQueryAt;
@@ -143,8 +152,13 @@ class MonitorService {
   /// 停止监控循环并立即唤醒/取消休眠定时器。
   Future<void> stop() async {
     _running = false;
+    _foregroundPaused = false;
+    _nextDueAt = null;
     _loopGeneration++;
     _cancelSleep();
+    final resume = _resumeCompleter;
+    _resumeCompleter = null;
+    if (resume != null && !resume.isCompleted) resume.complete();
 
     final pending = _loopFuture;
     _loopFuture = null;
@@ -155,6 +169,40 @@ class MonitorService {
     }
     await _syncAndroidBackgroundState(running: false);
     _logger.info('监控服务已停止');
+  }
+
+  /// iOS 进入 inactive/hidden/paused：暂停发起新的自动请求，保留下次到期时间。
+  void pauseForForeground() {
+    if (!_running || _foregroundPaused) return;
+    _foregroundPaused = true;
+    _cancelSleep();
+    _logger.info('[自动监控] 应用不在前台，暂停发起新自动请求（保留下次到期时间）');
+  }
+
+  /// iOS 回到前台：唤醒循环；已到期只补查一次，未到期按剩余时间继续。
+  void resumeForForeground() {
+    if (!_foregroundPaused) return;
+    _foregroundPaused = false;
+    final resume = _resumeCompleter;
+    _resumeCompleter = null;
+    if (resume != null && !resume.isCompleted) resume.complete();
+    _logger.info('[自动监控] 恢复前台，按剩余时间或到期状态继续');
+  }
+
+  Future<void> _waitForForeground() async {
+    if (!_foregroundPaused || !_running) return;
+    final completer = Completer<void>();
+    _resumeCompleter = completer;
+    if (!_foregroundPaused || !_running) {
+      if (identical(_resumeCompleter, completer)) _resumeCompleter = null;
+      return;
+    }
+    await completer.future;
+  }
+
+  Future<void> _sleepFor(Duration duration, int generation) async {
+    _nextDueAt = _now().add(duration);
+    await _cancellableSleep(duration, generation);
   }
 
   /// 外部刷新 Android 后台保活配置（如设置页切换前台保活通知开关、改时段/间隔后调用）。
@@ -323,7 +371,7 @@ class MonitorService {
   }
 
   Future<void> _cancellableSleep(Duration duration, int generation) async {
-    if (!_running || generation != _loopGeneration) return;
+    if (!_running || generation != _loopGeneration || _foregroundPaused) return;
     final completer = Completer<void>();
     _sleepCompleter = completer;
     _sleepTimer = Timer(duration, () {
@@ -347,6 +395,15 @@ class MonitorService {
   Future<void> _loop(int generation) async {
     while (_running && generation == _loopGeneration) {
       try {
+        if (_foregroundPaused) {
+          await _waitForForeground();
+          if (!_running || generation != _loopGeneration) break;
+          final remaining = _nextDueAt?.difference(_now());
+          if (remaining != null && remaining > Duration.zero) {
+            await _sleepFor(remaining, generation);
+            continue;
+          }
+        }
         final settings = SettingsStorage.loadSettings();
         final username = (settings['username'] ?? '').toString();
         final password = (settings['password'] ?? '').toString();
@@ -363,21 +420,27 @@ class MonitorService {
 
         // 工作模式：view（仅查看与管理）不自动查询，等下一轮再看。
         // 界面已经隐藏了开关，这里再兜一层，防止旧配置残留导致后台偷跑。
+        if (_foregroundPaused) continue;
+        if (Platform.isIOS && !AgreementConsent.accepted) {
+          await _sleepFor(const Duration(seconds: 30), generation);
+          continue;
+        }
         if ((settings['work_mode'] ?? 'full').toString() == 'view') {
-          await _cancellableSleep(const Duration(seconds: 30), generation);
+          await _sleepFor(const Duration(seconds: 30), generation);
           continue;
         }
 
         // 已到 7 天统一重新认证周期：暂停自动联网任务。
+        if (_foregroundPaused) continue;
         if (UnifiedAuthService.reauthRequired()) {
-          await _cancellableSleep(const Duration(seconds: 30), generation);
+          await _sleepFor(const Duration(seconds: 30), generation);
           continue;
         }
 
         // 无凭据时跳过
         if (TeachingAuth.paused || !TeachingAuth.canQuery(username, password)) {
           _logger.info('[自动监控] 等待认证恢复或登录，等待 30s 后重试');
-          await _cancellableSleep(const Duration(seconds: 30), generation);
+          await _sleepFor(const Duration(seconds: 30), generation);
           continue;
         }
 
@@ -392,13 +455,13 @@ class MonitorService {
           _logger.info(
             '[自动监控] 当前时间 $nowStr 不在监控时段 $startTime-$endTime 内，等待 60s',
           );
-          await _cancellableSleep(const Duration(seconds: 60), generation);
+          await _sleepFor(const Duration(seconds: 60), generation);
           continue;
         }
 
         // 防重入保护：确保同一时刻不会有重叠的查询周期
         if (_checking) {
-          await _cancellableSleep(const Duration(seconds: 5), generation);
+          await _sleepFor(const Duration(seconds: 5), generation);
           continue;
         }
 
@@ -444,8 +507,9 @@ class MonitorService {
             break;
           }
 
-          // 排名监控
-          if (rankMonitorEnabled &&
+          // 排名监控（应用已进入后台时不再发起下一项自动请求）
+          if (!_foregroundPaused &&
+              rankMonitorEnabled &&
               FeatureGatesStorage.gateEnabled('Flag-1091')) {
             await _checkRank(
               username,
@@ -475,7 +539,7 @@ class MonitorService {
           CacheStorage.incrementQueryCount(account: username);
         }
 
-        lastQueryAt = DateTime.now();
+        lastQueryAt = _now();
 
         // 首次安装后的第一个查询必须“立刻执行”：本轮不进入随机/定时等待，
         // 直接回到循环顶部继续下一次查询。判断依据是本轮开头读到的持久化
@@ -487,6 +551,9 @@ class MonitorService {
             queried &&
             FeatureGatesStorage.gateEnabled('Flag-1094')) {
           _logger.info('[自动监控] 首次安装后的首轮查询完成，跳过本轮等待');
+          if (!_foregroundPaused) continue;
+          final interval = rawInterval.clamp(60, 86400);
+          _nextDueAt = _now().add(Duration(seconds: interval));
           continue;
         }
 
@@ -506,13 +573,13 @@ class MonitorService {
           waitSeconds = interval;
         }
 
-        await _cancellableSleep(Duration(seconds: waitSeconds), generation);
+        await _sleepFor(Duration(seconds: waitSeconds), generation);
       } catch (e, st) {
         if (!_running || generation != _loopGeneration) {
           break;
         }
         _logger.error('循环异常: $e', e, st);
-        await _cancellableSleep(const Duration(seconds: 60), generation);
+        await _sleepFor(const Duration(seconds: 60), generation);
       }
     }
   }
@@ -533,8 +600,9 @@ class MonitorService {
     )) {
       return false;
     }
-    final currentUser =
-        (SettingsStorage.loadSettings()['username'] ?? '').toString().trim();
+    final currentUser = (SettingsStorage.loadSettings()['username'] ?? '')
+        .toString()
+        .trim();
     return currentUser == expectedAccount.trim();
   }
 
@@ -685,7 +753,9 @@ class MonitorService {
       );
 
       final service = RankService(username, password);
-      final newRank = await service.fetchLatestRank(forceRefreshSemesters: false);
+      final newRank = await service.fetchLatestRank(
+        forceRefreshSemesters: false,
+      );
 
       if (!_isRunContextValid(
         expectedAccount: username,
@@ -728,6 +798,10 @@ class MonitorService {
                 await Future<void>.delayed(remaining);
               }
             }
+          }
+          if (_foregroundPaused) {
+            _logger.info('[自动监控] 应用已不在前台，取消延迟的排名通知');
+            return;
           }
           if (!_isRunContextValid(
             expectedAccount: username,

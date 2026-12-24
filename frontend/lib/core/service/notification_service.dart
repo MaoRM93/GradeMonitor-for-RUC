@@ -41,6 +41,8 @@ class NotificationService {
   bool _initialized = false;
   int _nextNotificationId = 2000;
   int _nextScheduleNotificationId = scheduleNotificationIdMin;
+  String? _lastIosBannerKey;
+  DateTime? _lastIosBannerAt;
 
   /// 点击通知时执行（由 main.dart 注入：桌面激活主窗口 / 手机跳转成绩页）
   static void Function()? onNotificationTap;
@@ -66,7 +68,7 @@ class NotificationService {
   }
 
   Future<void> cancelAuth() async {
-    if (!Platform.isAndroid && !Platform.isMacOS) return;
+    if (!Platform.isAndroid && !Platform.isMacOS && !Platform.isIOS) return;
     await init();
     await _plugin?.cancel(_authId);
     await _plugin?.cancel(_authId + 1);
@@ -78,7 +80,8 @@ class NotificationService {
     String body, {
     int slot = 0,
   }) async {
-    if (!Platform.isAndroid && !Platform.isMacOS) return false;
+    if (!Platform.isAndroid && !Platform.isMacOS && !Platform.isIOS)
+      return false;
     try {
       await init();
       if (!_initialized || !due.isAfter(DateTime.now())) return false;
@@ -98,6 +101,12 @@ class NotificationService {
             presentAlert: true,
             presentSound: true,
           ),
+          iOS: DarwinNotificationDetails(
+            presentAlert: true,
+            presentBanner: true,
+            presentList: true,
+            presentSound: true,
+          ),
         ),
         payload: reminderPayload,
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
@@ -113,7 +122,7 @@ class NotificationService {
 
   Future<void> init() async {
     if (_initialized) return;
-    if (!Platform.isMacOS && !Platform.isAndroid) {
+    if (!Platform.isMacOS && !Platform.isAndroid && !Platform.isIOS) {
       _log.info('当前平台无需前端本地通知初始化');
       return;
     }
@@ -131,6 +140,7 @@ class NotificationService {
       );
 
       const initSettings = InitializationSettings(
+        iOS: macOSSettings,
         macOS: macOSSettings,
         android: androidSettings,
       );
@@ -148,6 +158,8 @@ class NotificationService {
       _log.info(
         Platform.isAndroid
             ? 'Android 原生通知服务初始化成功（横幅渠道=$androidGradeChannelId,$androidRankChannelId）'
+            : Platform.isIOS
+            ? 'iOS 原生通知服务初始化成功（Darwin 本地通知）'
             : '通知服务初始化成功（原生通道，图标=App 图标）',
       );
     } catch (e, stack) {
@@ -205,6 +217,7 @@ class NotificationService {
   /// Android 13+ 运行时通知权限申请，并立即注册“成绩更新”和“排名更新”横幅通知渠道；
   /// 非 Android 返回 true。
   Future<bool> requestAndroidPermission() async {
+    if (Platform.isIOS) return requestIosPermission();
     if (!Platform.isAndroid) return true;
     await init();
     await _registerAndroidBannerChannels();
@@ -222,8 +235,34 @@ class NotificationService {
     return AndroidPlatformService.instance.areNotificationsEnabled();
   }
 
+  /// iOS 仅在用户主动开启提醒/测试通知时申请权限；拒绝后查分功能不受影响。
+  Future<bool> requestIosPermission() async {
+    await init();
+    try {
+      final ios = _plugin
+          ?.resolvePlatformSpecificImplementation<
+            IOSFlutterLocalNotificationsPlugin
+          >();
+      final granted = await ios?.requestPermissions(
+        alert: true,
+        sound: true,
+        badge: false,
+      );
+      if (granted != null) return granted;
+      final options = await ios?.checkPermissions();
+      return options?.isAlertEnabled == true || options?.isEnabled == true;
+    } catch (e) {
+      _log.warning('申请 iOS 通知权限失败: $e');
+      return false;
+    }
+  }
+
   /// 仅响应通知设置中的主动点击，不在启动时强制打开系统设置。
   Future<String> requestSchedulePermissions() async {
+    if (Platform.isIOS) {
+      final ok = await requestIosPermission();
+      return ok ? '已允许发送通知' : '请在系统设置中允许 GradeMonitor 发送通知';
+    }
     if (!await requestAndroidPermission()) return '请在系统设置中允许发送通知';
     final android = _plugin
         ?.resolvePlatformSpecificImplementation<
@@ -242,6 +281,19 @@ class NotificationService {
 
   /// 检查 Android 系统通知权限是否已开启；非 Android 返回 true。
   Future<bool> areAndroidNotificationsEnabled() async {
+    if (Platform.isIOS) {
+      await init();
+      try {
+        final ios = _plugin
+            ?.resolvePlatformSpecificImplementation<
+              IOSFlutterLocalNotificationsPlugin
+            >();
+        final options = await ios?.checkPermissions();
+        return options?.isAlertEnabled == true || options?.isEnabled == true;
+      } catch (_) {
+        return false;
+      }
+    }
     if (!Platform.isAndroid) return true;
     return AndroidPlatformService.instance.areNotificationsEnabled();
   }
@@ -327,7 +379,7 @@ class NotificationService {
       }
       return;
     }
-    if (!Platform.isMacOS && !Platform.isAndroid) {
+    if (!Platform.isMacOS && !Platform.isAndroid && !Platform.isIOS) {
       _log.warning('当前平台跳过前端通知: $title');
       return;
     }
@@ -337,6 +389,52 @@ class NotificationService {
     }
 
     final isSchedule = kind == 'schedule_reminder';
+
+    if (Platform.isIOS) {
+      if (_initialized && _plugin != null) {
+        final now = DateTime.now();
+        final bannerKey = '$title|$message|${kind ?? ''}';
+        if (!isSchedule &&
+            notificationId == null &&
+            _lastIosBannerKey == bannerKey &&
+            _lastIosBannerAt != null &&
+            now.difference(_lastIosBannerAt!) < const Duration(seconds: 3)) {
+          _log.info('iOS 前台重复通知已合并: $title');
+          return;
+        }
+        try {
+          final id = _allocateNotificationId(
+            isSchedule: isSchedule,
+            preferredId: notificationId,
+          );
+          final bodyText = message.trim();
+          await _plugin!.show(
+            id,
+            title,
+            bodyText.isEmpty ? null : bodyText,
+            const NotificationDetails(
+              iOS: DarwinNotificationDetails(
+                presentAlert: true,
+                presentBanner: true,
+                presentList: true,
+                presentBadge: false,
+                presentSound: true,
+                threadIdentifier: 'GradeMonitor',
+              ),
+            ),
+            payload: payload ?? (isSchedule ? 'schedule_reminder' : 'grades'),
+          );
+          _lastIosBannerKey = bannerKey;
+          _lastIosBannerAt = now;
+          _log.info('iOS 本地通知已发送 (id=$id): $title');
+        } catch (e, stack) {
+          _log.error('iOS 本地通知发送失败: $title', e, stack);
+        }
+      } else {
+        _log.warning('iOS 通知服务未初始化，无法投递: $title');
+      }
+      return;
+    }
 
     if (Platform.isAndroid) {
       if (_initialized && _plugin != null) {

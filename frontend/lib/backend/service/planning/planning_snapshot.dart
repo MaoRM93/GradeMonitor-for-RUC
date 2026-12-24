@@ -5,13 +5,27 @@
 /// 正式已获学分始终等于 [ProgressResult.earned]。
 library;
 
+import '../../../providers/grades_provider.dart';
 import '../../../views/progress/progress_core.dart';
+
+/// 判断 kth 是否为来自教务的可靠课程/教学班编号。
+///
+/// 手动添加（`manual-...`）和课表兜底（`tt-...`）生成的临时本地 ID 不能用于
+/// 跨出分/跨学期的官方身份冲突判断。
+bool isReliableOfficialKth(String kth) {
+  final id = kth.trim();
+  if (id.isEmpty) return false;
+  if (id.startsWith('manual-') || id.startsWith('tt-')) return false;
+  return true;
+}
 
 /// 一门在修课程（独立存储，不属于成绩单数据）。
 ///
 /// [matchedRequirementId] 是按课程类别/名称自动匹配到的修读要求项 key，
 /// 可能为 null（未匹配或多候选不确定）。[manualRequirementId] 是用户手动
 /// 关联的目标，优先级高于自动匹配。两者都是 `模块/子项` 形式的 key。
+/// [manualUnlinked] 表示用户显式选择“未匹配（不计入）”，优先级与手动关联
+/// 相同，自动重新匹配时不得覆盖。
 class InProgressCourse {
   const InProgressCourse({
     required this.kth,
@@ -21,6 +35,8 @@ class InProgressCourse {
     this.category = '',
     this.matchedRequirementId,
     this.manualRequirementId,
+    this.manualUnlinked = false,
+    this.manualUpdatedAtMs,
     this.expectedCount = true,
     this.simulatedGrade = '',
   });
@@ -35,6 +51,12 @@ class InProgressCourse {
 
   final String? matchedRequirementId;
   final String? manualRequirementId;
+
+  /// 用户显式选择“未匹配（不计入）”。为 true 时不采用自动匹配结果。
+  final bool manualUnlinked;
+
+  /// 用户最后一次手动修改归属（或手动不计入）的时间戳（毫秒）。
+  final int? manualUpdatedAtMs;
   final bool expectedCount;
 
   /// 模拟成绩原文（百分制、等级制等）。只保存在独立存储中。
@@ -42,8 +64,9 @@ class InProgressCourse {
 
   static const Object _unset = Object();
 
-  /// 实际用于预计进度的目标：手动关联优先。
+  /// 实际用于预计进度的目标：手动关联优先，手动不计入次之。
   String? get requirementId {
+    if (manualUnlinked) return null;
     final manual = manualRequirementId?.trim();
     if (manual != null && manual.isNotEmpty) return manual;
     final auto = matchedRequirementId?.trim();
@@ -52,10 +75,10 @@ class InProgressCourse {
   }
 
   bool get manuallyLinked =>
-      (manualRequirementId?.trim().isNotEmpty ?? false);
+      !manualUnlinked && (manualRequirementId?.trim().isNotEmpty ?? false);
 
-  /// 没有手动关联，也没有自动匹配结果，等待用户手动关联。
-  bool get needsManualLink => !manuallyLinked && !_hasAutoMatch;
+  /// 没有手动关联、没有手动不计入，也没有自动匹配结果，等待用户手动关联。
+  bool get needsManualLink => !manuallyLinked && !manualUnlinked && !_hasAutoMatch;
 
   bool get _hasAutoMatch =>
       (matchedRequirementId?.trim().isNotEmpty ?? false);
@@ -71,6 +94,8 @@ class InProgressCourse {
     String? category,
     Object? matchedRequirementId = _unset,
     Object? manualRequirementId = _unset,
+    bool? manualUnlinked,
+    Object? manualUpdatedAtMs = _unset,
     bool? expectedCount,
     String? simulatedGrade,
   }) {
@@ -86,6 +111,10 @@ class InProgressCourse {
       manualRequirementId: identical(manualRequirementId, _unset)
           ? this.manualRequirementId
           : manualRequirementId as String?,
+      manualUnlinked: manualUnlinked ?? this.manualUnlinked,
+      manualUpdatedAtMs: identical(manualUpdatedAtMs, _unset)
+          ? this.manualUpdatedAtMs
+          : manualUpdatedAtMs as int?,
       expectedCount: expectedCount ?? this.expectedCount,
       simulatedGrade: simulatedGrade ?? this.simulatedGrade,
     );
@@ -99,6 +128,8 @@ class InProgressCourse {
         'category': category,
         'matchedRequirementId': matchedRequirementId,
         'manualRequirementId': manualRequirementId,
+        'manualUnlinked': manualUnlinked,
+        'manualUpdatedAtMs': manualUpdatedAtMs,
         'expectedCount': expectedCount,
         'simulatedGrade': simulatedGrade,
       };
@@ -127,6 +158,10 @@ class InProgressCourse {
       category: (raw['category'] ?? '').toString().trim(),
       matchedRequirementId: opt(raw['matchedRequirementId']),
       manualRequirementId: opt(raw['manualRequirementId']),
+      manualUnlinked: raw['manualUnlinked'] == true,
+      manualUpdatedAtMs: raw['manualUpdatedAtMs'] is num
+          ? (raw['manualUpdatedAtMs'] as num).toInt()
+          : int.tryParse((raw['manualUpdatedAtMs'] ?? '').toString().trim()),
       expectedCount: raw['expectedCount'] is bool
           ? raw['expectedCount'] as bool
           : true,
@@ -144,18 +179,21 @@ class InProgressCourse {
       other.category == category &&
       other.matchedRequirementId == matchedRequirementId &&
       other.manualRequirementId == manualRequirementId &&
+      other.manualUnlinked == manualUnlinked &&
+      other.manualUpdatedAtMs == manualUpdatedAtMs &&
       other.expectedCount == expectedCount &&
       other.simulatedGrade == simulatedGrade;
 
   @override
   int get hashCode => Object.hash(kth, name, credit, semester, category,
-      matchedRequirementId, manualRequirementId, expectedCount, simulatedGrade);
+      matchedRequirementId, manualRequirementId, manualUnlinked,
+      manualUpdatedAtMs, expectedCount, simulatedGrade);
 
   @override
   String toString() =>
       'InProgressCourse(kth: $kth, name: $name, credit: $credit, semester: $semester, '
       'matchedRequirementId: $matchedRequirementId, manualRequirementId: $manualRequirementId, '
-      'expectedCount: $expectedCount, simulatedGrade: $simulatedGrade)';
+      'manualUnlinked: $manualUnlinked, expectedCount: $expectedCount, simulatedGrade: $simulatedGrade)';
 }
 
 /// 模拟成绩解析结果。仅用于独立的模拟展示，不参与正式绩点计算。
@@ -300,6 +338,7 @@ class PlanningEstimate {
 PlanningEstimate computePlanningEstimate({
   required ProgressResult official,
   required List<InProgressCourse> courses,
+  List<GradeCourse> allGrades = const <GradeCourse>[],
 }) {
   final itemByKey = <String, ItemProgress>{
     for (final item in official.allItems) item.key: item,
@@ -307,6 +346,51 @@ PlanningEstimate computePlanningEstimate({
   final moduleTotals = <String, bool>{
     for (final m in official.modules) m.module.name: m.module.countsTowardOverall,
   };
+  // 已出正式成绩（非不及格）的课程不再由在修预测重复计入；
+  // 传入 [allGrades] 时基于全部原始正式成绩去重（包含待归类/冲突/已排除记录），
+  // 避免未归类或已排除的正式成绩通过预测重新计入。
+  // 若双方都有非空编号且不同，视为不同课程，不被同名规则误删。
+  final officialPassedIds = <String>{};
+  final officialPassedNames = <String>{};
+  final officialPassedEmptyIdNames = <String>{};
+  final officialPassedSemestersByName = <String, Set<String>>{};
+  final Iterable<GradeCourse> dedupSource = allGrades.isNotEmpty
+      ? allGrades
+      : official.allItems.expand((item) => item.courses);
+  for (final grade in dedupSource) {
+    if (isCourseFailed(grade)) continue;
+    final id = grade.kth.trim();
+    final name = normalizeCourseTitle(grade.kcname);
+    if (isReliableOfficialKth(id)) {
+      officialPassedIds.add(id);
+    } else if (name.isNotEmpty) {
+      officialPassedEmptyIdNames.add(name);
+    }
+    if (name.isNotEmpty) {
+      officialPassedNames.add(name);
+      final sem = grade.xnxq.trim();
+      if (sem.isNotEmpty) {
+        officialPassedSemestersByName.putIfAbsent(name, () => <String>{}).add(sem);
+      }
+    }
+  }
+  bool coveredByOfficial(InProgressCourse course) {
+    final id = course.kth.trim();
+    final reliable = isReliableOfficialKth(id);
+    if (reliable && officialPassedIds.contains(id)) return true;
+    final name = normalizeCourseTitle(course.name);
+    if (name.isEmpty) return false;
+    if (!reliable) {
+      if (!officialPassedNames.contains(name)) return false;
+      final courseSem = course.semester.trim();
+      final gradeSems = officialPassedSemestersByName[name];
+      if (courseSem.isEmpty || gradeSems == null || gradeSems.isEmpty) {
+        return false;
+      }
+      return gradeSems.contains(courseSem);
+    }
+    return officialPassedEmptyIdNames.contains(name);
+  }
   // 每项剩余可预计额度（按正式 earned 计算）。
   final remaining = <String, double>{
     for (final item in official.allItems)
@@ -323,6 +407,7 @@ PlanningEstimate computePlanningEstimate({
   var simulatedWeight = 0.0;
 
   for (final course in courses) {
+    if (coveredByOfficial(course)) continue;
     final credit = course.credit.isFinite && course.credit > 0 ? course.credit : 0.0;
     inProgressCount++;
     inProgressCredits += credit;

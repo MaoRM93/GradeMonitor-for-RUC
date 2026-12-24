@@ -181,7 +181,7 @@ class AccountLifecycleService {
       ),
     );
     await runStep('credentials_v_password', () async {
-      return CredentialsStorage.clearSecret(
+      return CredentialsStorage.clearSecretAsync(
         UnifiedAuthService.vPasswordSecret,
         reason: CredentialClearReason.userLogout,
         source: 'AccountLifecycleService.logout',
@@ -194,10 +194,10 @@ class AccountLifecycleService {
       await AuthReminderService.instance.cancelAll();
       return true;
     });
-    await runStep('career_authorization', () async {
-      await UnifiedAuthService.instance.career.clearAll();
-      return true;
-    });
+    await runStep(
+      'career_authorization',
+      () => UnifiedAuthService.instance.career.clearAll(),
+    );
     await runStep('unified_auth_record', () async {
       UnifiedAuthService.instance.saveRecord(const UnifiedAuthRecord());
       UnifiedAuthService.instance.disposeCaptchaSessions();

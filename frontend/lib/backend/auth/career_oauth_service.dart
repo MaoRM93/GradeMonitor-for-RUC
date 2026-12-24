@@ -225,15 +225,29 @@ class CareerOAuthService implements CareerSessionProvider {
     await _backend.deleteSecret(tokenSecretName);
   }
 
-  /// 退出登录 / 切换账号时彻底清理。
-  Future<void> clearAll() async {
+  /// 退出登录 / 切换账号时彻底清理；返回底层安全存储是否全部清理成功。
+  Future<bool> clearAll() async {
     _revision++;
     _token = null;
     _vSession = null;
     _loaded = true;
     state = PlatformAuthState.signedOut;
+    if (_backend is SecureCredentialBackend) {
+      final tokenOk = await CredentialsStorage.clearSecretAsync(
+        tokenSecretName,
+        reason: CredentialClearReason.userLogout,
+        source: 'CareerOAuthService.clearAll',
+      );
+      final sessionOk = await CredentialsStorage.clearSecretAsync(
+        sessionSecretName,
+        reason: CredentialClearReason.userLogout,
+        source: 'CareerOAuthService.clearAll',
+      );
+      return tokenOk && sessionOk;
+    }
     await _backend.deleteSecret(tokenSecretName);
     await _backend.deleteSecret(sessionSecretName);
+    return true;
   }
 
   @override

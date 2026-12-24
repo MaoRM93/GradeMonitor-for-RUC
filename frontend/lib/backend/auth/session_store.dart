@@ -18,6 +18,7 @@ import 'package:grademonitor/backend/storage/credentials_storage.dart';
 import 'package:grademonitor/backend/utils/http_session.dart';
 import 'package:grademonitor/core/logger/app_logger.dart';
 import 'package:grademonitor/core/service/android_platform_service.dart';
+import 'package:grademonitor/core/service/ios_platform_service.dart';
 
 final AppLogger _logger = AppLogger('backend.auth.session_store');
 
@@ -291,6 +292,35 @@ class SessionStore {
     final plain = jsonEncode(payload);
     final path = _dataFile(sessionFileName);
 
+    if (IosPlatformService.instance.isSupported) {
+      if (IosPlatformService.instance.writeSecureSync(
+        IosPlatformService.keySessionCookies,
+        plain,
+      )) {
+        try {
+          final file = File(path);
+          if (file.existsSync()) {
+            file.deleteSync();
+          }
+        } catch (_) {}
+        _recordState(
+          readState: CredentialReadState.present,
+          source: source.isEmpty ? 'save' : source,
+        );
+        _logger.info(
+          '会话保存成功，平台=ios，模式=$loginMode，来源=${source.isEmpty ? "unknown" : source}',
+        );
+        return true;
+      }
+      _recordState(
+        readState: CredentialReadState.unavailable,
+        source: source,
+        error: 'ios_keychain_write_failed',
+      );
+      _logger.warning('iOS Keychain 写会话失败，拒绝降级为明文 Base64');
+      return false;
+    }
+
     if (Platform.isAndroid) {
       if (AndroidPlatformService.instance.writeSecureSync(
         keychainAccount,
@@ -410,7 +440,33 @@ class SessionStore {
     String? plain;
     var macItemNotFound = true;
 
-    if (Platform.isAndroid) {
+    if (IosPlatformService.instance.isSupported) {
+      final result = IosPlatformService.instance.readSecure(
+        IosPlatformService.keySessionCookies,
+      );
+      switch (result.state) {
+        case SecureReadState.present:
+          plain = result.value;
+        case SecureReadState.missing:
+          plain = null;
+        case SecureReadState.tempUnavailable:
+        case SecureReadState.accessDenied:
+        case SecureReadState.readFailed:
+          _loaded = false;
+          _recordState(
+            readState: result.state == SecureReadState.tempUnavailable
+                ? CredentialReadState.tempUnavailable
+                : result.state == SecureReadState.accessDenied
+                ? CredentialReadState.accessDenied
+                : CredentialReadState.readFailed,
+            error: 'ios_session_${result.state.name}',
+          );
+          _logger.warning('会话读取暂不可用（iOS Keychain），保留原数据并允许重试');
+          return null;
+        case SecureReadState.unsupported:
+          plain = null;
+      }
+    } else if (Platform.isAndroid) {
       plain = AndroidPlatformService.instance.readSecureSync(keychainAccount);
     } else if (Platform.isMacOS) {
       final macResult = _macDecrypt();
@@ -512,7 +568,13 @@ class SessionStore {
     _loaded = true;
 
     var ok = true;
-    if (Platform.isAndroid) {
+    if (IosPlatformService.instance.isSupported) {
+      ok =
+          IosPlatformService.instance.deleteSecureSync(
+            IosPlatformService.keySessionCookies,
+          ) &&
+          ok;
+    } else if (Platform.isAndroid) {
       ok =
           AndroidPlatformService.instance.deleteSecureSync(keychainAccount) &&
           ok;
@@ -582,6 +644,32 @@ class SessionStore {
     _loaded = true;
 
     var ok = true;
+    if (IosPlatformService.instance.isSupported) {
+      final deleted = await IosPlatformService.instance.deleteSecure(
+        IosPlatformService.keySessionCookies,
+      );
+      ok = deleted && ok;
+      try {
+        final path = _dataFile(sessionFileName);
+        final file = File(path);
+        if (file.existsSync()) {
+          file.deleteSync();
+        }
+      } catch (e) {
+        ok = false;
+        _logger.warning('删除会话文件失败: ${e.runtimeType}');
+      }
+      _recordState(
+        readState: CredentialReadState.missing,
+        source: source.isEmpty ? 'clearSessionAsync' : source,
+        reason: reason,
+        error: ok ? null : 'ios_delete_session_failed',
+      );
+      _logger.info(
+        '会话清除${ok ? "成功" : "失败"}，原因=${reason.name}，来源=${source.isEmpty ? "unknown" : source}',
+      );
+      return ok;
+    }
     if (Platform.isAndroid) {
       ok =
           await AndroidPlatformService.instance.deleteSecure(keychainAccount) &&

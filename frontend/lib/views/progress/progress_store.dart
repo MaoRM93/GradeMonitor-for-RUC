@@ -38,12 +38,14 @@ class ProgressState {
     List<CustomRule>? rules,
     Map<String, bool>? excluded,
     Map<String, bool>? unclassified,
+    Map<String, bool>? inheritHandled,
     this.note = '',
   }) : overrides = overrides ?? <String, String>{},
        manual = manual ?? <String, bool>{},
        rules = rules ?? <CustomRule>[],
        excluded = excluded ?? <String, bool>{},
-       unclassified = unclassified ?? <String, bool>{};
+       unclassified = unclassified ?? <String, bool>{},
+       inheritHandled = inheritHandled ?? <String, bool>{};
 
   /// kth -> 培养方案子项 key（用户手工指定的课程类别）
   final Map<String, String> overrides;
@@ -65,6 +67,9 @@ class ProgressState {
   /// 之后即使刷新成绩、重进页面也保持，直到用户重新指派或恢复自动归类。
   final Map<String, bool> unclassified;
 
+  /// kth -> true：用户已明确处理过（如恢复自动归类），不再从在修记录重新继承旧决定。
+  final Map<String, bool> inheritHandled;
+
   /// 免修与替代说明（自由文本）
   String note;
 
@@ -74,6 +79,7 @@ class ProgressState {
     'rules': [for (final r in rules) r.toJson()],
     'excluded': excluded,
     'unclassified': unclassified,
+    'inheritHandled': inheritHandled,
     'note': note,
   };
 
@@ -136,12 +142,20 @@ class ProgressState {
         if (entry.value == true) unclassified[entry.key.toString()] = true;
       }
     }
+    final inheritHandled = <String, bool>{};
+    final rawInheritHandled = raw['inheritHandled'];
+    if (rawInheritHandled is Map) {
+      for (final entry in rawInheritHandled.entries) {
+        if (entry.value == true) inheritHandled[entry.key.toString()] = true;
+      }
+    }
     return ProgressState(
       overrides: overrides,
       manual: manual,
       rules: rules,
       excluded: excluded,
       unclassified: unclassified,
+      inheritHandled: inheritHandled,
       note: raw['note']?.toString() ?? '',
     );
   }

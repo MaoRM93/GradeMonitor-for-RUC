@@ -7,8 +7,10 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 import '../../core/logger/app_logger.dart';
+import '../../views/welcome/agreement_consent.dart';
 import '../auth/unified_auth_service.dart';
 import '../storage/feature_gates_storage.dart';
 import '../storage/settings_storage.dart';
@@ -39,17 +41,25 @@ class NewMonitorScheduler {
 
   bool _running = false;
   bool _busy = false;
+  bool _foregroundPaused = false;
   int _generation = 0;
   Timer? _timer;
   Completer<void>? _sleepCompleter;
   Future<void>? _pending;
+  Future<void>? _inFlight;
   DateTime? _lastRunAt;
   DateTime? _nextRunAt;
   String? _lastReason;
   int _consecutiveFailures = 0;
 
+  /// 测试注入时钟，生产环境使用系统时间。
+  DateTime Function()? debugClockOverride;
+
+  DateTime _now() => debugClockOverride?.call() ?? DateTime.now();
+
   bool get isRunning => _running;
   bool get isBusy => _busy;
+  bool get isForegroundPaused => _foregroundPaused;
   DateTime? get lastRunAt => _lastRunAt;
   DateTime? get nextRunAt => _nextRunAt;
 
@@ -69,6 +79,7 @@ class NewMonitorScheduler {
     try {
       final settings = SettingsStorage.publicSettings();
       if ((settings['username']?.toString() ?? '').isEmpty) return false;
+      if (Platform.isIOS && !AgreementConsent.accepted) return false;
       if (settings['work_mode']?.toString() == 'view') return false;
       if (UnifiedAuthService.reauthRequired()) return false;
       return taskGates.any(FeatureGatesStorage.gateEnabled);
@@ -76,7 +87,6 @@ class NewMonitorScheduler {
       return false;
     }
   }
-
 
   /// 是否满足运行条件（供 UI 展示“新监控将随设置生效”提示）。
   bool get eligible {
@@ -98,8 +108,48 @@ class NewMonitorScheduler {
     _running = true;
     final gen = ++_generation;
     _log.info('新任务调度已启动');
+    if (_foregroundPaused) {
+      _log.info('应用不在前台，新任务调度已登记并等待恢复前台');
+      return;
+    }
     // 异步拉起后台循环，严禁 await 死循环阻塞启动/登录/设置保存。
     unawaited(_runLoop(gen, immediate: true));
+  }
+
+  /// iOS 进入 inactive/hidden/paused 时调用：取消前景定时器但保留用户开关与下次到期时间。
+  void pauseForForeground() {
+    if (!_running || _foregroundPaused) return;
+    _foregroundPaused = true;
+    _generation++;
+    _timer?.cancel();
+    _timer = null;
+    final sleep = _sleepCompleter;
+    _sleepCompleter = null;
+    if (sleep != null && !sleep.isCompleted) sleep.complete();
+    _log.info('新任务调度已暂停发起新请求（保留下次到期时间）');
+  }
+
+  /// iOS 回到前台时调用：已到期最多补跑一次，未到期只等待剩余时间。
+  void resumeForForeground() {
+    if (!_foregroundPaused) return;
+    _foregroundPaused = false;
+    if (!_running) {
+      _nextRunAt = null;
+      return;
+    }
+    if (_runner == null || !_eligibility()) {
+      _running = false;
+      _nextRunAt = null;
+      return;
+    }
+    final next = _nextRunAt;
+    final remaining = next == null ? Duration.zero : next.difference(_now());
+    final delay = remaining.isNegative ? Duration.zero : remaining;
+    final gen = ++_generation;
+    _log.info(
+      '新任务调度恢复前台，${delay == Duration.zero ? "立即补查一次" : "剩余 ${delay.inSeconds}s"}',
+    );
+    unawaited(_runLoop(gen, initialDelay: delay));
   }
 
   /// 停止：取消计时、忽略在途结果并等待当前执行器收尾。
@@ -135,19 +185,28 @@ class NewMonitorScheduler {
   /// 立即执行一轮（例如用户点击“刷新”后），不改变是否常驻运行。
   Future<void> triggerNow() async {
     final runner = _runner;
-    if (runner == null || _busy) return;
+    if (runner == null || _busy || _foregroundPaused) return;
     if (!_eligibility()) return;
     await _invoke(runner, _generation);
   }
 
-  Future<void> _runLoop(int gen, {bool immediate = false}) async {
-    var delay = immediate ? Duration.zero : const Duration(seconds: 1);
+  Future<void> _runLoop(
+    int gen, {
+    bool immediate = false,
+    Duration? initialDelay,
+  }) async {
+    var delay =
+        initialDelay ??
+        (immediate ? Duration.zero : const Duration(seconds: 1));
     while (_running && gen == _generation) {
+      if (_foregroundPaused) return;
       if (delay > Duration.zero) {
+        _nextRunAt = _now().add(delay);
         final ok = await _sleep(delay, gen);
         if (!ok) return;
       }
       if (!_running || gen != _generation) return;
+      if (_foregroundPaused) return;
       if (!_eligibility()) {
         _log.info('新任务调度条件不再满足，自动暂停');
         await stop();
@@ -161,7 +220,7 @@ class NewMonitorScheduler {
         next = await _invoke(runner, gen);
         if (gen != _generation) return;
         _consecutiveFailures = 0;
-        _lastRunAt = DateTime.now();
+        _lastRunAt = _now();
         _lastReason = null;
       } catch (e) {
         if (gen != _generation) return;
@@ -181,17 +240,29 @@ class NewMonitorScheduler {
         return;
       }
       delay = _sanitizeDelay(next);
-      _nextRunAt = DateTime.now().add(delay);
+      _nextRunAt = _now().add(delay);
     }
   }
 
   Future<Duration?> _invoke(NewTaskRunner runner, int gen) async {
+    // 上一次请求可能跨前后台完成；新循环等它安全收尾后再发起，避免同类任务重叠。
+    final previous = _inFlight;
+    if (previous != null) {
+      // 等待上一轮已发出的请求自然收尾，避免恢复前台时同类任务重叠。
+      await previous;
+    }
+    if (gen != _generation || !_running || _foregroundPaused) {
+      return null;
+    }
     final pending = Future<Duration?>.sync(runner);
-    _pending = pending.then((_) {}, onError: (_) {});
+    final tracked = pending.then((_) {}, onError: (_) {});
+    _inFlight = tracked;
+    _pending = tracked;
     try {
       return await pending;
     } finally {
-      if (gen == _generation) _pending = null;
+      if (identical(_inFlight, tracked)) _inFlight = null;
+      if (gen == _generation && identical(_pending, tracked)) _pending = null;
     }
   }
 
@@ -233,6 +304,8 @@ class NewMonitorScheduler {
   void resetForTest() {
     _running = false;
     _busy = false;
+    _foregroundPaused = false;
+    debugClockOverride = null;
     _generation++;
     _timer?.cancel();
     _timer = null;
@@ -240,6 +313,7 @@ class NewMonitorScheduler {
     _sleepCompleter = null;
     if (sleep != null && !sleep.isCompleted) sleep.complete();
     _pending = null;
+    _inFlight = null;
     _lastRunAt = null;
     _nextRunAt = null;
     _lastReason = null;

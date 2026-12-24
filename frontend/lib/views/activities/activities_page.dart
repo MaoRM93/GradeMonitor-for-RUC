@@ -373,6 +373,9 @@ class _ActivityShellState extends ConsumerState<_ActivityShell>
     if (!mounted) return;
     setState(() {});
     _activateCareerIfSelected();
+    if (_tabs.index == 0) {
+      _loadEntryPosters();
+    }
   }
 
   /// 仅当职业讲座成为当前页时发起第一次读取；切换其他标签不轮询。
@@ -388,16 +391,24 @@ class _ActivityShellState extends ConsumerState<_ActivityShell>
     });
   }
 
+  static const Duration _autoRefreshInterval = Duration(minutes: 30);
+
   void _loadEntryPosters() {
     final controller = _controller;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !identical(controller, _controller)) return;
-      final activities = controller.current.activities;
-      if (activities.isNotEmpty) {
-        unawaited(controller.service.preloadPosters(activities));
-      } else if (controller.service.useDemoData ||
-          (widget.autoRefresh && !controller.service.isOffline)) {
+      final state = controller.current;
+      final activities = state.activities;
+      final lastRefresh = state.lastRefreshAt;
+      final isStale = lastRefresh == null ||
+          controller.service.clock().difference(lastRefresh) >=
+              _autoRefreshInterval;
+      final canRefresh = controller.service.useDemoData ||
+          (widget.autoRefresh && !controller.service.isOffline);
+      if (canRefresh && (activities.isEmpty || isStale)) {
         unawaited(controller.refresh(preloadListPosters: true));
+      } else if (activities.isNotEmpty) {
+        unawaited(controller.service.preloadPosters(activities));
       }
     });
   }
@@ -1076,11 +1087,11 @@ class _QuickFilterBar extends StatelessWidget {
               height: _kFilterChipHeight,
               child: OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, _kFilterChipHeight),
-                  maximumSize: const Size(double.infinity, _kFilterChipHeight),
+                  minimumSize: const Size(0, 32),
+                  maximumSize: const Size(double.infinity, 32),
                   padding: const EdgeInsets.symmetric(horizontal: 14),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  visualDensity: VisualDensity.standard,
+                  visualDensity: VisualDensity.compact,
                 ),
                 onPressed: () => _openMoreFilters(context),
                 icon: const Icon(Icons.tune_rounded, size: 17),

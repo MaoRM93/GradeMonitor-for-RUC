@@ -130,6 +130,7 @@ class UpdateVerifier {
   /// 该平台对应的标记值
   static String platformTag() {
     if (Platform.isAndroid) return 'android';
+    if (Platform.isIOS) return 'ios';
     return Platform.isMacOS ? 'macos' : 'windows';
   }
 
@@ -272,10 +273,10 @@ class UpdateVerifier {
   /// 从 Release 正文中移除所有签名清单块，用于展示更新日志。
   ///
   /// 清单是给机器看的，不该出现在用户读的更新日志里。
-  static String stripManifestBlocks(String releaseBody) =>
-      _stripBlocks(releaseBody, manifestHeader)
-          .replaceFirst(RegExp(r'(?:^|\n)#{1,6}\s+安装包更新签名\s*$'), '')
-          .trimRight();
+  static String stripManifestBlocks(String releaseBody) => _stripBlocks(
+    releaseBody,
+    manifestHeader,
+  ).replaceFirst(RegExp(r'(?:^|\n)#{1,6}\s+安装包更新签名\s*$'), '').trimRight();
 
   /// 移除首行为 [header] 的所有围栏块，其余内容原样保留。
   static String _stripBlocks(String releaseBody, String header) {

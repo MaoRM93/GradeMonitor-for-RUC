@@ -6,6 +6,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 import 'career_choice.dart';
 import '../../core/service/notification_service.dart';
 import '../../core/service/platform_info.dart';
@@ -232,14 +233,16 @@ class _UnifiedLoginCardState extends ConsumerState<UnifiedLoginCard> {
         );
         if (!mounted) return;
       }
-      try {
-        final notifications = NotificationService();
-        if (!await notifications.areAndroidNotificationsEnabled() &&
-            !await notifications.requestAndroidPermission()) {
-          ToastHost().show('请在系统设置中开启通知，以便收到登录到期前的提醒。');
+      if (Platform.isAndroid) {
+        try {
+          final notifications = NotificationService();
+          if (!await notifications.areAndroidNotificationsEnabled() &&
+              !await notifications.requestAndroidPermission()) {
+            ToastHost().show('请在系统设置中开启通知，以便收到登录到期前的提醒。');
+          }
+        } catch (_) {
+          ToastHost().show('请检查系统通知权限，以便收到到期提醒。');
         }
-      } catch (_) {
-        ToastHost().show('请检查系统通知权限，以便收到到期提醒。');
       }
       if (mounted) widget.onSuccess?.call(outcome, outcome.allOk);
     } else {

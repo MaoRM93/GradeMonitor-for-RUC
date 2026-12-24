@@ -497,6 +497,7 @@ class AppTheme {
           fontFamily: sansFontFamily,
           fontFamilyFallback: const [
             'PingFang SC',
+            'Microsoft YaHei UI',
             'Microsoft YaHei',
             'Noto Sans CJK SC',
           ],
@@ -547,6 +548,12 @@ class AppTheme {
         ),
       ),
       fontFamily: sansFontFamily,
+      fontFamilyFallback: const [
+        'PingFang SC',
+        'Microsoft YaHei UI',
+        'Microsoft YaHei',
+        'Noto Sans CJK SC',
+      ],
       textTheme: text,
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {

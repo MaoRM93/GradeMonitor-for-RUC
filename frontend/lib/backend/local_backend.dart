@@ -99,6 +99,10 @@ class LocalBackend {
   final Map<String, Future<Map<String, dynamic>>> _inFlightCoreRank =
       <String, Future<Map<String, dynamic>>>{};
 
+  /// 手动刷新在途合并：同一账号、同一会话版本只保留一个在途请求。
+  final Map<String, Future<Map<String, dynamic>>> _manualQueryInFlight =
+      <String, Future<Map<String, dynamic>>>{};
+
   void _clearInMemoryAcademicCache() {
     _gradesCache = <String, dynamic>{};
     _rankCache = null;
@@ -506,7 +510,10 @@ class LocalBackend {
     if (method == 'POST' && path == '/api/curriculum/open') {
       _requireGate('Flag-1075', '培养方案查看器');
       final gradeArg = body['grade']?.toString();
-      final grade = await CurriculumService.openCurriculum(grade: gradeArg);
+      final grade = await CurriculumService.openCurriculum(
+        grade: gradeArg,
+        top: body['top'] == true,
+      );
       return LocalApiResponse(200, <String, dynamic>{
         'success': true,
         'grade': grade,
@@ -1982,9 +1989,30 @@ class LocalBackend {
     if (!TeachingAuth.canQuery(username, password)) {
       throw LocalApiException(400, '请先登录并保存凭据');
     }
-
-    final isSimple = (settings['notify_mode']?.toString() ?? '详细') == '简洁';
     AccountLifecycleService.instance.syncAccountIfUnset(username);
+    final mergeKey =
+        '${username.trim()}#${AccountLifecycleService.instance.sessionEpoch}';
+    final existing = _manualQueryInFlight[mergeKey];
+    if (existing != null) {
+      _log.info('手动刷新与在途请求合并（同一账号与项目）');
+      return existing;
+    }
+    late final Future<Map<String, dynamic>> future;
+    future = _performQueryOnce(settings, username, password).whenComplete(() {
+      if (identical(_manualQueryInFlight[mergeKey], future)) {
+        _manualQueryInFlight.remove(mergeKey);
+      }
+    });
+    _manualQueryInFlight[mergeKey] = future;
+    return future;
+  }
+
+  Future<Map<String, dynamic>> _performQueryOnce(
+    Map<String, dynamic> settings,
+    String username,
+    String password,
+  ) async {
+    final isSimple = (settings['notify_mode']?.toString() ?? '详细') == '简洁';
     final sessionEpoch = AccountLifecycleService.instance.sessionEpoch;
     final cacheEpoch = AccountLifecycleService.instance.cacheEpoch;
 
@@ -2176,6 +2204,13 @@ class LocalBackend {
 
   Future<Map<String, dynamic>> _handleOpenLogDir() async {
     final dataDir = CacheStorage.getDataDir();
+    if (Platform.isIOS) {
+      return <String, dynamic>{
+        'success': false,
+        'path': dataDir,
+        'message': 'iOS 不支持打开文件夹，请使用应用内日志查看器',
+      };
+    }
     if (Platform.isAndroid) {
       return <String, dynamic>{
         'success': true,

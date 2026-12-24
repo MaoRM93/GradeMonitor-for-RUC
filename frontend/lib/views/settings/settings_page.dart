@@ -559,7 +559,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _scheduleReminderEnabled = v;
     setState(() {});
     SettingsStorage.updateSettings({'schedule_reminder_enabled': v});
-    if (v && Platform.isAndroid) {
+    if (v && (Platform.isAndroid || Platform.isIOS)) {
       final granted = await NotificationService().requestAndroidPermission();
       if (!granted && mounted) {
         ToastHost().show('系统通知权限未开启，本地提醒可能无法弹出');
@@ -1404,11 +1404,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ],
           ),
         ],
-        if (Platform.isAndroid &&
+        if ((Platform.isAndroid || Platform.isIOS) &&
             featureEnabled(FeatureGateService.flag1053Notification)) ...[
           const SizedBox(height: 12),
-          const AndroidKeepAliveChecklist(
-            showChecklist: false,
+          AndroidKeepAliveChecklist(
+            showChecklist: Platform.isIOS,
             showTestNotificationButton: true,
           ),
         ],
@@ -1478,6 +1478,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         if (featureEnabled(FeatureGateService.flag1060CheckUpdate)) ...[
           const SizedBox(height: 24),
           _SectionTitle(title: '检查更新', icon: Icons.system_update_alt_rounded),
+          if (Platform.isIOS) ...[
+            const SizedBox(height: 10),
+            const NoteBanner.info(
+              persistKey: 'settings_ios_update_note',
+              title: 'iOS 更新方式',
+              text:
+                  'iOS 为免费自签版本，不支持应用内自动安装；更新时请在 Mac 上用同一 Apple ID 与 Bundle ID 通过 Xcode 覆盖安装。',
+            ),
+          ],
           const SizedBox(height: 12),
           _SegmentedSettingsGroup(
             children: [
@@ -1577,6 +1586,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (Platform.isIOS) ...[
+          const NoteBanner.info(
+            persistKey: 'settings_ios_foreground_only',
+            dismissible: false,
+            title: 'iPhone 前台自动检查',
+            text: '仅在前台自动检查，回到前台时补查已到期的项目；进入后台后不会持续查询，也不会在后台弹出来新成绩提醒。',
+          ),
+          const SizedBox(height: 14),
+        ],
         _SectionTitle(title: '监控内容', icon: Icons.timer_rounded),
         const SizedBox(height: 12),
         _SegmentedSettingsGroup(
@@ -2499,7 +2517,7 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
       case _DownloadPhase.installing:
         return Platform.isAndroid ? '正在拉起安装器…' : '即将重启安装…';
       case _DownloadPhase.manual:
-        return Platform.isAndroid ? '前往下载页' : '打开所在文件夹';
+        return (Platform.isAndroid || Platform.isIOS) ? '前往下载页' : '打开所在文件夹';
       case _DownloadPhase.failed:
         return _verifyFailed ? '重新下载' : '重试下载';
       case _DownloadPhase.idle:
@@ -2517,7 +2535,7 @@ class _UpdateInfoDialogState extends State<_UpdateInfoDialog> {
       case _DownloadPhase.done:
         await _startInstall();
       case _DownloadPhase.manual:
-        if (Platform.isAndroid) {
+        if (Platform.isAndroid || Platform.isIOS) {
           await UpdateService().openInBrowser(
             '${UpdateService.repoUrl}/releases/latest',
           );

@@ -23,6 +23,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import '../service/android_platform_service.dart';
+import '../service/ios_platform_service.dart';
 
 /// 日志级别
 enum LogLevel { debug, info, warning, error }
@@ -63,6 +64,12 @@ String _getLogDir() {
     final androidDir = AndroidPlatformService.instance.appDataDir;
     if (androidDir != null && androidDir.isNotEmpty) {
       return '$androidDir/GradeMonitor/logs';
+    }
+  }
+  if (Platform.isIOS) {
+    final iosDir = IosPlatformService.instance.appDataDir;
+    if (iosDir != null && iosDir.isNotEmpty) {
+      return '$iosDir/logs';
     }
   }
   // 回退：尝试从可执行文件路径推导（开发模式或便携部署时，

@@ -912,7 +912,6 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                           color: viewOnly ? colorScheme.onSurface : statusColor,
                         ),
                       ),
-                      if (!viewOnly) _QueryCountBadge(status: status),
                     ],
                   ),
                 ),
@@ -1873,10 +1872,10 @@ class _ControlButton extends StatelessWidget {
   @override
   Widget build(BuildContext c) => Material(
     color: color.withValues(alpha: .1),
-    borderRadius: AppShape.inner,
+    borderRadius: BorderRadius.circular(999),
     child: InkWell(
       onTap: onTap,
-      borderRadius: AppShape.inner,
+      borderRadius: BorderRadius.circular(999),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         child: Row(
@@ -1942,37 +1941,6 @@ String timeLabelOf(String raw) {
     return hm;
   }
   return '${two(local.month)}-${two(local.day)} $hm';
-}
-
-/// 查询次数只读胶囊：展示累计查询次数，不提供点击交互。
-class _QueryCountBadge extends StatelessWidget {
-  const _QueryCountBadge({required this.status});
-  final MonitorStatus status;
-
-  @override
-  Widget build(BuildContext context) {
-    final showCount = FeatureGateService.instance.isEnabled(
-      FeatureGateService.flag1073QueryCount,
-    );
-    if (!showCount) return const SizedBox.shrink();
-    final cs = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.only(left: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: cs.primary.withValues(alpha: .1),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        '查询 ${status.totalQueries} 次',
-        style: TextStyle(
-          fontSize: 11.5,
-          fontWeight: FontWeight.w500,
-          color: cs.primary,
-        ),
-      ),
-    );
-  }
 }
 
 /// 无背景的图标点击（Tooltip 必备，供历史手动切换使用）。

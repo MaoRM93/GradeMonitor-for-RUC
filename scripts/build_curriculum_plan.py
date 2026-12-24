@@ -460,7 +460,10 @@ def split_common(year, key, modules):
     }
     item_fixes = {
         ("2024", "伦理学", "专业模块", "部类基础课"): 10.0,  # 脚注 1 与 10 粘连成 110
-        ("2024", "伦理学", "专业模块", "专业选修课"): 0.0,  # 专业核心课 39 已包含 26 必修 + 13 选修
+        # 2024 伦理学表格把专业核心课与专业选修课合并为 39 学分（26 必修 + 13 选修），
+        # 正文要求分别为 26/13；拆分后模块 71 与总学分 129 仍闭合。
+        ("2024", "伦理学", "专业模块", "专业核心课"): 26.0,
+        ("2024", "伦理学", "专业模块", "专业选修课"): 13.0,
         ("2024", "农林经济管理", "通识模块", "思想政治理论课"): 19.0,  # 选修 2 学分由三农课程抵扣
         ("2024", "农村区域发展", "通识模块", "思想政治理论课"): 19.0,
         # 2025/2026 部类核心课合并单元格拆回部类基础课（原表合计数 = 共同课 + 基础课）
@@ -649,15 +652,31 @@ def _match_section_heading(text: str) -> str:
     return ""
 
 
+def add_catalog_mapping(target: dict, course_norm: str, cat: str) -> None:
+    """同一课程在不同小节出现不同类别时保留全部候选，不静默丢弃后者。"""
+    if course_norm not in target:
+        target[course_norm] = cat
+        return
+    current = target[course_norm]
+    if current == cat:
+        return
+    if isinstance(current, list):
+        if cat not in current:
+            current.append(cat)
+        return
+    target[course_norm] = [current, cat]
+
+
 def extract_block_catalog(
     pdf, start_page: int, end_page: int
-) -> tuple[dict[str, str], list[tuple[str, str, str]]]:
+) -> tuple[dict[str, object], list[tuple[str, str, str]]]:
     """提取大类/学院在「一、课程体系」中列出的全部课程及类别归属。
 
     返回 (shared_courses, scoped_entries)，其中 scoped_entries 为
-    [(course_norm, canonical_cat, scope_major), ...]。
+    [(course_norm, canonical_cat, scope_major), ...]；同一课程有多个合法类别时
+    shared_courses 的值为类别列表，由前端解析为多候选而非强行覆盖。
     """
-    shared: dict[str, str] = {}
+    shared: dict[str, object] = {}
     scoped: list[tuple[str, str, str]] = []
     cur_sec = ""
     prev_hdr: list[str] | None = None
@@ -774,7 +793,7 @@ def extract_block_catalog(
                     if scope:
                         scoped.append((cn, cat, scope))
                     else:
-                        shared.setdefault(cn, cat)
+                        add_catalog_mapping(shared, cn, cat)
 
     return shared, scoped
 
@@ -1403,7 +1422,7 @@ def _split_top_variants(
     return [(display_name, modules)]
 
 
-def build_top(year: str, path: Path) -> tuple[list[dict], list[dict[str, str]]]:
+def build_top(year: str, path: Path) -> tuple[list[dict], list[dict[str, object]]]:
     """解析拔尖创新人才培养方案 PDF，返回 (专业条目, 课程体系目录列表)。"""
     import pdfplumber
 
@@ -1414,7 +1433,7 @@ def build_top(year: str, path: Path) -> tuple[list[dict], list[dict[str, str]]]:
         pages = _top_visible_pages(pdf)
         starts = _top_section_starts(pages)
         proxy = _PdfView(pages)
-        catalogs: list[dict[str, str]] = []
+        catalogs: list[dict[str, object]] = []
         majors: list[dict] = []
         for ci, (cstart, title) in enumerate(starts):
             cend = starts[ci + 1][0] if ci + 1 < len(starts) else len(pages)
@@ -1499,10 +1518,10 @@ def build_top(year: str, path: Path) -> tuple[list[dict], list[dict[str, str]]]:
                         "catalog": cat_idx,
                     }
                     probe_names = [x for x in (direction, title, variant_name) if x]
-                    scoped_map: dict[str, str] = {}
+                    scoped_map: dict[str, object] = {}
                     for cn, cat, scope in scoped_entries:
                         if any(_scope_matches_major(scope, probe) for probe in probe_names):
-                            scoped_map.setdefault(cn, cat)
+                            add_catalog_mapping(scoped_map, cn, cat)
                     if scoped_map:
                         entry["scoped"] = scoped_map
                     majors.append(entry)
@@ -1549,10 +1568,10 @@ def build() -> dict:
             scoped_entries = block_data[bidx][1] if bidx >= 0 else []
 
             def build_major_entry(major_name: str, major_modules: list[dict], major_total: float) -> dict:
-                scoped_map: dict[str, str] = {}
+                scoped_map: dict[str, object] = {}
                 for cn, cat, scope in scoped_entries:
                     if _scope_matches_major(scope, major_name):
-                        scoped_map.setdefault(cn, cat)
+                        add_catalog_mapping(scoped_map, cn, cat)
                 entry: dict = {
                     "name": major_name,
                     "total": major_total,

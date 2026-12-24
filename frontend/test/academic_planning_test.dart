@@ -19,6 +19,8 @@ import 'package:grademonitor/views/academic_planning/academic_planning_page.dart
 import 'package:grademonitor/views/progress/progress_core.dart';
 import 'package:grademonitor/views/progress/progress_store.dart';
 
+import 'support/test_storage_isolation.dart';
+
 class _FakeGrades extends GradesNotifier {
   _FakeGrades(List<GradeCourse> list) : super(ApiClient()) {
     state = AsyncValue.data(list);
@@ -69,8 +71,13 @@ void main() {
   });
 
   setUp(() {
+    TestStorageIsolation.install(dataDir: tempDir.path);
     grades = _grades();
     settings = _FakeSettings('2024200000');
+  });
+
+  tearDown(() {
+    TestStorageIsolation.uninstall(clearDataDirOverride: true);
   });
 
   tearDownAll(() {

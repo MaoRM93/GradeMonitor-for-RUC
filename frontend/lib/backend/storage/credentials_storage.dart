@@ -15,6 +15,7 @@ import 'package:ffi/ffi.dart';
 import 'package:grademonitor/backend/storage/cache_storage.dart';
 import 'package:grademonitor/core/logger/app_logger.dart';
 import 'package:grademonitor/core/service/android_platform_service.dart';
+import 'package:grademonitor/core/service/ios_platform_service.dart';
 import 'package:path/path.dart' as p;
 
 final AppLogger _logger = AppLogger('backend.storage.credentials');
@@ -673,7 +674,10 @@ class CredentialsStorage {
   /// 是否运行在提供系统安全存储的平台上（macOS 钥匙串 / Windows DPAPI /
   /// Android Keystore）。其它平台一律视为“安全存储不可用”。
   static bool get secureStorageSupported =>
-      Platform.isAndroid || Platform.isMacOS || Platform.isWindows;
+      Platform.isAndroid ||
+      IosPlatformService.instance.isSupported ||
+      Platform.isMacOS ||
+      Platform.isWindows;
 
   /// 删除旧版本遗留的不安全兜底凭据文件（Base64 + 0600）。
   ///
@@ -746,6 +750,42 @@ class CredentialsStorage {
 
     if (useCache && _loaded) {
       return _cached;
+    }
+    if (IosPlatformService.instance.isSupported) {
+      final result = IosPlatformService.instance.readSecure(keychainAccount);
+      switch (result.state) {
+        case SecureReadState.present:
+          _cached = result.value;
+          _loaded = true;
+          _recordState(readState: CredentialReadState.present);
+          return _cached;
+        case SecureReadState.missing:
+          _cached = null;
+          _loaded = true;
+          _recordState(readState: CredentialReadState.missing);
+          return null;
+        case SecureReadState.tempUnavailable:
+          _recordState(
+            readState: CredentialReadState.tempUnavailable,
+            error: 'ios_keychain_unavailable',
+          );
+          return null;
+        case SecureReadState.accessDenied:
+          _recordState(
+            readState: CredentialReadState.accessDenied,
+            error: 'ios_keychain_denied',
+          );
+          return null;
+        case SecureReadState.unsupported:
+          _recordState(readState: CredentialReadState.unavailable);
+          return null;
+        case SecureReadState.readFailed:
+          _recordState(
+            readState: CredentialReadState.readFailed,
+            error: 'ios_keychain_read_failed',
+          );
+          return null;
+      }
     }
 
     String? value;
@@ -825,6 +865,31 @@ class CredentialsStorage {
     _guardTestStorage('savePassword');
 
     var ok = false;
+    if (IosPlatformService.instance.isSupported) {
+      ok = IosPlatformService.instance.writeSecureSync(
+        IosPlatformService.keyJwPassword,
+        password,
+      );
+      if (!ok) {
+        _recordState(
+          readState: CredentialReadState.unavailable,
+          source: source,
+          error: 'ios_keychain_write_failed',
+        );
+        _logger.error('iOS Keychain 不可用或尚未解锁，已拒绝保存登录凭据');
+        return false;
+      }
+      _cached = password;
+      _loaded = true;
+      _recordState(
+        readState: CredentialReadState.present,
+        source: source.isEmpty ? 'savePassword' : source,
+      );
+      _logger.info(
+        '凭据已加入写入队列（iOS Keychain），来源=${source.isEmpty ? "unknown" : source}',
+      );
+      return true;
+    }
     if (Platform.isAndroid) {
       ok = AndroidPlatformService.instance.writeSecureSync(
         keychainAccount,
@@ -905,7 +970,9 @@ class CredentialsStorage {
     _cached = null;
     _loaded = true;
     var ok = true;
-    if (Platform.isAndroid) {
+    if (IosPlatformService.instance.isSupported) {
+      ok = IosPlatformService.instance.deleteSecureSync(keychainAccount) && ok;
+    } else if (Platform.isAndroid) {
       ok =
           AndroidPlatformService.instance.deleteSecureSync(keychainAccount) &&
           ok;
@@ -958,6 +1025,23 @@ class CredentialsStorage {
     _cached = null;
     _loaded = true;
     var ok = true;
+    if (IosPlatformService.instance.isSupported) {
+      final deleted = await IosPlatformService.instance.deleteSecure(
+        IosPlatformService.keyJwPassword,
+      );
+      ok = deleted && ok;
+      ok = _deleteLegacyFallbackFile(null) && ok;
+      _recordState(
+        readState: CredentialReadState.missing,
+        source: source.isEmpty ? 'clearPasswordAsync' : source,
+        reason: reason,
+        error: ok ? null : 'ios_delete_failed',
+      );
+      _logger.info(
+        '凭据清除${ok ? "成功" : "失败"}，原因=${reason.name}，来源=${source.isEmpty ? "unknown" : source}',
+      );
+      return ok;
+    }
     if (Platform.isAndroid) {
       ok =
           await AndroidPlatformService.instance.deleteSecure(keychainAccount) &&
@@ -1007,6 +1091,31 @@ class CredentialsStorage {
 
     if (useCache && _secretLoaded.contains(key)) {
       return _secretCache[key];
+    }
+    if (IosPlatformService.instance.isSupported) {
+      final result = IosPlatformService.instance.readSecure(
+        IosPlatformService.secretKey(key),
+      );
+      switch (result.state) {
+        case SecureReadState.present:
+          _secretCache[key] = result.value;
+          _secretLoaded.add(key);
+          return result.value;
+        case SecureReadState.missing:
+          _secretCache[key] = null;
+          _secretLoaded.add(key);
+          return null;
+        case SecureReadState.tempUnavailable:
+        case SecureReadState.accessDenied:
+        case SecureReadState.readFailed:
+          // 暂不可读时保留既有缓存，不把“未知”缓存成“不存在”。
+          _logger.warning(
+            'iOS Keychain 暂不可读（$key，${result.errorCode ?? result.state.name}）',
+          );
+          return _secretCache[key];
+        case SecureReadState.unsupported:
+          return null;
+      }
     }
 
     String? value;
@@ -1076,6 +1185,19 @@ class CredentialsStorage {
     _guardTestStorage('saveSecret($key)');
 
     var ok = false;
+    if (IosPlatformService.instance.isSupported) {
+      ok = IosPlatformService.instance.writeSecureSync(
+        IosPlatformService.secretKey(key),
+        value,
+      );
+      if (!ok) {
+        _logger.error('iOS Keychain 不可用（$key），已拒绝写入');
+        return false;
+      }
+      _secretCache[key] = value;
+      _secretLoaded.add(key);
+      return true;
+    }
     if (Platform.isAndroid) {
       ok = AndroidPlatformService.instance.writeSecureSync(
         'secret_$key',
@@ -1140,7 +1262,13 @@ class CredentialsStorage {
     _secretLoaded.add(key);
 
     var ok = true;
-    if (Platform.isAndroid) {
+    if (IosPlatformService.instance.isSupported) {
+      ok =
+          IosPlatformService.instance.deleteSecureSync(
+            IosPlatformService.secretKey(key),
+          ) &&
+          ok;
+    } else if (Platform.isAndroid) {
       ok =
           AndroidPlatformService.instance.deleteSecureSync('secret_$key') && ok;
     } else if (Platform.isMacOS) {
@@ -1162,6 +1290,42 @@ class CredentialsStorage {
       '命名密钥清除${ok ? "成功" : "失败"}，键=$key，原因=${reason.name}，来源=${source.isEmpty ? "unknown" : source}',
     );
     return ok;
+  }
+
+  /// 异步清除命名密钥：等待 iOS Keychain 删除真正完成后再反馈结果。
+  static Future<bool> clearSecretAsync(
+    String name, {
+    CredentialClearReason reason = CredentialClearReason.unknown,
+    String source = '',
+  }) async {
+    final String key;
+    try {
+      key = _checkSecretName(name);
+    } catch (e) {
+      _logger.warning(e.toString());
+      return false;
+    }
+    final override = testBackendOverride;
+    if (override != null) {
+      _secretCache[key] = null;
+      _secretLoaded.add(key);
+      return override.clearSecret(key);
+    }
+    _guardTestStorage('clearSecretAsync($key)');
+    _secretCache[key] = null;
+    _secretLoaded.add(key);
+    if (IosPlatformService.instance.isSupported) {
+      final deleted = await IosPlatformService.instance.deleteSecure(
+        IosPlatformService.secretKey(key),
+      );
+      final fallback = _deleteLegacyFallbackFile(key);
+      final ok = deleted && fallback;
+      _logger.info(
+        '命名密钥清除${ok ? "成功" : "失败"}，键=$key，原因=${reason.name}，来源=${source.isEmpty ? "unknown" : source}',
+      );
+      return ok;
+    }
+    return clearSecret(key, reason: reason, source: source);
   }
 
   /// 是否已保存指定命名密钥。

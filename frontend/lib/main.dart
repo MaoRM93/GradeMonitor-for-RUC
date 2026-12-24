@@ -21,6 +21,8 @@ import 'core/logger/app_logger.dart';
 import 'core/service/android_platform_service.dart';
 import 'core/service/backend_service.dart';
 import 'core/service/feature_gate_service.dart';
+import 'core/service/foreground_lifecycle_coordinator.dart';
+import 'core/service/ios_platform_service.dart';
 import 'core/service/nav_signal.dart';
 import 'backend/auth/auth_auto_refresh.dart';
 import 'backend/auth/unified_auth_service.dart';
@@ -103,12 +105,16 @@ Future<void> androidBackgroundMain() async {
   }
 }
 
-void main() async {
+void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // Android 端需优先获取应用私有目录与 Keystore 密钥缓存，再初始化主题与日志。
   if (Platform.isAndroid) {
     await AndroidPlatformService.instance.init();
+  }
+  // iOS 端需先解析沙盒目录与 Keychain 镜像，再进行主题、日志与后端初始化。
+  if (Platform.isIOS) {
+    await IosPlatformService.instance.init();
   }
 
   // 主题在启动阶段先从本机偏好恢复，避免首帧显示默认蓝色后再跳变。
@@ -162,19 +168,49 @@ void main() async {
 
   runApp(const ProviderScope(child: GradeMonitorApp()));
 
+  var isSilentLaunch = args.contains('--autostart');
   if (isDesktopPlatform) {
     // 首帧真正落盘前不显示原生主窗口，避免 Dock 重开路径出现黑窗口。
     await WidgetsBinding.instance.waitUntilFirstFrameRasterized;
     if (Platform.isMacOS) {
+      if (!isSilentLaunch) {
+        try {
+          isSilentLaunch =
+              await _launchChannel.invokeMethod<bool>('shouldStartHidden') ==
+              true;
+        } on PlatformException catch (e) {
+          log.warning('查询 macOS 静默启动状态失败: $e');
+        }
+      }
       try {
-        await _launchChannel.invokeMethod<void>('firstFrameRendered');
+        await _launchChannel.invokeMethod<void>(
+          'firstFrameRendered',
+          <String, dynamic>{'silent': isSilentLaunch},
+        );
       } on PlatformException catch (e) {
         log.warning('通知原生层首帧已就绪失败: $e');
       }
     }
-    await windowManager.show();
-    await windowManager.focus();
-    log.info('窗口已显示');
+    if (isSilentLaunch) {
+      await windowManager.hide();
+      log.info('静默自启动完成，主窗口保持隐藏');
+      if (Platform.isWindows) {
+        try {
+          final enabled =
+              await ScheduleWidgetBridge.instance.isDesktopWidgetEnabled();
+          if (enabled) {
+            await ScheduleWidgetBridge.instance.setDesktopWidgetEnabled(true);
+            log.info('静默自启动：已显示桌面小组件');
+          }
+        } catch (e) {
+          log.warning('静默自启动显示桌面小组件失败: $e');
+        }
+      }
+    } else {
+      await windowManager.show();
+      await windowManager.focus();
+      log.info('窗口已显示');
+    }
   }
 
   // 后端与远程服务可能等待进程或网络，不能阻塞首个界面。
@@ -196,7 +232,7 @@ Future<void> _initializeBackgroundServices(AppLogger log) async {
     await NotificationService().init();
     NotificationService.onNotificationTap = () async {
       if (!gates.isEnabled(FeatureGateService.flag1054NotificationTap)) return;
-      if (Platform.isAndroid) {
+      if (isMobilePlatform) {
         requestNav(AppNavTarget.grades);
         log.info('通过通知点击跳转到成绩单');
         return;
@@ -343,15 +379,25 @@ Future<void> _initializeBackgroundServices(AppLogger log) async {
         desktopWidgetEnabled,
       );
     }
-    unawaited(
-      ScheduleCoordinator.instance.syncAll().catchError((Object e) {
-        log.warning('启动同步日程快照与提醒失败: ${e.runtimeType}');
-      }),
-    );
-    ScheduleCoordinator.instance.startForegroundReminderTimer();
+    if (ForegroundLifecycleCoordinator.instance.enabled) {
+      // iOS 冷启动走统一前台恢复链：等存储 → 日程对账 → 认证刷新/提醒 → 调度器按到期恢复。
+      unawaited(
+        ForegroundLifecycleCoordinator.instance.handleState(
+          AppLifecycleState.resumed,
+          onResume: () => _onAppResumed(log, scene: '启动'),
+        ),
+      );
+    } else {
+      unawaited(
+        ScheduleCoordinator.instance.syncAll().catchError((Object e) {
+          log.warning('启动同步日程快照与提醒失败: ${e.runtimeType}');
+        }),
+      );
+      ScheduleCoordinator.instance.startForegroundReminderTimer();
 
-    // 启动时按统一顺序执行：先补偿 120 小时主动刷新，再按最新周期检查提醒。
-    unawaited(_checkAuthRefreshAndReminder(log, scene: '启动'));
+      // 启动时按统一顺序执行：先补偿 120 小时主动刷新，再按最新周期检查提醒。
+      unawaited(_checkAuthRefreshAndReminder(log, scene: '启动'));
+    }
   } catch (e, stack) {
     log.error('后台服务初始化失败', e, stack);
   }
@@ -412,6 +458,16 @@ Future<_InitialWindowSize> _resolveInitialWindowSize(AppLogger log) async {
     log.warning('读取显示器尺寸失败，使用默认窗口尺寸: $e');
     return const _InitialWindowSize(_designWindowSize, _designMinimumSize);
   }
+}
+
+/// 回到前台/冷启动的统一恢复工作：只执行一次日程对账与认证刷新，不额外触发强制查询。
+Future<void> _onAppResumed(AppLogger log, {required String scene}) async {
+  try {
+    await ScheduleCoordinator.instance.syncAll();
+  } catch (e) {
+    log.warning('$scene同步日程快照与提醒失败: ${e.runtimeType}');
+  }
+  await _checkAuthRefreshAndReminder(log, scene: scene);
 }
 
 /// 统一执行顺序：先检查 120 小时主动刷新，再按最新周期校验 6 / 6.5 / 7 天提醒。
@@ -491,6 +547,15 @@ class _GradeMonitorAppState extends State<GradeMonitorApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (ForegroundLifecycleCoordinator.instance.enabled) {
+      unawaited(
+        ForegroundLifecycleCoordinator.instance.handleState(
+          state,
+          onResume: () => _onAppResumed(AppLogger('main'), scene: '恢复前台'),
+        ),
+      );
+      return;
+    }
     if (state == AppLifecycleState.resumed) {
       if (Platform.isAndroid) {
         unawaited(ThemeController.instance.refreshDynamicPalette());

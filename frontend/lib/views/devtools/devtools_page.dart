@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
@@ -107,15 +109,16 @@ class _DevToolsPageState extends ConsumerState<DevToolsPage> {
                                   () => api.sendTestNotification(),
                                 ),
                         ),
-                        _DevButton(
-                          icon: Icons.folder_open_rounded,
-                          label: '打开数据目录',
-                          description: '调用 Finder 打开数据路径',
-                          color: AppTheme.primarySky,
-                          onTap: _loading
-                              ? null
-                              : () => _run('打开目录', () => api.openLogDir()),
-                        ),
+                        if (!Platform.isIOS)
+                          _DevButton(
+                            icon: Icons.folder_open_rounded,
+                            label: '打开数据目录',
+                            description: '调用 Finder 打开数据路径',
+                            color: AppTheme.primarySky,
+                            onTap: _loading
+                                ? null
+                                : () => _run('打开目录', () => api.openLogDir()),
+                          ),
                         _DevButton(
                           icon: Icons.cleaning_services_rounded,
                           label: '清理数据缓存',

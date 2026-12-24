@@ -14,6 +14,7 @@ import '../backend/service/planning/planning_store.dart';
 import '../backend/service/timetable/timetable_models.dart';
 import '../backend/storage/settings_storage.dart';
 import '../views/progress/progress_core.dart';
+import '../views/progress/progress_store.dart';
 import 'settings_provider.dart';
 
 /// 当前账号的学业规划覆盖数据；账号切换时自动重新加载对应文件。
@@ -97,10 +98,19 @@ class PlanningOverlayNotifier extends StateNotifier<PlanningOverlay> {
   }
 
   /// 新增或替换一门在修课程；给出 [major] 时自动匹配修读要求项。
-  void addCourse(InProgressCourse course, {PlanMajor? major}) {
+  void addCourse(
+    InProgressCourse course, {
+    PlanMajor? major,
+    List<CustomRule> rules = const <CustomRule>[],
+  }) {
     _commit(major == null
         ? state.upsert(course)
-        : InProgressService.addCourse(state, course, major: major));
+        : InProgressService.addCourse(
+            state,
+            course,
+            major: major,
+            rules: rules,
+          ));
   }
 
   void removeCourse(String kth) =>
@@ -122,12 +132,14 @@ class PlanningOverlayNotifier extends StateNotifier<PlanningOverlay> {
   void rematch(
     PlanMajor major, {
     Map<String, String> officialCategoryByName = const <String, String>{},
+    List<CustomRule> rules = const <CustomRule>[],
   }) =>
       _commit(
         InProgressService.rematch(
           state,
           major,
           officialCategoryByName: officialCategoryByName,
+          rules: rules,
         ),
       );
 
@@ -139,6 +151,7 @@ class PlanningOverlayNotifier extends StateNotifier<PlanningOverlay> {
     Iterable<InProgressCourse> courses, {
     PlanMajor? major,
     Map<String, String> officialCategoryByName = const <String, String>{},
+    List<CustomRule> rules = const <CustomRule>[],
   }) {
     var next = state;
     var added = 0;
@@ -151,6 +164,7 @@ class PlanningOverlayNotifier extends StateNotifier<PlanningOverlay> {
               c,
               major: major,
               officialCategoryByName: officialCategoryByName,
+              rules: rules,
             );
       added++;
     }
@@ -165,15 +179,24 @@ class PlanningOverlayNotifier extends StateNotifier<PlanningOverlay> {
   int importFromTimetable(
     TimetableSnapshot snapshot, {
     Set<String> officialCourseNames = const <String>{},
+    Map<String, Set<String>> officialSemestersByName =
+        const <String, Set<String>>{},
     Set<String> officialKths = const <String>{},
     Map<String, String> officialCategoryByName = const <String, String>{},
     PlanMajor? major,
+    List<CustomRule> rules = const <CustomRule>[],
     double defaultCredit = 2.0,
     String defaultSimulatedGrade = '-',
   }) {
-    final existingNames = <String>{
-      for (final c in state.courses) c.name.trim(),
-    };
+    final semester = snapshot.semesterName.isNotEmpty
+        ? snapshot.semesterName.trim()
+        : snapshot.semesterId.trim();
+    final existingNameSems = <String, Set<String>>{};
+    for (final c in state.courses) {
+      final n = c.name.trim();
+      if (n.isEmpty) continue;
+      existingNameSems.putIfAbsent(n, () => <String>{}).add(c.semester.trim());
+    }
     final seen = <String>{};
     final candidates = <InProgressCourse>[];
     for (final c in snapshot.courses) {
@@ -183,11 +206,22 @@ class PlanningOverlayNotifier extends StateNotifier<PlanningOverlay> {
       final kth = c.kkgl004id.trim().isNotEmpty
           ? c.kkgl004id.trim()
           : 'tt-${snapshot.semesterId}-${name.hashCode}';
-      if (!seen.add(name)) continue;
-      if (officialKths.contains(kth) || officialCourseNames.contains(name)) {
-        continue;
+      final reliable = isReliableOfficialKth(kth);
+      final dedupKey = reliable ? 'id:$kth' : 'name:$name|$semester';
+      if (!seen.add(dedupKey)) continue;
+      if (reliable) {
+        if (officialKths.contains(kth)) continue;
+      } else {
+        final sems = officialSemestersByName[name];
+        if (sems != null &&
+            (sems.contains(semester) ||
+                sems.contains(snapshot.semesterId.trim()))) {
+          continue;
+        }
       }
-      if (state.byKth(kth) != null || existingNames.contains(name)) {
+      final existingSems = existingNameSems[name];
+      if (state.byKth(kth) != null ||
+          (!reliable && existingSems != null && existingSems.contains(semester))) {
         continue;
       }
       final parsedCredit = double.tryParse(c.credit.trim());
@@ -201,9 +235,7 @@ class PlanningOverlayNotifier extends StateNotifier<PlanningOverlay> {
           name: name,
           credit: credit,
           category: c.courseType.trim(),
-          semester: snapshot.semesterName.isNotEmpty
-              ? snapshot.semesterName
-              : snapshot.semesterId,
+          semester: semester,
           simulatedGrade: defaultSimulatedGrade,
         ),
       );
@@ -212,6 +244,7 @@ class PlanningOverlayNotifier extends StateNotifier<PlanningOverlay> {
       candidates,
       major: major,
       officialCategoryByName: officialCategoryByName,
+      rules: rules,
     );
   }
 

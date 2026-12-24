@@ -219,11 +219,12 @@ void main() {
     // 非法 key 清除手动关联（回到自动匹配结果，这里没有自动匹配）
     overlay = InProgressService.link(overlay, 'p1', '不存在/项', major: major);
     expect(overlay.byKth('p1')!.manualRequirementId, isNull);
-    // null 清除手动关联，回到未匹配/待手动
+    // null 显式选择“未匹配（不计入）”，优先级等同手动关联，不再等待自动匹配
     overlay = InProgressService.link(overlay, 'p1', null, major: major);
     expect(overlay.byKth('p1')!.manualRequirementId, isNull);
-    expect(overlay.byKth('p1')!.matchedRequirementId, isNull);
-    expect(overlay.byKth('p1')!.needsManualLink, isTrue);
+    expect(overlay.byKth('p1')!.manualUnlinked, isTrue);
+    expect(overlay.byKth('p1')!.requirementId, isNull);
+    expect(overlay.byKth('p1')!.needsManualLink, isFalse);
     // 第二次手动关联 → 清空自动匹配后手动结果保留
     overlay = InProgressService.link(overlay, 'p1', '专业模块/专业选修课', major: major);
     expect(overlay.byKth('p1')!.requirementId, '专业模块/专业选修课');

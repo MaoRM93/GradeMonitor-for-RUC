@@ -8,11 +8,13 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:cryptography/cryptography.dart';
 import 'package:cryptography/dart.dart';
 
 import 'package:grademonitor/core/logger/app_logger.dart';
 import 'package:grademonitor/core/service/android_platform_service.dart';
+import 'package:grademonitor/core/service/ios_platform_service.dart';
 import 'package:grademonitor/core/utils/semester_order.dart';
 import 'package:path/path.dart' as p;
 
@@ -86,6 +88,12 @@ class CacheStorage {
     _cachedDataDir = null;
   }
 
+  /// 重置内存中的成绩缓存密钥，模拟进程重启后仅从系统安全存储恢复。
+  @visibleForTesting
+  static void resetAcademicKeyForTest() {
+    _academicKey = null;
+  }
+
   /// 获取用户主目录。
   static String _homeDir() {
     final home =
@@ -139,6 +147,13 @@ class CacheStorage {
       if (androidDir != null && androidDir.isNotEmpty) {
         return p.join(androidDir, appName);
       }
+    }
+    if (IosPlatformService.instance.isSupported) {
+      final iosDir = IosPlatformService.instance.appDataDir;
+      if (iosDir != null && iosDir.isNotEmpty) {
+        return iosDir;
+      }
+      return p.join(Directory.systemTemp.path, appName);
     }
     if (Platform.isMacOS) {
       final home = _homeDir();
@@ -241,9 +256,11 @@ class CacheStorage {
 
   static String get localGradesFile => getAccountFilePath('local_grades.json');
   static String get localRanksFile => getAccountFilePath('local_ranks.json');
-  static String get rankSemestersFile => getAccountFilePath('rank_semesters.json');
+  static String get rankSemestersFile =>
+      getAccountFilePath('rank_semesters.json');
   static String get statsFile => getAccountFilePath('stats.json');
-  static String get recentChangeFile => getAccountFilePath('recent_change.json');
+  static String get recentChangeFile =>
+      getAccountFilePath('recent_change.json');
 
   static String localGradesFileFor(String account) =>
       getAccountFilePath('local_grades.json', account: account);
@@ -276,13 +293,16 @@ class CacheStorage {
           .convert(utf8.encode(canonical))
           .toString()
           .substring(0, 16);
-      final lockFile = File(
-        p.join(Directory.systemTemp.path, 'gm_io_$lockKey.lock'),
-      );
+      final lockRoot = IosPlatformService.instance.isSupported
+          ? (IosPlatformService.instance.tempDir ?? Directory.systemTemp.path)
+          : Directory.systemTemp.path;
+      final lockFile = File(p.join(lockRoot, 'gm_io_$lockKey.lock'));
       lock = lockFile.openSync(mode: FileMode.append);
       lock.lockSync(FileLock.blockingExclusive);
     } catch (e) {
-      _logger.warning('获取文件锁失败，降级继续执行 (${p.basename(filepath)}): ${e.runtimeType}');
+      _logger.warning(
+        '获取文件锁失败，降级继续执行 (${p.basename(filepath)}): ${e.runtimeType}',
+      );
       lock = null;
     }
     try {
@@ -292,12 +312,16 @@ class CacheStorage {
         try {
           lock.unlockSync();
         } catch (e) {
-          _logger.warning('释放文件锁失败 (${p.basename(filepath)}): ${e.runtimeType}');
+          _logger.warning(
+            '释放文件锁失败 (${p.basename(filepath)}): ${e.runtimeType}',
+          );
         }
         try {
           lock.closeSync();
         } catch (e) {
-          _logger.warning('关闭文件锁句柄失败 (${p.basename(filepath)}): ${e.runtimeType}');
+          _logger.warning(
+            '关闭文件锁句柄失败 (${p.basename(filepath)}): ${e.runtimeType}',
+          );
         }
       }
     }
@@ -348,11 +372,7 @@ class CacheStorage {
     String text, {
     bool allowDeleteFallback = true,
   }) {
-    _atomicWriteText(
-      filepath,
-      text,
-      allowDeleteFallback: allowDeleteFallback,
-    );
+    _atomicWriteText(filepath, text, allowDeleteFallback: allowDeleteFallback);
   }
 
   static void _atomicWriteText(
@@ -454,7 +474,9 @@ class CacheStorage {
           }
           _logger.warning('文件校验未通过，尝试从备份恢复: ${p.basename(filepath)}');
         } catch (e) {
-          _logger.warning('读取文件失败，尝试从备份恢复 (${p.basename(filepath)}): ${e.runtimeType}');
+          _logger.warning(
+            '读取文件失败，尝试从备份恢复 (${p.basename(filepath)}): ${e.runtimeType}',
+          );
         }
       }
 
@@ -507,7 +529,9 @@ class CacheStorage {
             try {
               if (other.existsSync()) other.deleteSync();
             } catch (e) {
-              _logger.warning('清理冗余备份失败 (${p.basename(other.path)}): ${e.runtimeType}');
+              _logger.warning(
+                '清理冗余备份失败 (${p.basename(other.path)}): ${e.runtimeType}',
+              );
             }
           }
           return bakRaw;
@@ -533,7 +557,9 @@ class CacheStorage {
         for (final entity in dir.listSync()) {
           if (entity is Directory) {
             final name = p.basename(entity.path);
-            if (name == 'accounts' || name == 'timetable' || entity.parent.path == accountsDir) {
+            if (name == 'accounts' ||
+                name == 'timetable' ||
+                entity.parent.path == accountsDir) {
               scanDir(entity);
             }
           } else if (entity is File) {
@@ -551,7 +577,9 @@ class CacheStorage {
           }
         }
       } catch (e) {
-        _logger.warning('扫描临时文件目录失败 (${p.basename(dir.path)}): ${e.runtimeType}');
+        _logger.warning(
+          '扫描临时文件目录失败 (${p.basename(dir.path)}): ${e.runtimeType}',
+        );
       }
     }
 
@@ -559,11 +587,21 @@ class CacheStorage {
     return removed;
   }
 
-  /// Android requires a durable Keystore write before synchronous cache access.
+  /// Android/iOS 需要先就绪系统安全存储中的缓存密钥，再允许同步缓存访问。
   static Future<void> initializeAcademicCache() async {
     if (Platform.isAndroid) {
       try {
         final encoded = await AndroidPlatformService.instance
+            .getOrCreateAcademicCacheKey(
+              allowCreate: !_hasEncryptedAcademicCache(),
+            );
+        if (encoded != null) _academicKey = _decodeAcademicKey(encoded);
+      } catch (_) {
+        _logger.warning('成绩与排名缓存密钥暂不可用');
+      }
+    } else if (IosPlatformService.instance.isSupported) {
+      try {
+        final encoded = await IosPlatformService.instance
             .getOrCreateAcademicCacheKey(
               allowCreate: !_hasEncryptedAcademicCache(),
             );
@@ -626,7 +664,7 @@ class CacheStorage {
     if (testDataDirOverride != null && testKey != null) return testKey;
     final cached = _academicKey;
     if (cached != null) return cached;
-    if (!Platform.isMacOS && !Platform.isWindows) {
+    if (!Platform.isMacOS && !Platform.isWindows && !IosPlatformService.instance.isSupported) {
       throw StateError('成绩与排名缓存的系统密钥不可用');
     }
     var encoded = CredentialsStorage.loadSecret(
@@ -758,7 +796,9 @@ class CacheStorage {
     if (!_canAccessAccountCache(account)) {
       return <String, dynamic>{};
     }
-    final path = account != null ? localGradesFileFor(account) : localGradesFile;
+    final path = account != null
+        ? localGradesFileFor(account)
+        : localGradesFile;
     final recovered = readTextWithRecovery(
       path,
       validator: (raw) => _isValidAcademicRaw(path, raw),
@@ -815,7 +855,9 @@ class CacheStorage {
       _logger.warning('未登录状态下拒绝写入成绩缓存');
       return;
     }
-    final path = account != null ? localGradesFileFor(account) : localGradesFile;
+    final path = account != null
+        ? localGradesFileFor(account)
+        : localGradesFile;
     _storeAcademicCache(path, grades);
     _logger.debug('写入成绩缓存: $path  (${grades.length} 门)');
   }
@@ -847,7 +889,8 @@ class CacheStorage {
       if (row is! Map) continue;
       final code = (row['cjlrxq']?.toString() ?? '').trim();
       final parts = code.split('-');
-      if (parts.length == 3 && parts.every((part) => digitsOnly.hasMatch(part))) {
+      if (parts.length == 3 &&
+          parts.every((part) => digitsOnly.hasMatch(part))) {
         codes.add(code);
       }
     }
@@ -888,10 +931,8 @@ class CacheStorage {
   static (
     List<Map<String, dynamic>> newCourses,
     List<Map<String, dynamic>> changedCourses,
-  ) diffGrades(
-    Map<String, dynamic> oldGrades,
-    Map<String, dynamic> newGrades,
-  ) {
+  )
+  diffGrades(Map<String, dynamic> oldGrades, Map<String, dynamic> newGrades) {
     final newCourses = <Map<String, dynamic>>[];
     final changedCourses = <Map<String, dynamic>>[];
 
@@ -903,9 +944,7 @@ class CacheStorage {
 
       if (!oldGrades.containsKey(kth)) {
         newCourses.add(course);
-        _logger.info(
-          '[Diff] 新增课程: ${course['kcname'] ?? '未知'} (kth=$kth)',
-        );
+        _logger.info('[Diff] 新增课程: ${course['kcname'] ?? '未知'} (kth=$kth)');
         continue;
       }
 
@@ -1009,14 +1048,14 @@ class CacheStorage {
   static const Duration rankSemestersCacheTtl = Duration(hours: 24);
 
   /// 加载指定账号（默认当前账号）缓存的官方排名学期列表。
-  static ({List<String> semesters, DateTime fetchedAt, bool isFresh})? loadRankSemesters({
-    String? account,
-    DateTime? now,
-  }) {
+  static ({List<String> semesters, DateTime fetchedAt, bool isFresh})?
+  loadRankSemesters({String? account, DateTime? now}) {
     if (!_canAccessAccountCache(account)) {
       return null;
     }
-    final path = account != null ? rankSemestersFileFor(account) : rankSemestersFile;
+    final path = account != null
+        ? rankSemestersFileFor(account)
+        : rankSemestersFile;
     final raw = readTextWithRecovery(
       path,
       validator: (text) => _isValidAcademicRaw(path, text),
@@ -1029,10 +1068,13 @@ class CacheStorage {
       if (rawList is! List) return null;
       final semesters = <String>{
         for (final item in rawList)
-          if (item != null && item.toString().trim().isNotEmpty) item.toString().trim(),
+          if (item != null && item.toString().trim().isNotEmpty)
+            item.toString().trim(),
       }.toList();
       if (semesters.isEmpty) return null;
-      final fetchedAt = DateTime.tryParse(decoded['fetched_at']?.toString() ?? '')?.toUtc();
+      final fetchedAt = DateTime.tryParse(
+        decoded['fetched_at']?.toString() ?? '',
+      )?.toUtc();
       if (fetchedAt == null) return null;
       final current = (now ?? DateTime.now()).toUtc();
       final age = current.difference(fetchedAt);
@@ -1058,7 +1100,9 @@ class CacheStorage {
         if (s.trim().isNotEmpty) s.trim(),
     }.toList();
     if (cleaned.isEmpty) return;
-    final path = account != null ? rankSemestersFileFor(account) : rankSemestersFile;
+    final path = account != null
+        ? rankSemestersFileFor(account)
+        : rankSemestersFile;
     _storeAcademicCache(path, <String, dynamic>{
       'semesters': cleaned,
       'fetched_at': (fetchedAt ?? DateTime.now()).toUtc().toIso8601String(),
@@ -1068,7 +1112,9 @@ class CacheStorage {
   /// 清除指定账号的官方排名学期缓存。
   static void clearRankSemestersCache({String? account}) {
     if (!_canAccessAccountCache(account)) return;
-    final path = account != null ? rankSemestersFileFor(account) : rankSemestersFile;
+    final path = account != null
+        ? rankSemestersFileFor(account)
+        : rankSemestersFile;
     _deleteFileAndBackups('rank_semesters.json', path, <String>[], <String>[]);
   }
 
@@ -1093,7 +1139,9 @@ class CacheStorage {
       _logger.warning('未登录状态下拒绝写入最近变更缓存');
       return;
     }
-    final path = account != null ? recentChangeFileFor(account) : recentChangeFile;
+    final path = account != null
+        ? recentChangeFileFor(account)
+        : recentChangeFile;
     final payload = <String, dynamic>{
       ...?extra,
       'title': title,
@@ -1108,7 +1156,9 @@ class CacheStorage {
     if (!_canAccessAccountCache(account)) {
       return null;
     }
-    final path = account != null ? recentChangeFileFor(account) : recentChangeFile;
+    final path = account != null
+        ? recentChangeFileFor(account)
+        : recentChangeFile;
     final raw = readTextWithRecovery(path, validator: _isJsonMap);
     if (raw == null) return null;
     try {
@@ -1125,7 +1175,9 @@ class CacheStorage {
 
   /// 清除最近一次变更摘要。
   static void clearRecentChange({String? account}) {
-    final path = account != null ? recentChangeFileFor(account) : recentChangeFile;
+    final path = account != null
+        ? recentChangeFileFor(account)
+        : recentChangeFile;
     final file = File(path);
     try {
       if (file.existsSync()) {

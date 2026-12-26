@@ -9,6 +9,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:dio/dio.dart';
 
 import '../core/logger/app_logger.dart';
+import '../core/service/feature_gate_service.dart';
 import '../providers/grades_provider.dart';
 import '../views/scheme/scheme_core.dart';
 import 'auth/cas_login.dart';
@@ -28,6 +29,8 @@ import 'service/new_background_tasks.dart';
 import 'service/notification_scheduler.dart';
 import 'service/notification_service.dart';
 import 'service/rank_service.dart';
+import 'service/timetable/exam_schedule_service.dart';
+import 'service/timetable/holiday_calendar_service.dart';
 import 'storage/cache_storage.dart';
 import 'storage/feature_gates_storage.dart';
 import 'storage/flags_storage.dart';
@@ -185,6 +188,9 @@ class LocalBackend {
       (_) => unawaited(_refreshRemoteGatesOnce()),
     );
     _log.info('远程功能开关拉取循环已启动（每小时一次）');
+
+    // 若构建时配置了节假日远端地址，启动后异步拉取一次并写入本地缓存。
+    unawaited(HolidayCalendarService.instance.refresh());
   }
 
   /// 停止进程内后端并释放资源
@@ -261,11 +267,24 @@ class LocalBackend {
       final result = await RemoteGatesStorage.refresh();
       if (result['applied'] == true) {
         _log.info('远程功能开关已应用：rev=${result['rev']}');
+        _syncFeatureGateDependents();
         unawaited(NewMonitorScheduler.instance.reschedule());
       }
     } catch (e) {
       _log.warning('远程功能开关拉取失败: $e');
     }
+  }
+
+  /// 将本地/远程开关变化立即同步给前端监听者与考试日程服务。
+  void _syncFeatureGateDependents() {
+    try {
+      FeatureGateService.instance.applyLocal(
+        FeatureGatesStorage.effectiveGates(),
+      );
+    } catch (_) {}
+    try {
+      ExamScheduleService.instance.onFlagsChanged();
+    } catch (_) {}
   }
 
   // ---------- 门控与开发者鉴权 ----------
@@ -1302,6 +1321,7 @@ class LocalBackend {
     });
     final saved = FeatureGatesStorage.saveGates(current);
     _log.info('本地业务功能开关已更新: ${gates.keys.toList()}');
+    _syncFeatureGateDependents();
     try {
       await NewMonitorScheduler.instance.reschedule();
     } catch (e) {
@@ -1335,6 +1355,7 @@ class LocalBackend {
       final current = FeatureGatesStorage.loadGates();
       current.addAll(gates);
       final saved = FeatureGatesStorage.saveGates(current);
+      _syncFeatureGateDependents();
       unawaited(NewMonitorScheduler.instance.reschedule());
       return <String, dynamic>{'success': true, 'gates': saved};
     }
@@ -1346,6 +1367,7 @@ class LocalBackend {
     }
     _rejectLockedGates(<String>[id]);
     final saved = FeatureGatesStorage.setGate(id, value);
+    _syncFeatureGateDependents();
     unawaited(NewMonitorScheduler.instance.reschedule());
     return <String, dynamic>{'success': true, 'gates': saved};
   }
@@ -1503,6 +1525,8 @@ class LocalBackend {
     }
 
     RemoteGatesStorage.saveRemote(rev, publishedGates);
+    _syncFeatureGateDependents();
+    unawaited(NewMonitorScheduler.instance.reschedule());
     return <String, dynamic>{
       'success': true,
       'rev': rev,
@@ -2039,18 +2063,7 @@ class LocalBackend {
         };
       }
       final rawList = result['data'];
-      final newDict = <String, dynamic>{};
-      if (rawList is List) {
-        for (final item in rawList) {
-          if (item is Map) {
-            final course = item.map((k, v) => MapEntry(k.toString(), v));
-            final kth = course['kth']?.toString() ?? '';
-            if (kth.isNotEmpty) {
-              newDict[kth] = course;
-            }
-          }
-        }
-      }
+      final newDict = GradeService.indexByKth(rawList as List);
 
       if (oldGrades == null) {
         _log.warning('[手动查询] 本地JSON损坏且无法修复，跳过成绩对比通知');

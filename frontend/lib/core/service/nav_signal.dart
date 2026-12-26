@@ -44,7 +44,7 @@ void requestAcademicPlanningTab(String tab) {
 
 /// 日程深链跳转目标（来自桌面小组件或本地/系统通知点击）。
 class ScheduleDeepLinkTarget {
-  /// 'timetable' | 'course' | 'lecture' | 'activity' | 'custom'
+  /// 'timetable' | 'exam'（id 为学期） | 'course' | 'lecture' | 'activity' | 'custom'
   final String route;
   final String? id;
   final String? dateIso;

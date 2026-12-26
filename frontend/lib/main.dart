@@ -13,6 +13,7 @@ import 'backend/service/new_background_tasks.dart';
 import 'backend/service/notification_service.dart';
 import 'backend/service/schedule/schedule_coordinator.dart';
 import 'backend/service/schedule/schedule_widget_bridge.dart';
+import 'backend/service/timetable/exam_schedule_service.dart';
 import 'backend/storage/cache_storage.dart';
 import 'backend/storage/remote_gates_storage.dart';
 import 'backend/storage/settings_storage.dart';
@@ -23,6 +24,8 @@ import 'core/service/backend_service.dart';
 import 'core/service/feature_gate_service.dart';
 import 'core/service/foreground_lifecycle_coordinator.dart';
 import 'core/service/ios_platform_service.dart';
+import 'core/service/ui_prefs_service.dart';
+import 'widgets/ios_preview_notice.dart';
 import 'core/service/nav_signal.dart';
 import 'backend/auth/auth_auto_refresh.dart';
 import 'backend/auth/unified_auth_service.dart';
@@ -37,6 +40,7 @@ import 'views/disabled/disabled_page.dart';
 import 'views/disabled/developer_notice_page.dart';
 import 'views/notice/broadcast_toast.dart';
 import 'core/service/update_service.dart';
+import 'widgets/exam_failure_toast_listener.dart';
 import 'widgets/toast_host.dart';
 import 'widgets/window_controls.dart';
 
@@ -62,7 +66,10 @@ Future<void> androidBackgroundMain() async {
 
     // 无头后台检测前同步远端功能遥测开关，确保 Flag-1090/1091/1092/1053 实时生效
     try {
-      await RemoteGatesStorage.refresh();
+      final gateResult = await RemoteGatesStorage.refresh();
+      if (gateResult['applied'] == true) {
+        ExamScheduleService.instance.onFlagsChanged();
+      }
     } catch (e) {
       log.warning('后台同步远端功能开关失败（沿用本地缓存）: $e');
     }
@@ -115,6 +122,7 @@ void main(List<String> args) async {
   // iOS 端需先解析沙盒目录与 Keychain 镜像，再进行主题、日志与后端初始化。
   if (Platform.isIOS) {
     await IosPlatformService.instance.init();
+    await UiPrefsService.ensureLoaded();
   }
 
   // 主题在启动阶段先从本机偏好恢复，避免首帧显示默认蓝色后再跳变。
@@ -462,6 +470,8 @@ Future<_InitialWindowSize> _resolveInitialWindowSize(AppLogger log) async {
 
 /// 回到前台/冷启动的统一恢复工作：只执行一次日程对账与认证刷新，不额外触发强制查询。
 Future<void> _onAppResumed(AppLogger log, {required String scene}) async {
+  // 后台无头 Isolate 可能已更新考试缓存，切回前台时触发课表重新读取。
+  ExamScheduleService.instance.revision.value++;
   try {
     await ScheduleCoordinator.instance.syncAll();
   } catch (e) {
@@ -565,6 +575,10 @@ class _GradeMonitorAppState extends State<GradeMonitorApp>
       );
       // 恢复前台：先补偿错过的主动刷新窗口，再按最新周期检查提醒。
       unawaited(_checkAuthRefreshAndReminder(AppLogger('main'), scene: '恢复前台'));
+      // 后台无头任务可能已写入新考试缓存，恢复前台先触发界面重读。
+      ExamScheduleService.instance.revision.value++;
+      // 恢复前台时统一判断到期的新业务（含考试日程，受节流限制）。
+      unawaited(NewMonitorScheduler.instance.triggerNow());
     }
   }
 
@@ -581,6 +595,8 @@ class _GradeMonitorAppState extends State<GradeMonitorApp>
       windowManager.hide();
     }
   }
+
+  static const _iosPreviewKey = 'ios_preview_notice_v1';
 
   @override
   Widget build(BuildContext context) {
@@ -612,6 +628,14 @@ class _GradeMonitorAppState extends State<GradeMonitorApp>
               if (notice != null && notice.kind == NoticeKind.developerNotice) {
                 return DeveloperNoticeScreen(notice: notice);
               }
+              if (Platform.isIOS && !UiPrefsService.readBoolPref(_iosPreviewKey)) {
+                return IosPreviewNotice(
+                  onAcknowledged: () {
+                    unawaited(UiPrefsService.writeBoolPref(_iosPreviewKey, true));
+                    setState(() {});
+                  },
+                );
+              }
               final compact = isCompactLayout(context);
               final topInset = MediaQuery.paddingOf(context).top;
               final toastTop = Platform.isWindows
@@ -621,7 +645,7 @@ class _GradeMonitorAppState extends State<GradeMonitorApp>
                   : 30.0;
               return Stack(
                 children: [
-                  const AppNavigation(),
+                  const ExamFailureToastListener(child: AppNavigation()),
                   Positioned(
                     top: toastTop,
                     left: compact ? 16 : null,

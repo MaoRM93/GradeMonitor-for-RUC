@@ -18,8 +18,9 @@ import '../core/service/feature_gate_service.dart';
 import '../core/service/ui_prefs_service.dart';
 import '../core/utils/semester_order.dart';
 
-/// 根据设置过滤学期列表：排除 2020 年及以前的学期，并按开关决定是否隐藏“寒/暑”空学期。
-List<Semester> visibleTimetableSemesters(List<Semester> all) {
+/// 单个学期是否允许出现在学期选择列表中：排除 2020 年及以前的学期，
+/// 并按开关决定是否隐藏“寒/暑”空学期。国际小学期名称不含“寒/暑”，不受影响。
+bool isTimetableSemesterVisible(Semester s) {
   final filterEnabled = FeatureGateService.instance.isEnabled(
     FeatureGateService.flag1116HideVacationSemesters,
   );
@@ -28,12 +29,35 @@ List<Semester> visibleTimetableSemesters(List<Semester> all) {
         AppPrefsStorage.timetableShowVacationSemesters,
         fallback: false,
       );
-  return all.where((s) {
-    final parsed = SemesterOrder.parse(s.id, fallbackText: s.name);
-    if (parsed.year >= 0 && parsed.year <= 2020) return false;
-    if (!showVacation && s.isVacationSemester) return false;
-    return true;
-  }).toList(growable: false);
+  final parsed = SemesterOrder.parse(s.id, fallbackText: s.name);
+  if (parsed.year >= 0 && parsed.year <= 2020) return false;
+  if (!showVacation && s.isVacationSemester) return false;
+  return true;
+}
+
+/// 根据设置过滤学期列表：排除 2020 年及以前的学期，并默认隐藏“寒/暑”学期。
+List<Semester> visibleTimetableSemesters(List<Semester> all) =>
+    all.where(isTimetableSemesterVisible).toList(growable: false);
+
+extension TimetableSemesterDates on TimetableSnapshot {
+  // 普通课程的 startTime 仅携带钟点，实际上课日期由周次和星期共同确定。
+  DateTime? get firstCourseMonday {
+    DateTime? first;
+    for (final course in courses) {
+      if (course.isCancelled) continue;
+      final weeks = course.weeks.where((w) => w > 0);
+      final week = weeks.isEmpty ? 1 : weeks.reduce((a, b) => a < b ? a : b);
+      final date = course.dateInWeek(week, weekStartDate);
+      if (date != null && (first == null || date.isBefore(first))) first = date;
+    }
+    return first == null ? null : addDays(first, 1 - first.weekday);
+  }
+
+  int get firstCourseWeek {
+    final base = weekStartDate;
+    final start = firstCourseMonday;
+    return base == null || start == null ? 1 : weekNumberForDate(start, base);
+  }
 }
 
 /// 视图模式。
@@ -42,8 +66,7 @@ enum TimetableViewMode { week, day }
 /// 计算周视图可见的星期（1..7）。
 ///
 /// [WeekendDisplay.always] 七天全显示；[WeekendDisplay.never] 只显示周一到周五；
-/// [WeekendDisplay.auto] 周六、周日分开判断：当天有课（含调停课）、有可见叠加日程，
-/// 或当天就是今天时才显示。
+/// [WeekendDisplay.auto] 周六、周日分开判断：当天有课（含调停课）或有可见叠加日程时才显示。
 List<int> visibleWeekdaysFor({
   required TimetableSnapshot snapshot,
   required int week,
@@ -63,7 +86,6 @@ List<int> visibleWeekdaysFor({
       addDays(addDays(today, -(today.weekday - 1)), (week - 1) * 7);
   bool weekendHasContent(int weekday) {
     final date = addDays(monday, weekday - 1);
-    if (sameWallDate(date, today)) return true;
     for (final c in snapshot.courses) {
       if (c.isCancelled) continue;
       if (c.explicitDate != null) {
@@ -128,6 +150,11 @@ class TimetableOverlayItem {
   final List<int> weeks;
   final DateTime? sourceStart;
   final DateTime? sourceEnd;
+  final bool hideEndTime;
+
+  /// 仅用于表格/日视图占位高度的纯布局时长，不代表真实结束时间，
+  /// 不得参与时间比较或冲突判断。
+  final int? layoutMinutes;
 
   const TimetableOverlayItem({
     required this.id,
@@ -140,9 +167,16 @@ class TimetableOverlayItem {
     this.weeks = const <int>[],
     this.sourceStart,
     this.sourceEnd,
+    this.hideEndTime = false,
+    this.layoutMinutes,
   });
 
   bool get isCustom => kind == 'custom';
+
+  /// 仅用于布局定位的占位结束时间；无布局时长时退回真实 end。
+  DateTime get layoutEnd => layoutMinutes != null
+      ? start.add(Duration(minutes: layoutMinutes!))
+      : end;
 
   IcsOverlayEvent toIcs() => IcsOverlayEvent(
         uid: id,
@@ -196,13 +230,17 @@ class TimetableState {
   final bool refreshing;
   final bool loadingSemesters;
   final String? error;
+  // 排课仍用教务原始周次，展示从首次实际开课起算，跳过第 0 周。
   final int selectedWeek;
+  int get displayWeek {
+    final relative = selectedWeek - (snapshot?.firstCourseWeek ?? 1);
+    return relative >= 0 ? relative + 1 : relative;
+  }
   final int todayRequestId;
   final TimetableViewMode viewMode;
   final WeekendDisplay weekendDisplay;
   final bool showNonCurrentWeek;
   final bool showLectures;
-  final bool showCustom;
   final bool needsReview;
   final DateTime? lastRefreshAt;
   final List<CustomScheduleItem> customItems;
@@ -224,7 +262,6 @@ class TimetableState {
     this.weekendDisplay = WeekendDisplay.auto,
     this.showNonCurrentWeek = false,
     this.showLectures = true,
-    this.showCustom = true,
     this.needsReview = false,
     this.lastRefreshAt,
     this.customItems = const <CustomScheduleItem>[],
@@ -241,8 +278,9 @@ class TimetableState {
   List<TimetableOverlayItem> overlaysOn(DateTime date) {
     final d = wallDate(date);
     bool matches(TimetableOverlayItem o) {
-      if (o.isCustom && !showCustom) return false;
-      if (!o.isCustom && !showLectures) return false;
+      if (o.kind != 'exam' && !o.isCustom && !showLectures) {
+        return false;
+      }
       final sd = wallDate(o.start);
       final ed = wallDate(o.end);
       return !d.isBefore(sd) && !d.isAfter(ed);
@@ -268,7 +306,6 @@ class TimetableState {
     WeekendDisplay? weekendDisplay,
     bool? showNonCurrentWeek,
     bool? showLectures,
-    bool? showCustom,
     bool? needsReview,
     DateTime? lastRefreshAt,
     List<CustomScheduleItem>? customItems,
@@ -289,7 +326,6 @@ class TimetableState {
       weekendDisplay: weekendDisplay ?? this.weekendDisplay,
       showNonCurrentWeek: showNonCurrentWeek ?? this.showNonCurrentWeek,
       showLectures: showLectures ?? this.showLectures,
-      showCustom: showCustom ?? this.showCustom,
       needsReview: needsReview ?? this.needsReview,
       lastRefreshAt: lastRefreshAt ?? this.lastRefreshAt,
       customItems: customItems ?? this.customItems,
@@ -407,6 +443,7 @@ class TimetableController extends StateNotifier<TimetableState> {
       );
       return;
     }
+    _loadStarts(user);
     final semesters = _mergeSemesters(storage.loadSemesters(user), user);
     final cachedIds = storage.cachedSemesterIds(user);
     String? selected = state.account == user ? state.selectedSemesterId : null;
@@ -416,7 +453,15 @@ class TimetableController extends StateNotifier<TimetableState> {
       // 优先最近刷新的缓存学期。
       for (final sid in cachedIds) {
         final candidate = storage.loadEntry(user, sid);
-        if (candidate?.snapshot == null) continue;
+        final candSnap = candidate?.snapshot;
+        if (candSnap == null) continue;
+        final candSemester = Semester(
+          id: sid,
+          name: candSnap.semesterName.isNotEmpty
+              ? candSnap.semesterName
+              : sid,
+        );
+        if (!isTimetableSemesterVisible(candSemester)) continue;
         final epoch = DateTime.fromMillisecondsSinceEpoch(0);
         final candTime = candidate?.lastRefreshAt ?? epoch;
         final entryTime = entry?.lastRefreshAt ?? epoch;
@@ -425,6 +470,12 @@ class TimetableController extends StateNotifier<TimetableState> {
           selected = sid;
         }
       }
+    }
+    final today = beijingWallClock(state.clock());
+    final current = _termAt(today);
+    if (current != null && (state.account != user || state.selectedSemesterId == null)) {
+      selected = current.key;
+      entry = storage.loadEntry(user, current.key);
     }
     final snapshot = entry?.snapshot;
     final custom = storage.loadCustomItems(user);
@@ -492,18 +543,47 @@ class TimetableController extends StateNotifier<TimetableState> {
     return out;
   }
 
-  int _resolveWeek(TimetableSnapshot? snapshot) {
-    if (snapshot == null) return 1;
-    final cur = snapshot.currentWeekAt(beijingWallClock(state.clock()));
-    if (cur != null) return cur;
-    if (snapshot.weekStartDate != null) {
-      final w = weekNumberForDate(beijingWallClock(state.clock()), snapshot.weekStartDate!);
-      if (w >= 1) {
-        final maxW = snapshot.teachingWeekCount;
-        return maxW > 0 ? w.clamp(1, maxW) : w;
-      }
+  // 仅在课表缓存变化时重建，翻周不反复读取各学期的磁盘文件。
+  final _starts = <String, DateTime>{};
+
+  void _loadStarts(String account) {
+    _starts.clear();
+    for (final id in storage.cachedSemesterIds(account)) {
+      final snap = storage.loadEntry(account, id)?.snapshot;
+      if (snap == null || snap.weekStartDate == null) continue;
+      final term = Semester(id: id, name: snap.semesterName);
+      if (term.isVacationSemester || !isTimetableSemesterVisible(term)) continue;
+      final start = snap.firstCourseMonday;
+      if (start != null) _starts[id] = start;
     }
-    return 1;
+  }
+
+  MapEntry<String, DateTime>? _termAt(DateTime day) {
+    MapEntry<String, DateTime>? latest;
+    for (final term in _starts.entries) {
+      if (term.value.isAfter(day)) continue;
+      if (latest == null || term.value.isAfter(latest.value)) latest = term;
+    }
+    return latest;
+  }
+
+  int _lastWeek(TimetableSnapshot snap) {
+    final base = snap.weekStartDate;
+    if (base == null) return 52;
+    final start = _starts[snap.semesterId] ?? base;
+    final next = _starts.values.where((d) => d.isAfter(start)).toList()..sort();
+    if (next.isEmpty) return 52;
+    return weekNumberForDate(next.first, base) - 1;
+  }
+
+  int _resolveWeek(TimetableSnapshot? snapshot) {
+    if (snapshot?.weekStartDate == null) return 1;
+    final snap = snapshot!;
+    final week = weekNumberForDate(beijingWallClock(state.clock()), snap.weekStartDate!);
+    final first = snap.firstCourseWeek;
+    if (week < first - 2) return first;
+    final last = _lastWeek(snap);
+    return week > last ? last : week;
   }
 
   List<TimetableOverlayItem> _expandCustomItems(
@@ -558,6 +638,7 @@ class TimetableController extends StateNotifier<TimetableState> {
   /// 选择学期：读离线缓存，不请求网络。
   void selectSemester(String semesterId) {
     if (semesterId.isEmpty) return;
+    _loadStarts(state.account);
     final entry = storage.loadEntry(state.account, semesterId);
     final snapshot = entry?.snapshot;
     state = state.copyWith(
@@ -630,6 +711,7 @@ class TimetableController extends StateNotifier<TimetableState> {
         monitoring: FeatureGatesStorage.gateEnabled('Flag-1104'),
       );
       storage.saveEntry(user, selected, entry);
+      _loadStarts(user);
       if (user != state.account) {
         state = state.copyWith(refreshing: false);
         return;
@@ -673,14 +755,14 @@ class TimetableController extends StateNotifier<TimetableState> {
   String? _pickCurrentSemesterId(List<Semester> semesters, DateTime utcNow) {
     if (semesters.isEmpty) return null;
     final filtered = visibleTimetableSemesters(semesters);
-    final pool = filtered.isNotEmpty ? filtered : semesters;
+    if (filtered.isEmpty) return null;
     final candidates = _defaultSemesterCandidatesForDate(utcNow);
     for (final c in candidates) {
-      for (final s in pool) {
+      for (final s in filtered) {
         if (s.id == c) return s.id;
       }
     }
-    return pool.first.id;
+    return filtered.first.id;
   }
 
   int _semesterOrderKey(String id) => SemesterOrder.orderKey(id);
@@ -768,14 +850,58 @@ class TimetableController extends StateNotifier<TimetableState> {
     return null;
   }
 
-  int get _maxWeek {
-    final count = state.snapshot?.teachingWeekCount ?? 0;
-    return count > 0 ? count : 52;
+  void selectWeek(int week) {
+    final snap = state.snapshot;
+    final target = snap?.mondayOfWeek(week);
+    if (snap == null || target == null) {
+      state = state.copyWith(selectedWeek: week.clamp(1, 52));
+      return;
+    }
+    final last = _lastWeek(snap);
+    if (week > last) {
+      final next = _termAt(target);
+      if (next != null && next.key != snap.semesterId &&
+          next.value.isAfter(snap.firstCourseMonday ?? snap.weekStartDate!)) {
+        selectSemester(next.key);
+        final base = state.snapshot?.weekStartDate;
+        if (base != null) {
+          state = state.copyWith(selectedWeek: weekNumberForDate(target, base));
+        }
+        return;
+      }
+    }
+    state = state.copyWith(selectedWeek: week > last ? last : week);
   }
 
-  void selectWeek(int week) {
-    final w = week < 1 ? 1 : (week > _maxWeek ? _maxWeek : week);
-    state = state.copyWith(selectedWeek: w);
+  void selectExamDate(DateTime date, String? semesterId) {
+    final candidates = <String>{
+      if (semesterId != null && semesterId.isNotEmpty) semesterId,
+      if (state.snapshot != null) state.snapshot!.semesterId,
+      ...storage.cachedSemesterIds(state.account),
+    };
+    String? chosen;
+    int? chosenWeek;
+    for (final id in candidates) {
+      final snap = state.snapshot?.semesterId == id
+          ? state.snapshot
+          : storage.loadEntry(state.account, id)?.snapshot;
+      final start = snap?.weekStartDate;
+      if (snap == null || start == null ||
+          !isTimetableSemesterVisible(Semester(id: id, name: snap.semesterName))) continue;
+      final week = weekNumberForDate(date, start);
+      chosen ??= id;
+      chosenWeek ??= week;
+      // 上学期批次的缓考可安排在新学期正式开课前。
+      final relative = week - snap.firstCourseWeek;
+      if (relative == -1 || relative == -2) {
+        chosen = id;
+        chosenWeek = week;
+        break;
+      }
+    }
+    if (chosen == null || chosenWeek == null) return;
+    if (state.snapshot?.semesterId != chosen) selectSemester(chosen);
+    selectWeek(chosenWeek);
   }
 
   void previousWeek() => selectWeek(state.selectedWeek - 1);
@@ -785,6 +911,18 @@ class TimetableController extends StateNotifier<TimetableState> {
     final nowWall = beijingWallClock(state.clock());
     final nextRequestId = state.todayRequestId + 1;
     final currentSnap = state.snapshot;
+    if (state.account.isNotEmpty) {
+      _loadStarts(state.account);
+      final term = _termAt(nowWall);
+      if (term != null) {
+        if (term.key != state.selectedSemesterId) selectSemester(term.key);
+        state = state.copyWith(
+          selectedWeek: _resolveWeek(state.snapshot),
+          todayRequestId: nextRequestId,
+        );
+        return;
+      }
+    }
 
     // 若当前学期周历包含今天，直接跳回今天所在周与日；否则尝试切回包含今天的已缓存学期。
     if (currentSnap != null && currentSnap.currentWeekAt(nowWall) != null) {
@@ -878,10 +1016,6 @@ class TimetableController extends StateNotifier<TimetableState> {
     state = state.copyWith(showLectures: v);
     _writePref(prefShowLectures, v ? 'true' : 'false');
     refreshOverlays();
-  }
-
-  void toggleCustom() {
-    state = state.copyWith(showCustom: !state.showCustom);
   }
 
   // ---------------- 自定义日程 ----------------

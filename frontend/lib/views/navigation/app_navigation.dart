@@ -196,6 +196,12 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     FeatureGateService.instance.states.addListener(_onFeatureGatesChanged);
     OobeTestController.instance.addListener(_resumeDeferredEvents);
     _restoreLastDestination();
+    // 冷启动时通知可能早于导航监听器到达，优先展示首页课表。
+    if (scheduleDeepLinkSignal.value?.route == 'exam' &&
+        navRequest.value == AppNavTarget.dashboard) {
+      _currentDest = NavDestination.dashboard;
+      navRequest.value = null;
+    }
     // 首帧渲染后再检查欢迎页，确保 context 可用
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _onAuthDeepLink();

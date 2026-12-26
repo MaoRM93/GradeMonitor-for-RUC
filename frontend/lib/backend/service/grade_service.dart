@@ -5,10 +5,13 @@
 /// 并在遇到服务端会话失效（HTTP 401 / `security.httpstatu.401.1006`）时强制重登重试一次。
 library;
 
+import 'dart:convert';
+
 import 'package:grademonitor/core/logger/app_logger.dart';
 import 'package:grademonitor/core/utils/semester_order.dart';
 
 import '../auth/login_manager.dart';
+import '../utils/grade_record.dart';
 import '../utils/http_session.dart';
 
 final AppLogger _logger = AppLogger('backend.service.grade_service');
@@ -88,12 +91,23 @@ class GradeService {
   static Map<String, dynamic> indexByKth(Iterable<dynamic> courses) {
     final gradesDict = <String, dynamic>{};
     for (final item in courses) {
-      if (item is! Map) continue;
+      if (item is! Map || isGradePlaceholder(item)) continue;
       final course = Map<String, dynamic>.from(item);
-      final kth = course['kth']?.toString();
-      if (kth != null && kth.isNotEmpty) {
-        gradesDict[kth] = course;
+      final kth = course['kth']?.toString().trim() ?? '';
+      String term(Map row) => ['jczy013id', 'cjlrxq', 'xnxq']
+          .map((key) => row[key]?.toString().trim() ?? '')
+          .firstWhere((value) => value.isNotEmpty, orElse: () => '');
+      final semester = term(course);
+      var key = kth;
+      if (kth.isEmpty) {
+        // 老成绩可能缺课堂号。成绩变更时保持缓存键稳定。
+        key =
+            'legacy:${jsonEncode([semester, course['jczy010id'], course['kcbh'], course['kcname'], course['id']])}';
+      } else if (gradesDict.containsKey(kth) &&
+          term(gradesDict[kth]) != semester) {
+        key = 'term:${jsonEncode([kth, semester])}';
       }
+      gradesDict[key] = course;
     }
     return gradesDict;
   }
@@ -143,6 +157,9 @@ class GradeService {
     });
 
     final allCourses = <Map<String, dynamic>>[];
+    final seenPages = <String>{};
+    int? totalPages;
+    int? totalCount;
     var pageIndex = 1;
     const pageSize = defaultPageSize;
 
@@ -191,34 +208,62 @@ class GradeService {
         throw Exception('成绩查询失败，错误码 ${respJson["errorCode"]}');
       }
       final rawPageData = respJson['data'];
-      if (rawPageData is! List || rawPageData.isEmpty) {
+      final page = respJson['page'];
+      int? metadata(String key) =>
+          _parseInt(respJson[key] ?? (page is Map ? page[key] : null));
+      totalPages ??= metadata('totalPages');
+      totalCount ??= metadata('totalCount') ?? metadata('total');
+      if (rawPageData is! List || rawPageData.any((row) => row is! Map)) {
+        throw const FormatException('成绩分页格式异常');
+      }
+      if (rawPageData.isEmpty) {
+        if ((totalPages ?? 0) >= pageIndex ||
+            (totalCount ?? 0) > allCourses.length) {
+          throw const FormatException('成绩分页提前结束');
+        }
         break;
       }
-
-      for (final item in rawPageData) {
-        if (item is Map) {
-          allCourses.add(Map<String, dynamic>.from(item));
+      if (!seenPages.add(jsonEncode(rawPageData))) {
+        // 无总数的教务响应可能在越界时重放已有页。保留已读成绩，
+        // 不重复计入。明确还有未读数据时则拒绝用残缺结果覆盖缓存。
+        if ((totalPages ?? 0) >= pageIndex ||
+            (totalCount ?? 0) > allCourses.length) {
+          throw const FormatException('成绩分页重复');
         }
+        _logger.debug('Grade pagination stopped at repeated page $pageIndex');
+        break;
+      }
+      for (final item in rawPageData) {
+        allCourses.add(Map<String, dynamic>.from(item as Map));
       }
       _logger.debug(
         'Page $pageIndex: ${rawPageData.length} courses '
         '(total: ${allCourses.length})',
       );
 
-      // 检查是否还有下一页
-      final totalPages = _parseInt(respJson['totalPages']);
-      if (totalPages != null && totalPages > 0 && pageIndex >= totalPages) {
-        break;
+      // 网关可能限制实际页长，不能用请求的 200 条覆盖服务端分页信息。
+      if (totalPages != null && totalPages > 0) {
+        if (pageIndex >= totalPages) {
+          if ((totalCount ?? 0) > allCourses.length) {
+            throw const FormatException('成绩总数与分页不符');
+          }
+          break;
+        }
+      } else if (totalCount != null && totalCount > 0) {
+        if (allCourses.length >= totalCount) break;
       }
-      if (rawPageData.length < pageSize) {
-        break;
-      }
-
+      if (pageIndex >= 200) throw const FormatException('成绩分页超出范围');
       pageIndex++;
     }
 
+    // 按原始条数核对分页后再过滤，避免服务端总数包含占位行时误报缺页。
+    final rawCount = allCourses.length;
+    allCourses.removeWhere(isGradePlaceholder);
+    if (rawCount > 0 && allCourses.isEmpty) {
+      throw const FormatException('成绩响应仅含占位记录，保留原有缓存');
+    }
     _logger.info(
-      'Grade data fetched: ${allCourses.length} courses across $pageIndex pages',
+      'Grade data fetched: ${allCourses.length} courses across ${seenPages.length} pages',
     );
     return <String, dynamic>{
       'errorCode': 'success',

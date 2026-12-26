@@ -293,7 +293,7 @@ class UnifiedAuthSnapshot {
       my.state == PlatformAuthState.authenticated ||
       v.state == PlatformAuthState.authenticated;
 
-  /// 脱敏学号，例如 2024******。
+  /// 脱敏学号，例如 20******01。
   String get maskedAccount => maskAccount(account);
 
   UnifiedAuthSnapshot copyWith({
@@ -322,12 +322,17 @@ class UnifiedAuthSnapshot {
   }
 }
 
-/// 学号脱敏：保留前 4 位，其余用 `*` 代替。
+/// 学号脱敏：遮挡中间 6 位，露出末 2 位。
 String maskAccount(String account) {
   final trimmed = account.trim();
   if (trimmed.isEmpty) return '';
-  if (trimmed.length <= 4) return trimmed;
-  return '${trimmed.substring(0, 4)}${'*' * (trimmed.length - 4)}';
+  if (trimmed.length <= 2) return trimmed;
+  final suffix = trimmed.substring(trimmed.length - 2);
+  if (trimmed.length <= 8) {
+    return '${'*' * (trimmed.length - 2)}$suffix';
+  }
+  final prefix = trimmed.substring(0, trimmed.length - 8);
+  return '$prefix******$suffix';
 }
 
 /// 认证生命周期策略（七天统一重新认证）。

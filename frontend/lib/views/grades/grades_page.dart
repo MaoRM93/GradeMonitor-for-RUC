@@ -791,9 +791,9 @@ class _GradesPageState extends ConsumerState<GradesPage> {
       final list = hideUnknown
           ? grades.where((g) => g.kcname != '未知课程').toList()
           : grades;
-      final bySemester = _semester == '全部'
+      final bySemester = semesterValue == '全部'
           ? list
-          : list.where((g) => g.xnxq == _semester).toList();
+          : list.where((g) => g.xnxq == semesterValue).toList();
       final inScope = _scopeCore
           ? bySemester
                 .where(

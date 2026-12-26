@@ -18,6 +18,7 @@ import 'package:grademonitor/core/service/ios_platform_service.dart';
 import 'package:grademonitor/core/utils/semester_order.dart';
 import 'package:path/path.dart' as p;
 
+import '../utils/grade_record.dart';
 import 'credentials_storage.dart';
 
 final AppLogger _logger = AppLogger('backend.storage.cache');
@@ -788,6 +789,28 @@ class CacheStorage {
     }
   }
 
+  // 160/161 曾把仅含学期的行存为 legacy 键。只清理这些占位行，
+  // 保留原有课程键，避免在升级时将历史成绩误报为新增。
+  static void _prepareGradeCache(
+    String path,
+    String raw,
+    Map<String, dynamic> grades,
+  ) {
+    final before = grades.length;
+    grades.removeWhere((key, row) =>
+        key.startsWith('legacy:') && row is Map && isGradePlaceholder(row));
+    if (grades.length == before) {
+      _migrateAcademicCache(path, raw, grades);
+      return;
+    }
+    try {
+      // 锁内比对原文件，避免覆盖其他查询刚写入的新成绩。
+      _storeAcademicCache(path, grades, expectedLegacy: raw);
+    } catch (_) {
+      _logger.warning('成绩占位记录已从内存移除，磁盘清理将在下次加载时重试');
+    }
+  }
+
   /// 严格加载缓存的成绩数据（对应 Python `load_local_grades()` 语义）。
   ///
   /// - 返回 `Map<String, dynamic>`：成功加载（文件不存在或未登录时返回空 Map）
@@ -810,7 +833,7 @@ class CacheStorage {
         final data = jsonDecode(cleartext);
         if (data is Map) {
           final result = Map<String, dynamic>.from(data);
-          _migrateAcademicCache(path, recovered, result);
+          _prepareGradeCache(path, recovered, result);
           return result;
         }
       } catch (e) {
@@ -836,7 +859,7 @@ class CacheStorage {
         // Only the old plaintext format supports partial recovery.
         result = raw.startsWith('GM-') ? null : _extractCourses(raw);
       }
-      if (result != null) _migrateAcademicCache(file.path, raw, result);
+      if (result != null) _prepareGradeCache(file.path, raw, result);
       return result;
     } catch (_) {
       _logger.warning('成绩缓存无法读取，本轮跳过增量对比');

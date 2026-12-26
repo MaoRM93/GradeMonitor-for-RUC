@@ -1,5 +1,7 @@
 import 'dart:io';
+import 'package:grademonitor/backend/service/timetable/holiday_calendar_service.dart';
 
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton, PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -303,6 +305,92 @@ void main() {
   });
 
   group('周视图与日视图渲染', () {
+    for (final density in TimetableDensity.values) {
+      testWidgets('$density 桌面右键菜单确认后才添加，按可见列和节次预填', (tester) async {
+        final added = <(DateTime, TimeOfDay, TimeOfDay)>[];
+        await tester.pumpWidget(MaterialApp(home: Scaffold(body: TimetableGrid(
+          snapshot: buildSnapshot(courses: const []),
+          week: 1,
+          nowWall: DateTime.utc(2026, 9, 7),
+          visibleDays: const [1, 3],
+          density: density,
+          onEmptyCellTap: (date, start, end) => added.add((date, start, end)),
+        ))));
+        final compact = density == TimetableDensity.compact;
+        final point = compact
+            ? tester.getCenter(find.byKey(const ValueKey('slot-1-600')))
+            : const Offset(600, kWeekGridColumnHeaderHeight + 150);
+        await tester.tapAt(point, kind: PointerDeviceKind.mouse);
+        await tester.pumpAndSettle();
+        expect(added, isEmpty);
+        expect(find.text('添加日程'), findsNothing);
+        for (final cancel in [true, false]) {
+          await tester.tapAt(point, kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+          await tester.pumpAndSettle();
+          expect(find.text('添加日程'), findsOneWidget);
+          expect(added, isEmpty);
+          if (cancel) {
+            await tester.tapAt(const Offset(5, 5));
+          } else {
+            await tester.tap(find.text('添加日程'));
+          }
+          await tester.pumpAndSettle();
+        }
+        expect(added.single, (
+          DateTime.utc(2026, 9, 9),
+          TimeOfDay(hour: 10, minute: compact ? 0 : 10),
+          TimeOfDay(hour: 11, minute: compact ? 30 : 55),
+        ));
+      });
+
+      testWidgets('$density 节假日角标随配置更新', (tester) async {
+        final calendar = HolidayCalendarService.instance;
+        addTearDown(calendar.resetForTest);
+        await tester.pumpWidget(MaterialApp(home: Scaffold(body: TimetableGrid(
+          snapshot: buildSnapshot(),
+          week: 1,
+          nowWall: DateTime.utc(2026, 9, 7),
+          density: density,
+        ))));
+        calendar.loadFromJsonString(
+          '{"entries":[{"date":"2026-09-07","name":"假期","type":"holiday"}]}',
+        );
+        await tester.pump();
+        expect(find.text('休'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('$density 同一天六条日程全部显示，含第五条考试', (tester) async {
+        final day = DateTime.utc(2026, 9, 7);
+        await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+            body: TimetableGrid(
+              snapshot: buildSnapshot(courses: const []),
+              week: 1,
+              nowWall: day,
+              density: density,
+              overlays: [
+                for (var i = 0; i < 6; i++)
+                  TimetableOverlayItem(
+                    id: 'item$i',
+                    title: '日程$i',
+                    kind: i == 4 ? 'exam' : 'custom',
+                    start: day.add(Duration(hours: 8 + i * 2)),
+                    end: day.add(Duration(hours: (i == 4 ? 8 : 9) + i * 2)),
+                    layoutMinutes: i == 4 ? 60 : null,
+                    hideEndTime: i == 4,
+                  ),
+              ],
+            ),
+          ),
+        ));
+        for (var i = 0; i < 6; i++) {
+          expect(find.text('日程$i'), findsOneWidget);
+        }
+        expect(tester.takeException(), isNull);
+      });
+    }
+
     testWidgets('桌面首页一屏展示整周紧凑课表', (tester) async {
       const width = 1000.0;
       const height = 340.0;
@@ -642,7 +730,7 @@ void main() {
       expect(find.text('周六实验'), findsOneWidget);
     });
 
-    testWidgets('今天在周日且无课时仍显示周日列', (tester) async {
+    testWidgets('今天在周日且无课时同样隐藏周日列', (tester) async {
       final h = TestHarness.create(
         account: 'userA',
         snapshot: buildSnapshot(courses: [
@@ -655,7 +743,7 @@ void main() {
       await h.init('userA');
       await tester.pumpWidget(wrapSection(controller: h.controller));
       await tester.pumpAndSettle();
-      expect(find.text('周日'), findsOneWidget);
+      expect(find.text('周日'), findsNothing);
       expect(find.text('周六'), findsNothing);
     });
 
@@ -843,6 +931,55 @@ void main() {
       await tester.tap(find.text('确定'));
       await tester.pumpAndSettle();
       expect(result, 'b');
+    });
+
+    testWidgets('学期选择弹窗隐藏寒暑假学期且保留国际小学期', (tester) async {
+      AppPrefsStorage.debugFilePath = p.join(
+        Directory.systemTemp.path,
+        'tt_vac_dialog_${pid}.json',
+      );
+      AppPrefsStorage.reload();
+      AppPrefsStorage.write(
+        AppPrefsStorage.timetableShowVacationSemesters,
+        false,
+      );
+      addTearDown(() {
+        AppPrefsStorage.write(
+          AppPrefsStorage.timetableShowVacationSemesters,
+          false,
+        );
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TimetableToolbar(
+              compact: true,
+              state: TimetableState(
+                selectedSemesterId: '2026-2027-1',
+                semesters: const [
+                  Semester(id: '2026-2027-1', name: '2026-2027学年秋季学期'),
+                  Semester(id: '2026-2027-w', name: '2026-2027学年寒假'),
+                  Semester(id: '2026-2027-3', name: '2026-2027学年国际小学期'),
+                  Semester(id: '2026-2027-s', name: '2026-2027学年暑假'),
+                  Semester(id: '2026-2027-2', name: '2026-2027学年春季学期'),
+                ],
+              ),
+              onSelectSemester: (_) {},
+              onPreviousWeek: () {},
+              onNextWeek: () {},
+              onToday: () {},
+              onRefresh: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byTooltip('选择学期'));
+      await tester.pumpAndSettle();
+      expect(find.text('2026-2027学年寒假'), findsNothing);
+      expect(find.text('2026-2027学年暑假'), findsNothing);
+      expect(find.text('2026-2027学年国际小学期'), findsOneWidget);
+      expect(find.text('2026-2027学年秋季学期'), findsOneWidget);
+      expect(find.text('2026-2027学年春季学期'), findsOneWidget);
     });
 
     testWidgets('选择学期默认隐藏寒暑假学期，开启设置开关后恢复显示', (tester) async {
@@ -1034,6 +1171,83 @@ void main() {
       expect(h.controller.state.selectedSemesterId, '2026-2027-1');
       expect(h.controller.state.selectedWeek, 1);
       expect(find.text('高等数学'), findsOneWidget);
+    });
+
+    test('以首门有效课所在周一为界，翻周、今天和考试通知进入新学期', () async {
+      final base = DateTime.utc(2027, 2, 15);
+      var now = DateTime.utc(2027, 2, 21, 3);
+      final h = TestHarness.create(
+        account: 'userA', snapshot: buildSnapshot(), clock: () => now,
+      );
+      addTearDown(h.dispose);
+      final next = buildSnapshot(weekStart: base, courses: [
+        makeCourse(id: 'later', weekday: 1, weeks: {3}, weekStart: base),
+        makeCourse(id: 'cancel', status: '停课', weeks: {1}, weekStart: base),
+        makeCourse(id: 'first', weekday: 4, weeks: {4, 2}, weekStart: base),
+      ]).copyWith(semesterId: '2026-2027-2', semesterName: '春季学期');
+      h.storage.saveEntry('userA', next.semesterId, TimetableCacheEntry(snapshot: next));
+      await h.init('userA');
+      final c = h.controller;
+      expect(c.state.selectedSemesterId, '2026-2027-1');
+      expect(c.state.snapshot!.mondayOfWeek(c.state.selectedWeek), base);
+      c.nextWeek();
+      expect(c.state.selectedSemesterId, next.semesterId);
+      expect(c.state.displayWeek, 1);
+      expect(c.state.snapshot!.mondayOfWeek(c.state.selectedWeek), DateTime.utc(2027, 2, 22));
+      expect(c.state.selectedWeek, 2);
+      c.previousWeek();
+      expect(c.state.displayWeek, -1);
+      c.nextWeek();
+      expect(c.state.displayWeek, 1);
+      now = DateTime.utc(2027, 2, 22, 1);
+      c.selectSemester('2026-2027-1');
+      expect(c.state.snapshot!.mondayOfWeek(c.state.selectedWeek), base);
+      c.goToday();
+      expect(c.state.selectedSemesterId, next.semesterId);
+      expect(c.state.displayWeek, 1);
+      c.selectExamDate(now, '2026-2027-1');
+      expect(c.state.selectedSemesterId, next.semesterId);
+      expect(c.state.displayWeek, 1);
+    });
+
+    testWidgets('点击考试通知可定位到教学周结束后的考试周', (tester) async {
+      final h = TestHarness.create(account: 'userA', snapshot: buildSnapshot());
+      addTearDown(h.dispose);
+      await h.init('userA');
+      CacheStorage.setActiveAccount('userA');
+      addTearDown(() => CacheStorage.setActiveAccount(null));
+      await tester.pumpWidget(wrapSection(controller: h.controller, width: 390, height: 844));
+      await tester.pumpAndSettle();
+      requestScheduleDeepLink(const ScheduleDeepLinkTarget(
+        route: 'exam', id: '2026-2027-1', dateIso: '2026-12-29',
+      ));
+      await tester.pumpAndSettle();
+      expect(h.controller.state.selectedWeek, 17);
+      h.controller.nextWeek();
+      expect(h.controller.state.selectedWeek, 18);
+      h.controller.previousWeek();
+      expect(h.controller.state.selectedWeek, 17);
+      for (final (iso, label) in [
+        ('2027-01-05', 18),
+        ('2026-09-01', -1),
+        ('2026-08-25', -2),
+      ]) {
+        requestScheduleDeepLink(ScheduleDeepLinkTarget(
+          route: 'exam', id: '2026-2027-1', dateIso: iso,
+        ));
+        await tester.pumpAndSettle();
+        expect(h.controller.state.displayWeek, label);
+        final monday = h.controller.state.snapshot!.mondayOfWeek(h.controller.state.selectedWeek)!;
+        expect(DateTime.parse('${iso}T00:00:00Z').difference(monday).inDays, 1);
+      }
+      h.controller.nextWeek();
+      expect(h.controller.state.displayWeek, -1);
+      h.controller.nextWeek();
+      expect(h.controller.state.displayWeek, 1);
+      h.controller.previousWeek();
+      expect(h.controller.state.displayWeek, -1);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('从桌面小组件深链点击自定义日程先打开查看弹层，点编辑后进入编辑框', (tester) async {

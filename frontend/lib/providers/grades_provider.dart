@@ -60,7 +60,9 @@ class GradeCourse {
       cjxm1: json['cjxm1']?.toString() ?? '',
       cjxm3: json['cjxm3']?.toString() ?? '',
       zcj: json['zcj']?.toString() ?? '',
-      xnxq: json['xnxq']?.toString() ?? '',
+      xnxq: ['xnxq', 'xnxq_name', 'jczy013id', 'cjlrxq']
+          .map((key) => json[key]?.toString().trim() ?? '')
+          .firstWhere((term) => term.isNotEmpty, orElse: () => ''),
       kcxz: json['kcxz']?.toString() ?? '',
       kclbname: json['kclbname']?.toString() ?? '',
       kcxzname: json['kcxzname']?.toString() ?? '',

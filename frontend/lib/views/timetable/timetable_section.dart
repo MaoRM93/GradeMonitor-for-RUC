@@ -12,10 +12,12 @@ import 'package:path/path.dart' as p;
 
 import '../../backend/service/activities/activity_models.dart';
 import '../../backend/service/career_lectures/career_lecture_models.dart';
+import '../../backend/service/timetable/exam_schedule_service.dart';
 import '../../backend/service/timetable/timetable.dart';
 import '../../backend/storage/app_prefs_storage.dart';
 import '../../backend/storage/cache_storage.dart';
 import '../../backend/storage/timetable_storage.dart';
+import '../../core/service/feature_gate_service.dart';
 import '../../core/service/nav_signal.dart';
 import '../../core/service/platform_info.dart';
 import '../../core/utils/meta_separator.dart';
@@ -106,10 +108,24 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
       }
       _consumeDeepLinkSignal();
     });
+    ExamScheduleService.instance.revision.addListener(_onExamRevision);
+    FeatureGateService.instance.states.addListener(_onExternalGateChanged);
+  }
+
+  void _onExamRevision() {
+    if (mounted) setState(() {});
+  }
+
+  void _onExternalGateChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    ExamScheduleService.instance.revision.removeListener(_onExamRevision);
+    FeatureGateService.instance.states.removeListener(
+      _onExternalGateChanged,
+    );
     scheduleDeepLinkSignal.removeListener(_onDeepLinkSignal);
     super.dispose();
   }
@@ -128,6 +144,8 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
     if (!mounted || widget.isFullscreen) return;
     final target = scheduleDeepLinkSignal.value;
     if (target == null) return;
+    if (target.route == 'exam' &&
+        !ref.read(timetableControllerProvider).initialized) return;
     scheduleDeepLinkSignal.value = null;
 
     final activeAccount = (CacheStorage.activeAccount ?? '').trim();
@@ -149,19 +167,25 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
 
     final controller = ref.read(timetableControllerProvider.notifier);
     final state = ref.read(timetableControllerProvider);
+    final weekStart = state.snapshot?.weekStartDate;
     int? week = target.teachingWeek;
-    if ((week == null || week <= 0) &&
-        targetDate != null &&
-        state.snapshot?.weekStartDate != null) {
-      week = weekNumberForDate(targetDate, state.snapshot!.weekStartDate!);
-    }
-    if (week != null && week > 0) {
-      controller.selectWeek(week);
+    if (target.route == 'exam' && targetDate != null) {
+      controller.selectExamDate(targetDate, target.id);
+    } else {
+      if ((week == null || week <= 0) && targetDate != null && weekStart != null) {
+        week = weekNumberForDate(targetDate, weekStart);
+      }
+      if (week != null && week > 0) controller.selectWeek(week);
     }
     if (targetDate != null) {
       setState(() => _deepLinkSelectedDate = targetDate);
     }
 
+    if (target.route == 'exam' && widget.embedded) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Scrollable.ensureVisible(context);
+      });
+    }
     final id = (target.id ?? '').trim();
     final effectiveWeek =
         (week != null && week > 0) ? week : state.selectedWeek;
@@ -217,14 +241,21 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
     }
   }
 
-  Future<void> _openCustomDialog([CustomScheduleItem? existing]) async {
+  Future<void> _openCustomDialog(
+    CustomScheduleItem? existing, {
+    DateTime? initialDate,
+    TimeOfDay? initialStart,
+    TimeOfDay? initialEnd,
+  }) async {
     final state = ref.read(timetableControllerProvider);
     final controller = ref.read(timetableControllerProvider.notifier);
     final nowWall = beijingWallClock((widget.clock ?? state.clock)());
     final result = await showCustomScheduleDialog(
       context,
       existing: existing,
-      initialDate: nowWall,
+      initialDate: initialDate ?? nowWall,
+      initialStart: initialStart,
+      initialEnd: initialEnd,
     );
     if (result == null) return;
     if (result is CustomScheduleDelete) {
@@ -239,6 +270,34 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
   Future<void> _handleActivityTap(TimetableOverlayItem item) async {
     if (widget.onActivityTap != null) {
       widget.onActivityTap!(item);
+      return;
+    }
+    if (item.kind == 'exam') {
+      final start = item.start;
+      final startText =
+          '${start.year}-${start.month.toString().padLeft(2, '0')}-${start.day.toString().padLeft(2, '0')} '
+          '${start.hour.toString().padLeft(2, '0')}:${start.minute.toString().padLeft(2, '0')}';
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(item.title),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('开始时间：$startText'),
+              if (item.location.isNotEmpty) Text('地点：${item.location}'),
+              if (item.note.isNotEmpty) Text(item.note),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      );
       return;
     }
     if (item.kind == 'lecture') {
@@ -339,6 +398,11 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(timetableControllerProvider.select((s) => s.initialized), (_, ready) {
+      if (ready && scheduleDeepLinkSignal.value?.route == 'exam') {
+        _onDeepLinkSignal();
+      }
+    });
     final state = ref.watch(timetableControllerProvider);
     final controller = ref.read(timetableControllerProvider.notifier);
     final theme = Theme.of(context);
@@ -366,6 +430,30 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
     if (fromWidget != null) {
       for (final o in fromWidget) {
         addOverlay(o);
+      }
+    }
+    final activeSnap = state.snapshot;
+    if (activeSnap != null &&
+        FeatureGateService.instance.isEnabled(
+          FeatureGateService.flag1120ExamScheduleDisplay,
+        )) {
+      for (final e in ExamScheduleService.instance.itemsForWeek(
+        activeSnap.mondayOfWeek(state.selectedWeek),
+        account: state.account,
+      )) {
+        addOverlay(TimetableOverlayItem(
+          id: 'exam-${e.contentSignature}',
+          kind: 'exam',
+          title: e.courseName,
+          // 结束时间不可信：业务数据 end 与 start 相同，布局高度单独由
+          // layoutMinutes 提供，不参与真实时间/冲突判断。
+          start: e.start,
+          end: e.start,
+          layoutMinutes: 60,
+          hideEndTime: true,
+          location: e.location,
+          note: e.teacher.isNotEmpty ? '教师：${e.teacher}' : '',
+        ));
       }
     }
     mergedOverlays.sort((a, b) => a.start.compareTo(b.start));
@@ -438,7 +526,11 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
             nowWall: nowWall,
             showNonCurrentWeek: state.showNonCurrentWeek,
             overlays: effectiveOverlays
-                .where((o) => o.isCustom ? state.showCustom : state.showLectures)
+                .where(
+                  (o) =>
+                      o.kind == 'exam' ||
+                      o.isCustom || state.showLectures,
+                )
                 .toList(growable: false),
           );
 
@@ -476,14 +568,17 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
         onSetWeekendDisplay: widget.daily ? null : controller.setWeekendDisplay,
         onToggleNonCurrent: controller.toggleNonCurrentWeek,
         onToggleLectures: controller.toggleLectures,
-        onToggleCustom: controller.toggleCustom,
       ),
     );
 
     Widget body;
     final snap = state.snapshot;
     final visibleOverlays = effectiveOverlays
-        .where((o) => o.isCustom ? state.showCustom : state.showLectures)
+        .where(
+          (o) =>
+              o.kind == 'exam' ||
+              o.isCustom || state.showLectures,
+        )
         .toList(growable: false);
     if (!state.initialized) {
       body = const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)));
@@ -501,7 +596,6 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
         nowWall: nowWall,
         scrollWithParent: widget.scrollWithParent,
         showNonCurrentWeek: state.showNonCurrentWeek,
-        showCustom: state.showCustom,
         todayRequestId: state.todayRequestId,
         overlays: visibleOverlays,
         selectedDate: _deepLinkSelectedDate,
@@ -532,6 +626,12 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
           ),
           onCustomTap: _handleCustomTap,
           onActivityTap: _handleActivityTap,
+          onEmptyCellTap: (date, start, end) => _openCustomDialog(
+            null,
+            initialDate: date,
+            initialStart: start,
+            initialEnd: end,
+          ),
         ),
       );
     } else {
@@ -546,6 +646,12 @@ class _TimetableSectionState extends ConsumerState<TimetableSection> {
         onCourseTap: (c) => showCourseDetailSheet(context, c, week: state.selectedWeek, weekStartDate: snap.weekStartDate),
         onCustomTap: _handleCustomTap,
         onActivityTap: _handleActivityTap,
+        onEmptyCellTap: (date, start, end) => _openCustomDialog(
+          null,
+          initialDate: date,
+          initialStart: start,
+          initialEnd: end,
+        ),
       );
       Widget grid = rawGrid;
       if (width < 680) {

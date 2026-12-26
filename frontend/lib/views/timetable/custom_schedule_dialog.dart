@@ -13,6 +13,8 @@ Future<Object?> showCustomScheduleDialog(
   BuildContext context, {
   CustomScheduleItem? existing,
   DateTime? initialDate,
+  TimeOfDay? initialStart,
+  TimeOfDay? initialEnd,
   String account = '',
 }) {
   return showDialog<Object?>(
@@ -20,6 +22,8 @@ Future<Object?> showCustomScheduleDialog(
     builder: (ctx) => CustomScheduleDialog(
       existing: existing,
       initialDate: initialDate ?? beijingWallClock(DateTime.now()),
+      initialStart: initialStart,
+      initialEnd: initialEnd,
     ),
   );
 }
@@ -32,8 +36,16 @@ class CustomScheduleDelete {
 class CustomScheduleDialog extends StatefulWidget {
   final CustomScheduleItem? existing;
   final DateTime initialDate;
+  final TimeOfDay? initialStart;
+  final TimeOfDay? initialEnd;
 
-  const CustomScheduleDialog({super.key, this.existing, required this.initialDate});
+  const CustomScheduleDialog({
+    super.key,
+    this.existing,
+    required this.initialDate,
+    this.initialStart,
+    this.initialEnd,
+  });
 
   @override
   State<CustomScheduleDialog> createState() => _CustomScheduleDialogState();
@@ -62,8 +74,12 @@ class _CustomScheduleDialogState extends State<CustomScheduleDialog> {
     _location = TextEditingController(text: e?.location ?? '');
     _note = TextEditingController(text: e?.note ?? '');
     _date = e != null ? wallDate(e.start) : wallDate(widget.initialDate);
-    _start = e != null ? TimeOfDay(hour: e.start.hour, minute: e.start.minute) : const TimeOfDay(hour: 9, minute: 0);
-    _end = e != null ? TimeOfDay(hour: e.end.hour, minute: e.end.minute) : const TimeOfDay(hour: 10, minute: 0);
+    _start = e != null
+        ? TimeOfDay(hour: e.start.hour, minute: e.start.minute)
+        : (widget.initialStart ?? const TimeOfDay(hour: 9, minute: 0));
+    _end = e != null
+        ? TimeOfDay(hour: e.end.hour, minute: e.end.minute)
+        : (widget.initialEnd ?? const TimeOfDay(hour: 10, minute: 0));
     _weeks = e == null ? <int>{} : e.weeks.where((w) => w >= 1 && w <= _maxWeeks).toSet();
   }
 

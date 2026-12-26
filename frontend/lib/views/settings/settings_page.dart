@@ -1232,10 +1232,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             if (_scheduleReminderEnabled) ...[
               if (Platform.isAndroid)
                 ListTile(
-                  leading: const Icon(Icons.alarm_rounded),
-                  title: const Text('系统提醒权限'),
-                  subtitle: const Text('开启系统通知和精确闹钟可减少提醒延迟'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 18),
+                  title: const Text(
+                    '通知权限',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                  ),
                   onTap: () async {
                     final message = await NotificationService()
                         .requestSchedulePermissions();
@@ -1323,38 +1324,21 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         _SectionTitle(title: '成绩与排名通知', icon: Icons.notifications_rounded),
         const SizedBox(height: 12),
         _SegmentedSettingsGroup(
-          children: ['详细', '简洁'].map((mode) {
-            return InkWell(
-              onTap: () => _onNotifyModeChanged(mode),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 12,
-                ),
-                child: Row(
-                  children: [
-                    Radio<String>(
-                      value: mode,
-                      groupValue: _notifyMode,
-                      onChanged: (value) => _onNotifyModeChanged(value ?? '详细'),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        mode == '详细' ? '完整模式：显示课程名称、成绩与位次' : '简洁模式：仅显示有成绩或位次更新',
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+          children: [
+            for (final mode in const [
+              ('详细', '完整模式', '显示课程名称、成绩与位次'),
+              ('简洁', '简洁模式', '仅显示有成绩或位次更新'),
+            ])
+              _WorkModeTile(
+                title: mode.$2,
+                subtitle: mode.$3,
+                selected: _notifyMode == mode.$1,
+                onTap: () => _onNotifyModeChanged(mode.$1),
               ),
-            );
-          }).toList(),
+          ],
         ),
-        if (isCompactLayout(context) &&
+        if (isDesktopPlatform &&
+            isCompactLayout(context) &&
             featureEnabled(FeatureGateService.flag1051SideNav)) ...[
           const SizedBox(height: 12),
           _SegmentedSettingsGroup(
@@ -3124,7 +3108,7 @@ class _UnifiedAccountSettingsState
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        _SectionTitle(title: '校园账号', icon: Icons.badge_rounded),
+        _SectionTitle(title: '账号', icon: Icons.badge_rounded),
         const SizedBox(height: 12),
         _SettingsGroup(
           padding: const EdgeInsets.all(20),

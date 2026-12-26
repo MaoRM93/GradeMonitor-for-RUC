@@ -10,6 +10,7 @@ import '../auth/unified_auth_models.dart';
 import 'activities/activity_transport.dart';
 import 'auth_reminder_service.dart';
 import 'schedule/schedule_coordinator.dart';
+import 'timetable/exam_schedule_service.dart';
 import '../storage/cache_storage.dart';
 import '../storage/credentials_storage.dart';
 import '../storage/notification_center.dart';
@@ -77,11 +78,15 @@ class AccountLifecycleService {
     NotificationScheduler.instance.cancelAll();
   }
 
-  /// 递增会话与缓存版本，并取消全部延迟通知。
+  /// 递增会话与缓存版本，并取消全部延迟通知与旧账号考试待发通知。
   void bumpSessionEpoch() {
+    final previousAccount = CacheStorage.activeAccount;
     _sessionEpoch++;
     _cacheEpoch++;
     NotificationScheduler.instance.cancelAll();
+    ExamScheduleService.instance.onAccountChanged(
+      previousAccount: previousAccount,
+    );
   }
 
   /// 校验异步任务/回调发起时捕获的上下文是否依然有效。
@@ -119,10 +124,13 @@ class AccountLifecycleService {
     required void Function() clearInMemoryCache,
     required void Function() purgeCaptchaSessions,
   }) async {
-    // 1. 立即使会话与在途任务失效，防止等待停监控期间写入或展示旧数据。
+    // 1. 立即使会话、在途任务与旧账号待发考试通知失效，防止等待停监控期间写入或展示旧数据。
     final oldAccount = CacheStorage.activeAccount;
     bumpSessionEpoch();
     CacheStorage.setActiveAccount(null);
+    ExamScheduleService.instance.onAccountChanged(
+      previousAccount: oldAccount,
+    );
     clearInMemoryCache();
     XwzxSessionCache.clear();
     TeachingAuth.reset();

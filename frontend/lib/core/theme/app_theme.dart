@@ -490,17 +490,22 @@ class AppTheme {
       surfaceContainerHighest: tones.surfaceElevated,
       secondaryContainer: tones.selectedSurface,
     );
-    final type = Typography.material2021();
-    final basicText = (dark ? type.white : type.black)
-        .merge(type.englishLike)
-        .apply(
-          fontFamily: sansFontFamily,
-          fontFamilyFallback: const [
+    final isWindows = defaultTargetPlatform == TargetPlatform.windows;
+    final activeFontFamily = isWindows ? 'Segoe UI' : sansFontFamily;
+    final activeFontFallback = isWindows
+        ? const ['Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans CJK SC']
+        : const [
             'PingFang SC',
             'Microsoft YaHei UI',
             'Microsoft YaHei',
             'Noto Sans CJK SC',
-          ],
+          ];
+    final type = Typography.material2021();
+    final basicText = (dark ? type.white : type.black)
+        .merge(type.englishLike)
+        .apply(
+          fontFamily: activeFontFamily,
+          fontFamilyFallback: activeFontFallback,
         );
     final text = basicText.copyWith(
       displayLarge: basicText.displayLarge?.copyWith(
@@ -547,13 +552,8 @@ class AppTheme {
           surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
         ),
       ),
-      fontFamily: sansFontFamily,
-      fontFamilyFallback: const [
-        'PingFang SC',
-        'Microsoft YaHei UI',
-        'Microsoft YaHei',
-        'Noto Sans CJK SC',
-      ],
+      fontFamily: activeFontFamily,
+      fontFamilyFallback: activeFontFallback,
       textTheme: text,
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {

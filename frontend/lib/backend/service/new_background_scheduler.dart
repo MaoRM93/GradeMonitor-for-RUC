@@ -34,6 +34,7 @@ class NewMonitorScheduler {
   static const List<String> taskGates = <String>[
     'Flag-1104', // 课表监控
     'Flag-1107', // 活动监控
+    'Flag-1119', // 考试日程自动检测
   ];
 
   NewTaskRunner? _runner;

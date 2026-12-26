@@ -469,6 +469,45 @@ void main() {
     expect((titleCenterY - closeCenterY).abs(), lessThanOrEqualTo(1.5));
   });
 
+  testWidgets('通知模式分行展示标题和小字说明', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          monitorProvider.overrideWith((_) => _StubMonitorNotifier()),
+          settingsProvider.overrideWith(
+            (_) => _StubSettingsNotifier(
+              AppSettings(username: '2024200029', hasPassword: true),
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: _settingsWithoutMotion(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('settings_category_notifications')));
+    await tester.pumpAndSettle();
+    for (final (title, description) in [
+      ('完整模式', '显示课程名称、成绩与位次'),
+      ('简洁模式', '仅显示有成绩或位次更新'),
+    ]) {
+      final heading = find.text(title);
+      final detail = find.text(description);
+      expect(heading, findsOneWidget);
+      expect(detail, findsOneWidget);
+      expect(tester.getTopLeft(detail).dy, greaterThan(tester.getTopLeft(heading).dy));
+      expect(tester.widget<Text>(detail).style!.fontSize!,
+          lessThan(tester.widget<Text>(heading).style!.fontSize!));
+    }
+  });
+
   testWidgets('手机窄屏 SettingsPage 反复切换模式后显示效果始终展示且版权栏左对齐', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;

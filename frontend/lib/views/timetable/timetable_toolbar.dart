@@ -29,7 +29,6 @@ class TimetableToolbar extends StatelessWidget {
   final ValueChanged<WeekendDisplay>? onSetWeekendDisplay;
   final VoidCallback? onToggleNonCurrent;
   final VoidCallback? onToggleLectures;
-  final VoidCallback? onToggleCustom;
   final bool isFullscreen;
   final bool compact;
 
@@ -48,7 +47,6 @@ class TimetableToolbar extends StatelessWidget {
     this.onSetWeekendDisplay,
     this.onToggleNonCurrent,
     this.onToggleLectures,
-    this.onToggleCustom,
     this.isFullscreen = false,
     this.compact = false,
   });
@@ -64,7 +62,7 @@ class TimetableToolbar extends StatelessWidget {
     final scheme = theme.colorScheme;
     final hasSnapshot = state.snapshot != null;
     final maxWeek = hasSnapshot ? state.snapshot!.teachingWeekCount : 0;
-    final week = state.selectedWeek;
+    final week = state.displayWeek;
     final refreshing = state.refreshing;
 
     final semesterButton = _SemesterButton(
@@ -247,7 +245,7 @@ class TimetableToolbar extends StatelessWidget {
         compactIcon(
           tooltip: '选择学期',
           icon: Icons.calendar_today_outlined,
-          onPressed: state.semesters.isEmpty
+          onPressed: visibleTimetableSemesters(state.semesters).isEmpty
               ? null
               : () => _showSemesterDialog(context, state, onSelectSemester),
         ),
@@ -273,7 +271,6 @@ class TimetableToolbar extends StatelessWidget {
         onSetWeekendDisplay: onSetWeekendDisplay,
         onToggleNonCurrent: onToggleNonCurrent,
         onToggleLectures: onToggleLectures,
-        onToggleCustom: onToggleCustom,
         onAddCustom: compact ? onAddCustom : null,
         onExportIcs: onExportIcs,
         onToggleFullscreen: onToggleFullscreen,
@@ -493,13 +490,15 @@ class TimetableToolbar extends StatelessWidget {
     TimetableState state,
     ValueChanged<String> onSelectSemester,
   ) {
-    final semesters = state.semesters;
+    final semesters = visibleTimetableSemesters(state.semesters);
     if (semesters.isEmpty) return;
     final scheme = Theme.of(context).colorScheme;
     showDialog<void>(
       context: context,
       builder: (context) {
-        var selected = state.selectedSemesterId ?? semesters.first.id;
+        var selected = semesters.any((s) => s.id == state.selectedSemesterId)
+            ? state.selectedSemesterId!
+            : semesters.first.id;
         return StatefulBuilder(
           builder: (context, setState) => AlertDialog(
             backgroundColor: scheme.surfaceContainerHighest,
@@ -567,10 +566,10 @@ class _SemesterButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final semesters = state.semesters;
+    final semesters = visibleTimetableSemesters(state.semesters);
     final selected = semesters.firstWhere(
       (s) => s.id == state.selectedSemesterId,
-      orElse: () => Semester(id: '', name: '选择学期'),
+      orElse: () => const Semester(id: '', name: '选择学期'),
     );
     if (compact) {
       return IconButton(
@@ -649,7 +648,6 @@ class _ViewMenuButton extends StatelessWidget {
   final ValueChanged<WeekendDisplay>? onSetWeekendDisplay;
   final VoidCallback? onToggleNonCurrent;
   final VoidCallback? onToggleLectures;
-  final VoidCallback? onToggleCustom;
   final VoidCallback? onAddCustom;
   final VoidCallback? onExportIcs;
   final VoidCallback? onToggleFullscreen;
@@ -662,7 +660,6 @@ class _ViewMenuButton extends StatelessWidget {
     this.onSetWeekendDisplay,
     this.onToggleNonCurrent,
     this.onToggleLectures,
-    this.onToggleCustom,
     this.onAddCustom,
     this.onExportIcs,
     this.onToggleFullscreen,
@@ -748,21 +745,6 @@ class _ViewMenuButton extends StatelessWidget {
             ],
           ),
         ),
-        PopupMenuItem<String>(
-          value: 'customToggle',
-          child: Row(
-            children: [
-              Icon(Icons.event_note_rounded, size: 19, color: scheme.onSurfaceVariant),
-              const SizedBox(width: 10),
-              const Expanded(child: Text('显示自定义日程')),
-              ExpressiveSwitch(
-                value: state.showCustom,
-                height: 26,
-                onChanged: onToggleCustom == null ? null : (_) => onToggleCustom!.call(),
-              ),
-            ],
-          ),
-        ),
         const PopupMenuDivider(height: 8),
         if (onAddCustom != null)
           PopupMenuItem<String>(
@@ -839,9 +821,6 @@ class _ViewMenuButton extends StatelessWidget {
         break;
       case 'lectures':
         onToggleLectures?.call();
-        break;
-      case 'customToggle':
-        onToggleCustom?.call();
         break;
       case 'custom':
         onAddCustom?.call();

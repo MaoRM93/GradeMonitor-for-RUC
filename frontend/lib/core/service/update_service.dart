@@ -16,6 +16,7 @@ import '../logger/app_logger.dart';
 import 'android_platform_service.dart';
 import 'feature_gate_service.dart';
 import 'ios_platform_service.dart';
+import 'notification_service.dart';
 import 'platform_info.dart';
 import 'ui_prefs_service.dart';
 import 'update_verifier.dart';
@@ -1657,18 +1658,29 @@ class UpdateService {
         return;
       }
       if (disabled.value) return;
-      final current = broadcastNotices.value;
-      final same =
-          current.length == hits.length &&
-          List.generate(
-            current.length,
-            (index) =>
-                current[index].tag == hits[index].tag &&
-                current[index].body == hits[index].body,
-          ).every((value) => value);
-      if (same) return;
-      broadcastNotices.value = List<ReleaseNotice>.unmodifiable(hits);
-      _log.info('命中 ${hits.length} 条通知广播');
+      broadcastNotices.value = const [];
+      for (final notice in hits) {
+        final title = notice.title.trim().isEmpty ? '提示' : notice.title.trim();
+        final body = notice.body.trim().isEmpty ? '本次通知没有正文内容。' : notice.body.trim();
+        final status = await NotificationService().show(
+          title,
+          body,
+          kind: 'schedule',
+        );
+        if (status == NotificationDeliveryStatus.delivered ||
+            status == NotificationDeliveryStatus.disabled ||
+            status == NotificationDeliveryStatus.skipped) {
+          _dismissedBroadcastTags.add(notice.tag);
+          unawaited(
+            UiPrefsService.dismissPermanently(
+              _noticeDismissKey('broadcast', notice.tag),
+            ),
+          );
+          _log.info('已通过系统通知发送广播 ${notice.tag}: $status');
+        } else {
+          _log.warning('广播系统通知发送未完成 ${notice.tag}: $status');
+        }
+      }
     } catch (e) {
       _log.warning('广播通知检查失败（保持原状态）: $e');
     }

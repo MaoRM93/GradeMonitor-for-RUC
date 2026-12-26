@@ -3,10 +3,12 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../../backend/service/timetable/holiday_calendar_service.dart';
 import '../../backend/service/timetable/timetable_models.dart';
 import '../../backend/service/timetable/timetable_schedule.dart';
 import '../../backend/service/timetable/timetable_time.dart';
 import '../../backend/storage/timetable_storage.dart';
+import '../../core/service/platform_info.dart';
 import '../../core/theme/app_theme.dart';
 import '../../providers/timetable_provider.dart';
 import 'course_block.dart';
@@ -24,6 +26,32 @@ const double kCompactMinPxPerMinute = 0.6;
 /// 周视图密度：整页课表用 regular，首页嵌入用 compact。
 enum TimetableDensity { regular, compact }
 
+typedef TimetableCellCallback = void Function(DateTime date, TimeOfDay start, TimeOfDay end);
+
+Widget _cellGesture({
+  required BuildContext context,
+  required void Function(Offset localPosition) add,
+  Widget? child,
+}) {
+  return GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onTapUp: isDesktopPlatform ? null : (details) => add(details.localPosition),
+    onSecondaryTapUp: !isDesktopPlatform ? null : (details) async {
+      final overlay = Navigator.of(context).overlay!.context.findRenderObject() as RenderBox;
+      final anchor = overlay.globalToLocal(details.globalPosition);
+      final selected = await showMenu<bool>(
+        context: context,
+        position: RelativeRect.fromRect(anchor & Size.zero, Offset.zero & overlay.size),
+        items: const [
+          PopupMenuItem(value: true, child: Text('添加日程')),
+        ],
+      );
+      if (selected == true && context.mounted) add(details.localPosition);
+    },
+    child: child,
+  );
+}
+
 class TimetableGrid extends StatelessWidget {
   final TimetableSnapshot snapshot;
   final int week;
@@ -40,6 +68,7 @@ class TimetableGrid extends StatelessWidget {
   final void Function(TimetableCourse course)? onCourseTap;
   final void Function(CustomScheduleItem item)? onCustomTap;
   final void Function(TimetableOverlayItem item)? onActivityTap;
+  final TimetableCellCallback? onEmptyCellTap;
   final double? hourHeight;
   final void Function(DateTime date)? onDateTap;
   final DateTime? selectedDate;
@@ -57,6 +86,7 @@ class TimetableGrid extends StatelessWidget {
     this.onCourseTap,
     this.onCustomTap,
     this.onActivityTap,
+    this.onEmptyCellTap,
     this.hourHeight,
     this.onDateTap,
     this.selectedDate,
@@ -152,6 +182,47 @@ class TimetableGrid extends StatelessWidget {
           ),
         ));
 
+        if (onEmptyCellTap != null) {
+          children.add(Positioned.fill(
+            left: kWeekGridTimeColumnWidth,
+            child: _cellGesture(
+              context: context,
+              add: (position) {
+                final dy = position.dy;
+                if (colWidth <= 0) return;
+                final colIndex = (position.dx / colWidth)
+                    .floor()
+                    .clamp(0, days.length - 1);
+                final date = days[colIndex];
+                final minute = axis.startMinute + (dy / pxPerMinute);
+                int startMin;
+                int endMin;
+                SectionTime? hit;
+                for (final section in axis.sections) {
+                  if (minute >= section.startMinute && minute < section.endMinute) {
+                    hit = section;
+                    break;
+                  }
+                }
+                if (hit != null) {
+                  startMin = hit.startMinute;
+                  endMin = hit.endMinute;
+                } else {
+                  startMin = (minute ~/ 60) * 60;
+                  endMin = (startMin + 60).clamp(0, 24 * 60);
+                }
+                startMin = startMin.clamp(0, 24 * 60 - 1);
+                endMin = endMin.clamp(startMin + 1, 24 * 60);
+                onEmptyCellTap!(
+                  date,
+                  TimeOfDay(hour: startMin ~/ 60, minute: startMin % 60),
+                  TimeOfDay(hour: endMin ~/ 60, minute: endMin % 60),
+                );
+              },
+            ),
+          ));
+        }
+
         for (final section in axis.sections) {
           if (section.startMinute < axis.startMinute || section.endMinute > axis.endMinute) continue;
           final top = (section.startMinute - axis.startMinute) * pxPerMinute;
@@ -239,9 +310,12 @@ class TimetableGrid extends StatelessWidget {
 
           final dayOverlays = _dayOverlays(weekOverlays, date);
           var oy = 0;
-          for (final o in dayOverlays.take(4)) {
+          for (final o in dayOverlays) {
             final startMin = o.start.hour * 60 + o.start.minute;
-            final endMin = o.end.day != o.start.day ? 24 * 60 : o.end.hour * 60 + o.end.minute;
+            final layoutEnd = o.layoutEnd;
+            final endMin = layoutEnd.day != o.start.day
+                ? 24 * 60
+                : layoutEnd.hour * 60 + layoutEnd.minute;
             final top = ((startMin - axis.startMinute) * pxPerMinute).clamp(0.0, axisHeight - 28);
             final height = ((endMin - startMin).abs() * pxPerMinute).clamp(28.0, 90.0);
             final bg = scheme.secondaryContainer;
@@ -386,7 +460,10 @@ class TimetableGrid extends StatelessWidget {
       showNonCurrentWeek: showNonCurrentWeek,
     );
 
-    final header = _CompactHeader(days: days, todayIndex: todayIndex);
+    final header = ValueListenableBuilder<int>(
+      valueListenable: HolidayCalendarService.instance.revision,
+      builder: (_, _, _) => _CompactHeader(days: days, todayIndex: todayIndex),
+    );
 
     if (layout == null) {
       return Column(
@@ -430,6 +507,7 @@ class TimetableGrid extends StatelessWidget {
                   todayIndex: todayIndex,
                   nowMinutes: nowMinutes,
                   showNonCurrentWeek: showNonCurrentWeek,
+                  onEmptyCellTap: onEmptyCellTap,
                   onCourseTap: onCourseTap,
                   onCustomTap: onCustomTap,
                   onActivityTap: onActivityTap,
@@ -499,6 +577,42 @@ class TimetableGrid extends StatelessWidget {
 }
 
 
+class _HolidayBadge extends StatelessWidget {
+  final DateTime day;
+  const _HolidayBadge(this.day);
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final holiday = HolidayCalendarService.instance.primaryEntryForDate(day);
+    if (holiday == null || holiday.effectiveBadge.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Container(
+      margin: const EdgeInsets.only(left: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 0.5),
+      decoration: BoxDecoration(
+        color: holiday.type == HolidayEntryType.holiday
+            ? scheme.errorContainer
+            : scheme.tertiaryContainer,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        holiday.effectiveBadge,
+        style: theme.textTheme.labelSmall?.copyWith(
+          fontSize: 8.5,
+          height: 1.1,
+          fontWeight: FontWeight.w600,
+          color: holiday.type == HolidayEntryType.holiday
+              ? scheme.onErrorContainer
+              : scheme.onTertiaryContainer,
+        ),
+      ),
+    );
+  }
+}
+
 class _GridHeader extends StatelessWidget {
   final List<DateTime> days;
   final DateTime? today;
@@ -518,60 +632,72 @@ class _GridHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return SizedBox(
-      height: kWeekGridColumnHeaderHeight,
-      child: Row(
-        children: [
-          const SizedBox(width: kWeekGridTimeColumnWidth),
-          for (final day in days)
-            Expanded(
-              child: InkWell(
-                borderRadius: BorderRadius.circular(AppShape.cornerSmall),
-                onTap: onDateTap == null ? null : () => onDateTap!(day),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: selectedDate != null && sameWallDate(day, selectedDate!)
-                        ? scheme.secondaryContainer
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(AppShape.cornerSmall),
-                  ),
-                  margin: const EdgeInsets.symmetric(horizontal: 1, vertical: 3),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        '周${['一', '二', '三', '四', '五', '六', '日'][day.weekday - 1]}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          fontSize: 12,
-                          fontWeight: today != null && sameWallDate(day, today!)
-                              ? FontWeight.w500 : FontWeight.w400,
-                          color: today != null && sameWallDate(day, today!)
-                              ? scheme.primary
-                              : scheme.onSurface,
+    return ValueListenableBuilder<int>(
+      valueListenable: HolidayCalendarService.instance.revision,
+      builder: (context, _, _) => SizedBox(
+        height: kWeekGridColumnHeaderHeight,
+        child: Row(
+          children: [
+            const SizedBox(width: kWeekGridTimeColumnWidth),
+            for (final day in days)
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(AppShape.cornerSmall),
+                  onTap: onDateTap == null ? null : () => onDateTap!(day),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: selectedDate != null && sameWallDate(day, selectedDate!)
+                          ? scheme.secondaryContainer
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(AppShape.cornerSmall),
+                    ),
+                    margin: const EdgeInsets.symmetric(horizontal: 1, vertical: 3),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                '周${['一', '二', '三', '四', '五', '六', '日'][day.weekday - 1]}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  fontSize: 12,
+                                  fontWeight: today != null && sameWallDate(day, today!)
+                                      ? FontWeight.w500 : FontWeight.w400,
+                                  color: today != null && sameWallDate(day, today!)
+                                      ? scheme.primary
+                                      : scheme.onSurface,
+                                ),
+                              ),
+                            ),
+                            _HolidayBadge(day),
+                          ],
                         ),
-                      ),
-                      Text(
-                        '${day.month}月${day.day}日',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          fontSize: 10,
-                          fontWeight: today != null && sameWallDate(day, today!)
-                              ? FontWeight.w500
-                              : FontWeight.normal,
-                          color: today != null && sameWallDate(day, today!)
-                              ? scheme.primary.withValues(alpha: 0.9)
-                              : scheme.onSurfaceVariant,
+                        Text(
+                          '${day.month}月${day.day}日',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontSize: 10,
+                            fontWeight: today != null && sameWallDate(day, today!)
+                                ? FontWeight.w500
+                                : FontWeight.normal,
+                            color: today != null && sameWallDate(day, today!)
+                                ? scheme.primary.withValues(alpha: 0.9)
+                                : scheme.onSurfaceVariant,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -738,7 +864,10 @@ class _CompactCanvas extends StatelessWidget {
   final void Function(CustomScheduleItem item)? onCustomTap;
   final void Function(TimetableOverlayItem item)? onActivityTap;
 
+  final TimetableCellCallback? onEmptyCellTap;
+
   const _CompactCanvas({
+    this.onEmptyCellTap,
     required this.layout,
     required this.days,
     required this.week,
@@ -827,19 +956,27 @@ class _CompactCanvas extends StatelessWidget {
             ));
           } else {
             for (var day = 0; day < days.length; day++) {
+              final date = days[day];
+              final cell = DecoratedBox(
+                key: ValueKey('slot-$day-${slot.startMinute}'),
+                decoration: BoxDecoration(
+                  color: cellColor,
+                  borderRadius: BorderRadius.circular(AppShape.cornerSmall),
+                ),
+              );
               children.add(Positioned(
                 left: cellLeft(day),
                 top: y + gap / 2,
                 width: cellWidth,
                 height: slotHeight - gap,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    key: ValueKey('slot-$day-${slot.startMinute}'),
-                    decoration: BoxDecoration(
-                      color: cellColor,
-                      borderRadius: BorderRadius.circular(AppShape.cornerSmall),
-                    ),
+                child: onEmptyCellTap == null ? cell : _cellGesture(
+                  context: context,
+                  add: (_) => onEmptyCellTap!(
+                    date,
+                    TimeOfDay(hour: slot.startMinute ~/ 60, minute: slot.startMinute % 60),
+                    TimeOfDay(hour: slot.endMinute ~/ 60, minute: slot.endMinute % 60),
                   ),
+                  child: cell,
                 ),
               ));
             }
@@ -945,9 +1082,12 @@ class _CompactCanvas extends StatelessWidget {
             return !date.isBefore(sd) && !date.isAfter(ed);
           }).toList()
             ..sort((a, b) => a.start.compareTo(b.start));
-          for (final o in dayOverlays.take(4)) {
+          for (final o in dayOverlays) {
             final startMin = o.start.hour * 60 + o.start.minute;
-            final endMin = o.end.day != o.start.day ? 24 * 60 : o.end.hour * 60 + o.end.minute;
+            final layoutEnd = o.layoutEnd;
+            final endMin = layoutEnd.day != o.start.day
+                ? 24 * 60
+                : layoutEnd.hour * 60 + layoutEnd.minute;
             final top = _top(startMin);
             final height = (_top(endMin) - top).clamp(24.0, 90.0);
             final bg = scheme.secondaryContainer;
@@ -1078,15 +1218,23 @@ class _CompactHeader extends StatelessWidget {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Text(
-                        '周${['一', '二', '三', '四', '五', '六', '日'][days[i].weekday - 1]}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          fontSize: 12,
-                          fontWeight: i == todayIndex ? FontWeight.w500 : FontWeight.w400,
-                          color: i == todayIndex ? scheme.primary : scheme.onSurface,
-                        ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              '周${['一', '二', '三', '四', '五', '六', '日'][days[i].weekday - 1]}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                fontSize: 12,
+                                fontWeight: i == todayIndex ? FontWeight.w500 : FontWeight.w400,
+                                color: i == todayIndex ? scheme.primary : scheme.onSurface,
+                              ),
+                            ),
+                          ),
+                          _HolidayBadge(days[i]),
+                        ],
                       ),
                       Text(
                         '${days[i].month}月${days[i].day}日',

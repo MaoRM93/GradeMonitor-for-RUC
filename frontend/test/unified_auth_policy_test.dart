@@ -176,11 +176,13 @@ void main() {
   });
 
   group('学号脱敏', () {
-    test('保留前四位，其余用星号', () {
-      expect(maskAccount('2024000001'), '2024******');
-      expect(maskAccount(' 2024000001 '), '2024******');
-      expect(maskAccount('1234'), '1234');
-      expect(maskAccount('123'), '123');
+    test('遮挡中间六位，露出末两位', () {
+      expect(maskAccount('2024000001'), '20******01');
+      expect(maskAccount(' 2024000001 '), '20******01');
+      expect(maskAccount('12345678'), '******78');
+      expect(maskAccount('1234'), '**34');
+      expect(maskAccount('123'), '*23');
+      expect(maskAccount('12'), '12');
       expect(maskAccount(''), '');
       expect(maskAccount('   '), '');
     });
@@ -312,7 +314,7 @@ void main() {
       );
       expect(fresh.my.state, PlatformAuthState.authenticated);
       expect(fresh.needsReauth, isFalse);
-      expect(fresh.maskedAccount, '2024******');
+      expect(fresh.maskedAccount, '20******01');
       expect(fresh.my.nextReauthUtc, DateTime.utc(2026, 6, 8, 0, 0));
 
       final stale = service.snapshot(

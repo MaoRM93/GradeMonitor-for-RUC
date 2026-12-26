@@ -21,6 +21,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('请选择您要查看的方案'), findsOneWidget);
       expect(find.byType(Text), findsNWidgets(4));
+      for (final label in ['大类培养方案', '拔尖创新人才培养方案（双学位）']) {
+        final tile = tester.widget<Material>(
+          find.ancestor(of: find.text(label), matching: find.byType(Material)).first,
+        );
+        expect(tile.color, Colors.white);
+        expect(tile.borderRadius, isNotNull);
+        expect(tile.clipBehavior, Clip.antiAlias);
+      }
       await tester.tap(find.text(entry.key));
       await tester.pumpAndSettle();
       expect(await result, entry.value);

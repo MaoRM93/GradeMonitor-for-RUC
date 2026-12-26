@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
+import 'dart:convert';
 import 'dart:io';
 import 'package:timezone/timezone.dart' as tz;
 import 'dart:ui' show Color;
@@ -8,6 +10,20 @@ import '../../backend/storage/feature_gates_storage.dart';
 import '../logger/app_logger.dart';
 import 'android_platform_service.dart';
 import 'feature_gate_service.dart';
+
+/// 单次系统通知投递结果：
+/// - [delivered]：系统通知通道确认投递成功；
+/// - [failed]：投递失败（原生插件异常、未初始化、兜底失败等），可重试；
+/// - [permissionDenied]：系统通知权限未开启，用户授权后可重试；
+/// - [disabled]：通知能力已被远程开关主动下线，无需投递；
+/// - [skipped]：平台不支持、前台重复合并等明确无需投递的情形。
+enum NotificationDeliveryStatus {
+  delivered,
+  failed,
+  permissionDenied,
+  disabled,
+  skipped,
+}
 
 /// 跨平台原生通知服务（macOS UNUserNotification + Android NotificationChannel）
 ///
@@ -19,6 +35,40 @@ class NotificationService {
   static final NotificationService _instance = NotificationService._();
   factory NotificationService() => _instance;
   NotificationService._();
+
+  /// 测试专用：为 true 时禁止任何真实系统通知投递（未注入模拟通知时直接失败）。
+  static bool blockRealDelivery = false;
+
+  /// 测试专用：全局默认注入的模拟通知投递实现（不触碰原生通知通道）。
+  static Future<void> Function(String title, String message)? testShowOverride;
+
+  /// 测试专用：直接返回投递结果的模拟实现（用于验证调用方对失败/权限关闭的处理）。
+  static Future<NotificationDeliveryStatus> Function(String title, String message)?
+      testShowResultOverride;
+
+  /// 测试专用：替换底层原生插件 `show` 调用，用于在真实结果处理逻辑下模拟插件异常。
+  static Future<void> Function(
+    int id,
+    String title,
+    String? body,
+    NotificationDetails details,
+    String? payload,
+  )? testNativeShow;
+
+  /// 测试专用：绕过平台初始化状态判断，仅配合 [testNativeShow] 使用。
+  static bool testForceInitialized = false;
+
+  /// 测试专用：替换 macOS osascript 兜底投递，禁止测试进程拉起真实通知脚本。
+  static Future<bool> Function(String title, String message)?
+      testOsascriptFallback;
+
+  @visibleForTesting
+  void debugResetInitializedForTest() {
+    _initialized = false;
+    _plugin = null;
+    _lastIosBannerKey = null;
+    _lastIosBannerAt = null;
+  }
 
   static const String androidGradeChannelId = 'grademonitor_grade_updates';
   static const String androidGradeChannelName = '成绩更新';
@@ -55,11 +105,16 @@ class NotificationService {
   Future<void> handleAuthLaunch() async {
     try {
       final details = await _plugin?.getNotificationAppLaunchDetails();
-      if (details?.didNotificationLaunchApp == true &&
-          const {
-            reminderPayload,
-            ScheduleWidgetBridge.authReauthDeepLink,
-          }.contains(details?.notificationResponse?.payload)) {
+      if (details?.didNotificationLaunchApp != true) return;
+      final payload = details?.notificationResponse?.payload;
+      final isAuth = const {
+        reminderPayload,
+        ScheduleWidgetBridge.authReauthDeepLink,
+      }.contains(payload);
+      final data = payload != null && payload.startsWith('{')
+          ? jsonDecode(payload)
+          : null;
+      if (isAuth || (data is Map && data['route'] == 'exam')) {
         _onSelect(details!.notificationResponse!);
       }
     } catch (e) {
@@ -346,14 +401,26 @@ class NotificationService {
     }
   }
 
-  /// 显示原生系统通知（macOS / Android / Windows）。
-  Future<void> show(
+  /// 显示原生系统通知（macOS / Android / iOS / Windows），返回明确的投递结果。
+  Future<NotificationDeliveryStatus> show(
     String title,
     String message, {
     String? kind,
     int? notificationId,
     String? payload,
   }) async {
+    final resultOverride = testShowResultOverride;
+    if (resultOverride != null) {
+      return resultOverride(title, message);
+    }
+    final testOverride = testShowOverride;
+    if (testOverride != null) {
+      await testOverride(title, message);
+      return NotificationDeliveryStatus.delivered;
+    }
+    if (blockRealDelivery && testNativeShow == null) {
+      throw StateError('测试环境禁止发送真实系统通知：$title');
+    }
     // Flag-1053：原生系统通知可被远程静默下线（兼容前台 UI 引擎与无头后台 Isolate）。
     final notificationEnabled = FeatureGateService.instance.loaded
         ? FeatureGateService.instance.isEnabled(
@@ -364,7 +431,7 @@ class NotificationService {
           );
     if (!notificationEnabled) {
       _log.info('系统通知已被远程下线，跳过投递: $title');
-      return;
+      return NotificationDeliveryStatus.disabled;
     }
     // Windows：原生托盘气泡（schedule_widget 通道），失败时退回 PowerShell Toast。
     if (Platform.isWindows) {
@@ -374,24 +441,31 @@ class NotificationService {
         kind: kind,
         payload: payload,
       );
-      if (!delivered) {
-        await _fallbackWindowsToast(title, message);
-      }
-      return;
+      if (delivered) return NotificationDeliveryStatus.delivered;
+      final fallbackOk = await _fallbackWindowsToast(title, message);
+      return fallbackOk
+          ? NotificationDeliveryStatus.delivered
+          : NotificationDeliveryStatus.failed;
     }
     if (!Platform.isMacOS && !Platform.isAndroid && !Platform.isIOS) {
       _log.warning('当前平台跳过前端通知: $title');
-      return;
+      return NotificationDeliveryStatus.skipped;
     }
 
-    if (!_initialized) {
+    if (!_isNativeReady) {
       await init();
+    }
+
+    final permission = await _checkPermissionDenied();
+    if (permission != null) {
+      _log.info('系统通知权限未开启，跳过投递: $title');
+      return permission;
     }
 
     final isSchedule = kind == 'schedule_reminder';
 
     if (Platform.isIOS) {
-      if (_initialized && _plugin != null) {
+      if (_isNativeReady) {
         final now = DateTime.now();
         final bannerKey = '$title|$message|${kind ?? ''}';
         if (!isSchedule &&
@@ -400,7 +474,7 @@ class NotificationService {
             _lastIosBannerAt != null &&
             now.difference(_lastIosBannerAt!) < const Duration(seconds: 3)) {
           _log.info('iOS 前台重复通知已合并: $title');
-          return;
+          return NotificationDeliveryStatus.skipped;
         }
         try {
           final id = _allocateNotificationId(
@@ -408,11 +482,11 @@ class NotificationService {
             preferredId: notificationId,
           );
           final bodyText = message.trim();
-          await _plugin!.show(
-            id,
-            title,
-            bodyText.isEmpty ? null : bodyText,
-            const NotificationDetails(
+          await _invokeNativeShow(
+            id: id,
+            title: title,
+            body: bodyText.isEmpty ? null : bodyText,
+            details: const NotificationDetails(
               iOS: DarwinNotificationDetails(
                 presentAlert: true,
                 presentBanner: true,
@@ -427,17 +501,19 @@ class NotificationService {
           _lastIosBannerKey = bannerKey;
           _lastIosBannerAt = now;
           _log.info('iOS 本地通知已发送 (id=$id): $title');
+          return NotificationDeliveryStatus.delivered;
         } catch (e, stack) {
           _log.error('iOS 本地通知发送失败: $title', e, stack);
+          return _mapDeliveryError(e);
         }
       } else {
         _log.warning('iOS 通知服务未初始化，无法投递: $title');
       }
-      return;
+      return NotificationDeliveryStatus.failed;
     }
 
     if (Platform.isAndroid) {
-      if (_initialized && _plugin != null) {
+      if (_isNativeReady) {
         try {
           final id = _allocateNotificationId(
             isSchedule: isSchedule,
@@ -488,36 +564,37 @@ class NotificationService {
                   )
                 : null,
           );
-          await _plugin!.show(
-            id,
-            title,
-            bodyText.isEmpty ? null : bodyText,
-            NotificationDetails(android: androidDetails),
+          await _invokeNativeShow(
+            id: id,
+            title: title,
+            body: bodyText.isEmpty ? null : bodyText,
+            details: NotificationDetails(android: androidDetails),
             payload: payload ?? (isSchedule ? 'schedule_reminder' : 'grades'),
           );
           _log.info('Android 横幅通知已发送 (id=$id, channel=$channelId): $title');
-          return;
+          return NotificationDeliveryStatus.delivered;
         } catch (e, stack) {
           _log.error('Android 原生通知发送失败: $title', e, stack);
+          return _mapDeliveryError(e);
         }
       } else {
         _log.warning('Android 通知服务未初始化，无法投递: $title');
       }
-      return;
+      return NotificationDeliveryStatus.failed;
     }
 
     // macOS 原生通知（每次分配递增 ID，避免新通知覆盖刚弹出的通知）
-    if (_initialized && _plugin != null) {
+    if (_isNativeReady) {
       try {
         final id = _allocateNotificationId(
           isSchedule: isSchedule,
           preferredId: notificationId,
         );
-        await _plugin!.show(
-          id,
-          title,
-          message,
-          const NotificationDetails(
+        await _invokeNativeShow(
+          id: id,
+          title: title,
+          body: message,
+          details: const NotificationDetails(
             macOS: DarwinNotificationDetails(
               presentAlert: true,
               presentBanner: true,
@@ -530,15 +607,97 @@ class NotificationService {
           payload: payload ?? (isSchedule ? 'schedule_reminder' : 'grades'),
         );
         _log.info('通知已发送（原生通道）: $title');
-        return;
+        return NotificationDeliveryStatus.delivered;
       } catch (e, stack) {
+        final mapped = _mapDeliveryError(e);
+        if (mapped == NotificationDeliveryStatus.permissionDenied ||
+            testNativeShow != null) {
+          _log.error('原生通知发送失败: $title', e, stack);
+          return mapped;
+        }
         _log.error('原生通知发送失败，回退 osascript: $title', e, stack);
       }
     } else {
       _log.warning('通知服务未初始化，回退 osascript: $title');
     }
 
-    await _fallbackOsascript(title, message);
+    final fallbackOk = await _fallbackOsascript(title, message);
+    return fallbackOk
+        ? NotificationDeliveryStatus.delivered
+        : NotificationDeliveryStatus.failed;
+  }
+
+  bool get _isNativeReady =>
+      testForceInitialized || (_initialized && _plugin != null);
+
+  /// 在真正调用原生展示前检查系统通知权限，权限关闭时返回 [permissionDenied]，
+  /// 避免插件静默丢弃通知却被误判为投递成功。
+  Future<NotificationDeliveryStatus?> _checkPermissionDenied() async {
+    if (testForceInitialized) return null;
+    final plugin = _plugin;
+    if (plugin == null) return null;
+    try {
+      if (Platform.isAndroid) {
+        final android = plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+        final enabled = await android?.areNotificationsEnabled();
+        if (enabled == false) {
+          return NotificationDeliveryStatus.permissionDenied;
+        }
+      } else if (Platform.isIOS) {
+        final ios = plugin.resolvePlatformSpecificImplementation<
+          IOSFlutterLocalNotificationsPlugin
+        >();
+        final options = await ios?.checkPermissions();
+        if (options != null &&
+            !options.isAlertEnabled &&
+            !options.isEnabled) {
+          return NotificationDeliveryStatus.permissionDenied;
+        }
+      } else if (Platform.isMacOS) {
+        final macos = plugin.resolvePlatformSpecificImplementation<
+          MacOSFlutterLocalNotificationsPlugin
+        >();
+        final options = await macos?.checkPermissions();
+        if (options != null &&
+            !options.isAlertEnabled &&
+            !options.isEnabled) {
+          return NotificationDeliveryStatus.permissionDenied;
+        }
+      }
+    } catch (_) {
+      // 权限查询异常不阻塞正常投递流程，交由后续插件调用结果判定。
+    }
+    return null;
+  }
+
+  Future<void> _invokeNativeShow({
+    required int id,
+    required String title,
+    required String? body,
+    required NotificationDetails details,
+    required String? payload,
+  }) async {
+    final native = testNativeShow;
+    if (native != null) {
+      await native(id, title, body, details, payload);
+      return;
+    }
+    await _plugin!.show(id, title, body, details, payload: payload);
+  }
+
+  NotificationDeliveryStatus _mapDeliveryError(Object error) {
+    if (error is PlatformException) {
+      final text = '${error.code} ${error.message ?? ''}'.toLowerCase();
+      if (text.contains('permission') ||
+          text.contains('denied') ||
+          text.contains('not allowed') ||
+          text.contains('notifications disabled')) {
+        return NotificationDeliveryStatus.permissionDenied;
+      }
+    }
+    return NotificationDeliveryStatus.failed;
   }
 
   /// Windows：经 schedule_widget 原生通道投递托盘气泡。
@@ -581,8 +740,8 @@ class NotificationService {
       .replaceAll("'", '&apos;');
 
   /// 兜底：PowerShell + WinRT Toast（原生通道未注册时保证提醒可达）。
-  Future<void> _fallbackWindowsToast(String title, String message) async {
-    if (!Platform.isWindows) return;
+  Future<bool> _fallbackWindowsToast(String title, String message) async {
+    if (!Platform.isWindows) return false;
     try {
       final trimmedTitle = title.trim();
       final safeTitle = _escapeXml(
@@ -619,26 +778,39 @@ class NotificationService {
       ]).timeout(const Duration(seconds: 5));
       if (result.exitCode == 0) {
         _log.info('通知已发送（PowerShell Toast 兜底）: $title');
+        return true;
       } else {
         _log.warning('PowerShell Toast 兜底失败 (exit=${result.exitCode})');
+        return false;
       }
     } catch (e) {
       _log.error('PowerShell Toast 兜底失败: $title', e);
+      return false;
     }
   }
 
   /// 兜底：osascript（图标为系统占位图，但保证提醒可达）
-  Future<void> _fallbackOsascript(String title, String message) async {
+  Future<bool> _fallbackOsascript(String title, String message) async {
+    final testFallback = testOsascriptFallback;
+    if (testFallback != null) {
+      return testFallback(title, message);
+    }
     try {
       final t = title.replaceAll('"', '\\"');
       final m = message.replaceAll('"', '\\"');
-      await Process.run('osascript', [
+      final result = await Process.run('osascript', [
         '-e',
         'display notification "$m" with title "$t"',
       ]);
+      if (result.exitCode != 0) {
+        _log.warning('osascript 兜底失败 (exit=${result.exitCode})');
+        return false;
+      }
       _log.info('通知已发送（osascript 兜底）: $title');
+      return true;
     } catch (e) {
       _log.error('osascript 兜底也失败: $title', e);
+      return false;
     }
   }
 }

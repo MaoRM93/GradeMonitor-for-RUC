@@ -19,7 +19,6 @@ class TimetableDayView extends StatefulWidget {
   final bool scrollWithParent;
   final DateTime nowWall;
   final bool showNonCurrentWeek;
-  final bool showCustom;
   final int todayRequestId;
   final List<TimetableOverlayItem> overlays;
   final void Function(TimetableCourse course)? onCourseTap;
@@ -36,7 +35,6 @@ class TimetableDayView extends StatefulWidget {
     this.scrollWithParent = false,
     required this.nowWall,
     this.showNonCurrentWeek = false,
-    this.showCustom = true,
     this.todayRequestId = 0,
     this.overlays = const <TimetableOverlayItem>[],
     this.onCourseTap,
@@ -127,7 +125,6 @@ class _TimetableDayViewState extends State<TimetableDayView> {
     }).toList();
 
     final dayOverlays = widget.overlays.where((o) {
-      if (o.isCustom && !widget.showCustom) return false;
       final sd = wallDate(o.start);
       final ed = wallDate(o.end);
       return !dayDate.isBefore(sd) && !dayDate.isAfter(ed);
@@ -161,9 +158,12 @@ class _TimetableDayViewState extends State<TimetableDayView> {
       ));
     }
     for (final o in dayOverlays) {
+      final layoutEnd = o.layoutEnd;
       entries.add(_DayEntry(
         start: o.start.hour * 60 + o.start.minute,
-        end: o.end.day != o.start.day ? 24 * 60 : o.end.hour * 60 + o.end.minute,
+        end: layoutEnd.day != o.start.day
+            ? 24 * 60
+            : layoutEnd.hour * 60 + layoutEnd.minute,
         overlay: o,
         inCurrentWeek: true,
       ));
@@ -189,9 +189,15 @@ class _TimetableDayViewState extends State<TimetableDayView> {
 
     Widget entryTile(int index) {
       final entry = entries[index];
-      final isNow = isToday && nowMinutes >= entry.start && nowMinutes < entry.end;
-      final isPast = isToday && nowMinutes >= entry.end;
       final overlay = entry.overlay;
+      // 仅有开始时间的事件（如考试）不把布局占位时长当作真实结束时间。
+      final hasOnlyStartTime = overlay != null && overlay.layoutMinutes != null;
+      final isNow = !hasOnlyStartTime &&
+          isToday &&
+          nowMinutes >= entry.start &&
+          nowMinutes < entry.end;
+      final isPast =
+          !hasOnlyStartTime && isToday && nowMinutes >= entry.end;
       return Padding(
         padding: const EdgeInsets.only(bottom: 8),
         child: overlay != null
@@ -608,8 +614,10 @@ class _OverlayCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       Text(formatHm(overlay.start), style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w500, color: fg)),
-                      Icon(Icons.arrow_downward_rounded, size: 12, color: scheme.onSurfaceVariant),
-                      Text(formatHm(overlay.end), style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w500, color: fg)),
+                      if (!overlay.hideEndTime) ...[
+                        Icon(Icons.arrow_downward_rounded, size: 12, color: scheme.onSurfaceVariant),
+                        Text(formatHm(overlay.end), style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w500, color: fg)),
+                      ],
                     ],
                   ),
                 ),

@@ -24,7 +24,9 @@ import 'forwarder_service.dart';
 import 'new_background_scheduler.dart';
 import 'notification_service.dart';
 import 'schedule/schedule_coordinator.dart';
+import 'timetable/exam_schedule_service.dart';
 import 'timetable/timetable.dart';
+import '../../core/service/feature_gate_service.dart';
 
 /// 新的后台任务集合：构造时读取设置与开关，执行完自动释放网络资源。
 class NewBackgroundTasks {
@@ -37,15 +39,61 @@ class NewBackgroundTasks {
     NewMonitorScheduler.instance.setRunner(runOnce);
   }
 
+  /// 独立考试日程后台检测入口（不依赖课表页面生命周期）。
+  ///
+  /// 供统一调度器、应用恢复前台和无头后台任务调用；测试可注入临时课表缓存。
+  static Future<Duration?> runExamScheduleTask({
+    required String account,
+    required String password,
+    required DateTime nowWall,
+    TimetableStorage? timetableStorage,
+  }) async {
+    if (!FeatureGatesStorage.gateEnabled(
+      FeatureGateService.flag1119ExamScheduleDetect,
+    )) {
+      return null;
+    }
+    try {
+      final check = await ExamScheduleService.instance.runBackgroundCheck(
+        account: account,
+        password: password,
+        nowWall: nowWall,
+        timetableStorage: timetableStorage,
+      );
+      return check.nextDelay;
+    } on ExamDependencyNotInjected {
+      rethrow;
+    } catch (e) {
+      _log.warning('考试日程检测任务执行异常：${e.runtimeType}');
+      return const Duration(hours: 1);
+    }
+  }
+
   /// 执行一轮所有开启的新任务，返回距离下一轮的延时（null 表示无任务）。
   static Future<Duration?> runOnce() async {
     final settings = SettingsStorage.loadSettings();
     final account = (settings['username'] ?? '').toString().trim();
     final password = (settings['password'] ?? '').toString();
-    if (account.isEmpty || !TeachingAuth.canQuery(account, password)) {
-      return null;
-    }
+    if (account.isEmpty) return null;
     if ((settings['work_mode'] ?? 'full') == 'view') return null;
+    AccountLifecycleService.instance.syncAccountIfUnset(account);
+    // 无头后台没有账号生命周期回调兜底：检测开关关闭时立即清掉当前账号
+    // 积压的待发考试通知，避免以后重新开启时补发过期通知。
+    if (!FeatureGatesStorage.gateEnabled(
+      FeatureGateService.flag1119ExamScheduleDetect,
+    )) {
+      ExamScheduleService.instance.onFlagsChanged();
+    }
+    final nowWall = beijingWallClock(DateTime.now());
+
+    // 即使缺少可用凭据，也要按节流规则记录考试检测失败，避免每次调度重复尝试/提示。
+    if (!TeachingAuth.canQuery(account, password)) {
+      return runExamScheduleTask(
+        account: account,
+        password: password,
+        nowWall: nowWall,
+      );
+    }
 
     // 统一顺序：先尝试 120 小时主动刷新（若尚未超过 168 小时），
     // 再按最新认证周期检查 6 / 6.5 / 7 天提醒，避免旧周期提醒抢先弹出。
@@ -213,13 +261,27 @@ class NewBackgroundTasks {
       }
     }
 
+    if (isContextValid()) {
+      final examDelay = await runExamScheduleTask(
+        account: account,
+        password: password,
+        nowWall: nowWall,
+      );
+      if (examDelay != null) {
+        take(examDelay.inMinutes < 1 ? 1 : examDelay.inMinutes);
+      }
+    }
+
     if (nextMinutes == null) return null;
     final settingsNow = SettingsStorage.loadSettings();
     if ((settingsNow['username'] ?? '').toString().trim() != account)
       return null;
     if ((settingsNow['work_mode'] ?? 'full') == 'view') return null;
     if (!FeatureGatesStorage.gateEnabled('Flag-1104') &&
-        !FeatureGatesStorage.gateEnabled('Flag-1107')) {
+        !FeatureGatesStorage.gateEnabled('Flag-1107') &&
+        !FeatureGatesStorage.gateEnabled(
+          FeatureGateService.flag1119ExamScheduleDetect,
+        )) {
       return null;
     }
     return Duration(minutes: nextMinutes!);

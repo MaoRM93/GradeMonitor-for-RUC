@@ -127,6 +127,8 @@ class FeatureGateService {
   static const String flag1116HideVacationSemesters = 'Flag-1116';
   static const String flag1117CompactDayCardTime = 'Flag-1117';
   static const String flag1118MonitorDevNotice = 'Flag-1118';
+  static const String flag1119ExamScheduleDetect = 'Flag-1119';
+  static const String flag1120ExamScheduleDisplay = 'Flag-1120';
 
   static const localProgressFlags = {flag1100CareerHours, flag1101PolicyPoints};
 

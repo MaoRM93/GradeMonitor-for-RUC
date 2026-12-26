@@ -572,6 +572,8 @@ class AppTheme {
           fontSize: 19,
           fontWeight: FontWeight.w500,
           color: scheme.onSurface,
+          fontFamily: activeFontFamily,
+          fontFamilyFallback: activeFontFallback,
         ),
       ),
       cardTheme: CardThemeData(

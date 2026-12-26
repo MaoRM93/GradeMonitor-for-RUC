@@ -10,6 +10,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Work around NOMINMAX + GdiplusTypes.h on MSVC.
@@ -43,6 +44,202 @@ constexpr UINT kSaveDebounceMs = 600;
 #ifndef PBT_APMRESUMESUSPEND
 #define PBT_APMRESUMESUSPEND 0x0007
 #endif
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#define WDA_EXCLUDEFROMCAPTURE 0x00000011
+#endif
+
+// Software frosted-glass parameters. Capturing + blurring the desktop behind
+// the card (with the card excluded from capture) gives a blur that is clipped
+// cleanly to the anti-aliased rounded path, unlike DWM accent blur which always
+// paints a rectangular blur layer outside the rounded corners.
+constexpr int kBlurDownscaleLogical = 3;  // logical px per blurred sample
+constexpr int kBlurBoxRadius = 2;
+constexpr int kBlurPasses = 3;
+
+bool CaptureFrostedBackdrop(const RECT& rect, int width, int height,
+                            float dpi_scale, uint32_t surface_argb,
+                            BYTE tint_strength,
+                            std::vector<uint32_t>& out_pixels) {
+  if (width <= 0 || height <= 0) return false;
+
+  HDC screen_dc = ::GetDC(nullptr);
+  if (screen_dc == nullptr) return false;
+
+  BITMAPINFO info{};
+  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  info.bmiHeader.biWidth = width;
+  info.bmiHeader.biHeight = -height;  // top-down DIB
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  info.bmiHeader.biCompression = BI_RGB;
+
+  void* bits = nullptr;
+  HBITMAP dib = ::CreateDIBSection(screen_dc, &info, DIB_RGB_COLORS, &bits,
+                                   nullptr, 0);
+  if (dib == nullptr || bits == nullptr) {
+    if (dib != nullptr) ::DeleteObject(dib);
+    ::ReleaseDC(nullptr, screen_dc);
+    return false;
+  }
+
+  HDC mem_dc = ::CreateCompatibleDC(screen_dc);
+  if (mem_dc == nullptr) {
+    ::DeleteObject(dib);
+    ::ReleaseDC(nullptr, screen_dc);
+    return false;
+  }
+  HGDIOBJ old_bitmap = ::SelectObject(mem_dc, dib);
+  const bool blt_ok =
+      ::BitBlt(mem_dc, 0, 0, width, height, screen_dc, rect.left, rect.top,
+               SRCCOPY) != 0;
+
+  bool ok = false;
+  if (blt_ok) {
+    int cell = static_cast<int>(
+        std::lround(static_cast<float>(kBlurDownscaleLogical) * dpi_scale));
+    if (cell < 1) cell = 1;
+    const int down_w = std::max(1, (width + cell - 1) / cell);
+    const int down_h = std::max(1, (height + cell - 1) / cell);
+
+    std::vector<float> small(static_cast<size_t>(down_w) * down_h * 3, 0.0f);
+    const uint8_t* src = static_cast<const uint8_t*>(bits);
+    const int stride = width * 4;
+    for (int dy = 0; dy < down_h; ++dy) {
+      const int y0 = dy * cell;
+      const int y1 = std::min(height, y0 + cell);
+      for (int dx = 0; dx < down_w; ++dx) {
+        const int x0 = dx * cell;
+        const int x1 = std::min(width, x0 + cell);
+        long sum_r = 0;
+        long sum_g = 0;
+        long sum_b = 0;
+        int count = 0;
+        for (int y = y0; y < y1; ++y) {
+          const uint8_t* row = src + static_cast<size_t>(y) * stride;
+          for (int x = x0; x < x1; ++x) {
+            sum_b += row[x * 4 + 0];
+            sum_g += row[x * 4 + 1];
+            sum_r += row[x * 4 + 2];
+            ++count;
+          }
+        }
+        const float inv = count > 0 ? 1.0f / static_cast<float>(count) : 0.0f;
+        const size_t idx = (static_cast<size_t>(dy) * down_w + dx) * 3;
+        small[idx + 0] = static_cast<float>(sum_r) * inv;
+        small[idx + 1] = static_cast<float>(sum_g) * inv;
+        small[idx + 2] = static_cast<float>(sum_b) * inv;
+      }
+    }
+
+    std::vector<float> temp(small.size(), 0.0f);
+    const int radius = std::max(1, kBlurBoxRadius);
+    for (int pass = 0; pass < kBlurPasses; ++pass) {
+      // Horizontal pass: small -> temp.
+      for (int y = 0; y < down_h; ++y) {
+        for (int x = 0; x < down_w; ++x) {
+          float sum[3] = {0.0f, 0.0f, 0.0f};
+          float count = 0.0f;
+          for (int k = -radius; k <= radius; ++k) {
+            const int sx = std::clamp(x + k, 0, down_w - 1);
+            const size_t id = (static_cast<size_t>(y) * down_w + sx) * 3;
+            sum[0] += small[id + 0];
+            sum[1] += small[id + 1];
+            sum[2] += small[id + 2];
+            count += 1.0f;
+          }
+          const size_t oid = (static_cast<size_t>(y) * down_w + x) * 3;
+          temp[oid + 0] = sum[0] / count;
+          temp[oid + 1] = sum[1] / count;
+          temp[oid + 2] = sum[2] / count;
+        }
+      }
+      // Vertical pass: temp -> small.
+      for (int y = 0; y < down_h; ++y) {
+        for (int x = 0; x < down_w; ++x) {
+          float sum[3] = {0.0f, 0.0f, 0.0f};
+          float count = 0.0f;
+          for (int k = -radius; k <= radius; ++k) {
+            const int sy = std::clamp(y + k, 0, down_h - 1);
+            const size_t id = (static_cast<size_t>(sy) * down_w + x) * 3;
+            sum[0] += temp[id + 0];
+            sum[1] += temp[id + 1];
+            sum[2] += temp[id + 2];
+            count += 1.0f;
+          }
+          const size_t oid = (static_cast<size_t>(y) * down_w + x) * 3;
+          small[oid + 0] = sum[0] / count;
+          small[oid + 1] = sum[1] / count;
+          small[oid + 2] = sum[2] / count;
+        }
+      }
+    }
+
+    const float weight =
+        static_cast<float>(tint_strength) / 255.0f;
+    const float inv_weight = 1.0f - weight;
+    const float surface_r = static_cast<float>((surface_argb >> 16) & 0xFF);
+    const float surface_g = static_cast<float>((surface_argb >> 8) & 0xFF);
+    const float surface_b = static_cast<float>(surface_argb & 0xFF);
+
+    out_pixels.resize(static_cast<size_t>(width) * height);
+    for (int y = 0; y < height; ++y) {
+      float fy = (static_cast<float>(y) + 0.5f) / static_cast<float>(cell) -
+                 0.5f;
+      fy = std::clamp(fy, 0.0f, static_cast<float>(down_h - 1));
+      const int y0 = static_cast<int>(std::floor(fy));
+      const int y1 = std::min(down_h - 1, y0 + 1);
+      const float ty = fy - static_cast<float>(y0);
+      for (int x = 0; x < width; ++x) {
+        float fx =
+            (static_cast<float>(x) + 0.5f) / static_cast<float>(cell) - 0.5f;
+        fx = std::clamp(fx, 0.0f, static_cast<float>(down_w - 1));
+        const int x0 = static_cast<int>(std::floor(fx));
+        const int x1 = std::min(down_w - 1, x0 + 1);
+        const float tx = fx - static_cast<float>(x0);
+
+        const size_t i00 = (static_cast<size_t>(y0) * down_w + x0) * 3;
+        const size_t i10 = (static_cast<size_t>(y0) * down_w + x1) * 3;
+        const size_t i01 = (static_cast<size_t>(y1) * down_w + x0) * 3;
+        const size_t i11 = (static_cast<size_t>(y1) * down_w + x1) * 3;
+
+        const float w00 = (1.0f - tx) * (1.0f - ty);
+        const float w10 = tx * (1.0f - ty);
+        const float w01 = (1.0f - tx) * ty;
+        const float w11 = tx * ty;
+
+        const float blur_r = small[i00 + 0] * w00 + small[i10 + 0] * w10 +
+                             small[i01 + 0] * w01 + small[i11 + 0] * w11;
+        const float blur_g = small[i00 + 1] * w00 + small[i10 + 1] * w10 +
+                             small[i01 + 1] * w01 + small[i11 + 1] * w11;
+        const float blur_b = small[i00 + 2] * w00 + small[i10 + 2] * w10 +
+                             small[i01 + 2] * w01 + small[i11 + 2] * w11;
+
+        const int r = std::clamp(
+            static_cast<int>(std::lround(blur_r * inv_weight +
+                                         surface_r * weight)),
+            0, 255);
+        const int g = std::clamp(
+            static_cast<int>(std::lround(blur_g * inv_weight +
+                                         surface_g * weight)),
+            0, 255);
+        const int b = std::clamp(
+            static_cast<int>(std::lround(blur_b * inv_weight +
+                                         surface_b * weight)),
+            0, 255);
+        out_pixels[static_cast<size_t>(y) * width + x] =
+            0xFF000000u | (static_cast<uint32_t>(r) << 16) |
+            (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+      }
+    }
+    ok = true;
+  }
+
+  ::SelectObject(mem_dc, old_bitmap);
+  ::DeleteObject(dib);
+  ::DeleteDC(mem_dc);
+  ::ReleaseDC(nullptr, screen_dc);
+  return ok;
+}
 
 constexpr wchar_t kPersonalizeRegKey[] =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
@@ -436,6 +633,9 @@ bool ScheduleWidgetWindow::CreateAndShow() {
                    SWP_NOACTIVATE | SWP_NOZORDER);
   }
   ClampToWorkArea(false);
+  InvalidateBackdropCache();
+  capture_exclusion_ready_ =
+      ::SetWindowDisplayAffinity(hwnd_, WDA_EXCLUDEFROMCAPTURE) != FALSE;
   ApplyBackdrop();
   ApplyRoundedCorners();
 
@@ -462,6 +662,8 @@ void ScheduleWidgetWindow::Destroy() {
     }
     hwnd_ = nullptr;
   }
+  capture_exclusion_ready_ = false;
+  InvalidateBackdropCache();
 }
 
 bool ScheduleWidgetWindow::IsVisible() const {
@@ -538,46 +740,51 @@ void ScheduleWidgetWindow::ApplyBackdrop() {
                  RRF_RT_REG_DWORD, nullptr, &transparency, &size);
   backdrop_enabled_ = !high_contrast && transparency != 0;
 
-  // Apply real OS blur-behind via SetWindowCompositionAttribute (Win 10/11).
-  if (hwnd_ != nullptr && ::IsWindow(hwnd_)) {
-    enum AccentState {
-      kAccentDisabled = 0,
-      kAccentEnableBlurBehind = 3,
-      kAccentEnableAcrylicBlurBehind = 4,
-    };
-    struct AccentPolicy {
-      int accent_state;
-      int accent_flags;
-      DWORD gradient_color;
-      int animation_id;
-    };
-    struct WindowCompositionAttribData {
-      int attrib;
-      void* pv_data;
-      size_t cb_data;
-    };
-    using SetWindowCompositionAttributeFn =
-        BOOL(WINAPI*)(HWND, WindowCompositionAttribData*);
-    HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
-    if (user32 != nullptr) {
-      auto set_wca = reinterpret_cast<SetWindowCompositionAttributeFn>(
-          ::GetProcAddress(user32, "SetWindowCompositionAttribute"));
-      if (set_wca != nullptr) {
-        AccentPolicy policy{};
-        policy.accent_state = backdrop_enabled_
-                                  ? kAccentEnableBlurBehind
-                                  : kAccentDisabled;
-        policy.accent_flags = 0;
-        policy.gradient_color = 0;
-        policy.animation_id = 0;
-        WindowCompositionAttribData data{};
-        data.attrib = 19;  // WCA_ACCENT_POLICY
-        data.pv_data = &policy;
-        data.cb_data = sizeof(policy);
-        set_wca(hwnd_, &data);
-      }
-    }
+  // Deliberately do NOT use SetWindowCompositionAttribute / DWM accent blur
+  // here. It only blurs the full rectangular window (leaking square corners
+  // outside the rounded card) and, combined with UpdateLayeredWindow, causes
+  // continuous flicker. The frosted backdrop is rendered in Paint() instead by
+  // capturing and blurring the desktop behind the card.
+  InvalidateBackdropCache();
+}
+
+void ScheduleWidgetWindow::InvalidateBackdropCache() {
+  backdrop_cache_valid_ = false;
+  backdrop_pixels_.clear();
+}
+
+bool ScheduleWidgetWindow::EnsureBackdropCache(int width, int height,
+                                               uint32_t surface_argb) {
+  if (hwnd_ == nullptr || !::IsWindow(hwnd_)) return false;
+  RECT wr{};
+  if (!::GetWindowRect(hwnd_, &wr)) return false;
+  const bool dark = IsDarkThemeActive();
+  const BYTE tint_strength =
+      static_cast<BYTE>(dark ? 160 : 178);
+  if (backdrop_cache_valid_ && backdrop_cache_width_ == width &&
+      backdrop_cache_height_ == height &&
+      backdrop_cache_surface_ == surface_argb &&
+      backdrop_cache_tint_ == tint_strength &&
+      ::EqualRect(&wr, &backdrop_cache_rect_)) {
+    return true;
   }
+  const float dpi_scale =
+      static_cast<float>(dpi_) * user_scale_ / 96.0f;
+  std::vector<uint32_t> pixels;
+  if (!CaptureFrostedBackdrop(wr, width, height, dpi_scale, surface_argb,
+                              tint_strength, pixels)) {
+    backdrop_cache_valid_ = false;
+    backdrop_pixels_.clear();
+    return false;
+  }
+  backdrop_pixels_ = std::move(pixels);
+  backdrop_cache_width_ = width;
+  backdrop_cache_height_ = height;
+  backdrop_cache_surface_ = surface_argb;
+  backdrop_cache_tint_ = tint_strength;
+  backdrop_cache_rect_ = wr;
+  backdrop_cache_valid_ = true;
+  return true;
 }
 
 void ScheduleWidgetWindow::ApplyDpiAndSize(UINT dpi) {
@@ -949,7 +1156,13 @@ void ScheduleWidgetWindow::HandleMouseMove(LPARAM lparam) {
   }
   ::SetWindowPos(hwnd_, HWND_BOTTOM, drag_start_window_.left + dx,
                  drag_start_window_.top + dy, 0, 0,
-                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW);
+  // Re-capture the wallpaper behind the new position so the frosted backdrop
+  // stays accurate while dragging.
+  RECT rc{};
+  if (::GetClientRect(hwnd_, &rc)) {
+    Paint(nullptr, rc);
+  }
   ScheduleSaveDebounce();
 }
 
@@ -1043,10 +1256,21 @@ void ScheduleWidgetWindow::Paint(HDC /*hdc*/, const RECT& client_rect) {
     Gdiplus::GraphicsPath window_path;
     AddRoundedRectPath(window_path, window_rect, window_radius);
 
-    // True per-pixel translucent surface fill (Windows 10/11 compatible).
-    const BYTE bg_alpha = backdrop_enabled_ ? (dark ? 196 : 204) : 255;
-    Gdiplus::SolidBrush bg_brush(WithAlpha(surface_argb, bg_alpha));
-    g.FillPath(&bg_brush, &window_path);
+    // Frosted backdrop: blurred desktop pixels tinted with the surface color
+    // and clipped strictly inside the anti-aliased rounded path, so no blur
+    // layer leaks outside the corners.
+    if (backdrop_enabled_ && capture_exclusion_ready_ &&
+        EnsureBackdropCache(width, height, surface_argb)) {
+      Gdiplus::Bitmap backdrop_bmp(
+          width, height, width * 4, PixelFormat32bppARGB,
+          reinterpret_cast<BYTE*>(backdrop_pixels_.data()));
+      Gdiplus::TextureBrush backdrop_brush(&backdrop_bmp);
+      g.FillPath(&backdrop_brush, &window_path);
+    } else {
+      const BYTE bg_alpha = backdrop_enabled_ ? (dark ? 200 : 208) : 255;
+      Gdiplus::SolidBrush bg_brush(WithAlpha(surface_argb, bg_alpha));
+      g.FillPath(&bg_brush, &window_path);
+    }
 
     // Subtle 1px inner border improves edge definition on busy wallpapers.
     Gdiplus::GraphicsPath border_path;
@@ -1302,6 +1526,7 @@ LRESULT ScheduleWidgetWindow::HandleMessage(HWND hwnd, UINT message,
       ApplyDpiAndSize(new_dpi);
       ClampToWorkArea(false);
       SaveCurrentPosition();
+      InvalidateBackdropCache();
       RECT rc{};
       if (::GetClientRect(hwnd, &rc)) Paint(nullptr, rc);
       return 0;
@@ -1310,6 +1535,7 @@ LRESULT ScheduleWidgetWindow::HandleMessage(HWND hwnd, UINT message,
     case WM_DISPLAYCHANGE: {
       ClampToWorkArea(false);
       SaveCurrentPosition();
+      InvalidateBackdropCache();
       RECT rc{};
       if (::GetClientRect(hwnd, &rc)) Paint(nullptr, rc);
       return 0;
@@ -1342,6 +1568,7 @@ LRESULT ScheduleWidgetWindow::HandleMessage(HWND hwnd, UINT message,
     case WM_DWMCOMPOSITIONCHANGED:
     case WM_THEMECHANGED: {
       ApplyBackdrop();
+      InvalidateBackdropCache();
       RECT rc{};
       if (::GetClientRect(hwnd, &rc)) Paint(nullptr, rc);
       return 0;
@@ -1357,6 +1584,7 @@ LRESULT ScheduleWidgetWindow::HandleMessage(HWND hwnd, UINT message,
     case WM_POWERBROADCAST:
       if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
         RebuildVisibleItemsAndTimer();
+        InvalidateBackdropCache();
         RECT rc{};
         if (::GetClientRect(hwnd, &rc)) Paint(nullptr, rc);
       }
@@ -1427,11 +1655,10 @@ LRESULT ScheduleWidgetWindow::HandleMessage(HWND hwnd, UINT message,
     }
 
     case WM_PAINT: {
+      // Content is pushed explicitly via UpdateLayeredWindow; never repaint
+      // from WM_PAINT so OS paint invalidation cannot conflict with it.
       PAINTSTRUCT ps{};
-      HDC hdc = ::BeginPaint(hwnd, &ps);
-      RECT rc{};
-      ::GetClientRect(hwnd, &rc);
-      Paint(hdc, rc);
+      ::BeginPaint(hwnd, &ps);
       ::EndPaint(hwnd, &ps);
       return 0;
     }

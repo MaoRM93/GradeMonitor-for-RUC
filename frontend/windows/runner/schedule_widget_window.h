@@ -65,6 +65,8 @@ class ScheduleWidgetWindow {
   bool RegisterWindowClass();
   void ApplyRoundedCorners();
   void ApplyBackdrop();
+  bool EnsureBackdropCache(int width, int height, uint32_t surface_argb);
+  void InvalidateBackdropCache();
   void ApplyDpiAndSize(UINT dpi);
   void ClampToWorkArea(bool save_position);
   void LoadSavedState(int& out_x, int& out_y, bool& out_has_pos,
@@ -106,6 +108,15 @@ class ScheduleWidgetWindow {
   UINT dpi_ = 96;
   float user_scale_ = 1.0f;
   bool backdrop_enabled_ = false;
+  bool capture_exclusion_ready_ = false;
+
+  bool backdrop_cache_valid_ = false;
+  int backdrop_cache_width_ = 0;
+  int backdrop_cache_height_ = 0;
+  uint32_t backdrop_cache_surface_ = 0;
+  BYTE backdrop_cache_tint_ = 0;
+  RECT backdrop_cache_rect_{};
+  std::vector<uint32_t> backdrop_pixels_;
 
   bool has_last_saved_state_ = false;
   int last_saved_x_ = 0;

@@ -1,7 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 import '../logger/app_logger.dart';
+import '../../backend/service/schedule/schedule_coordinator.dart';
+import '../../backend/service/schedule/schedule_widget_bridge.dart';
+import '../../backend/storage/settings_storage.dart';
 import 'backend_service.dart';
 import 'platform_info.dart';
 
@@ -39,7 +43,13 @@ class TrayService {
         items: [
           MenuItem(key: 'show', label: '开启主界面'),
           MenuItem.separator(),
-          MenuItem(key: 'quit', label: '退出程序'),
+          if (Platform.isWindows) ...[
+            MenuItem(key: 'quit_close_widget', label: '退出并关闭小组件'),
+            MenuItem(key: 'quit_keep_widget', label: '退出但保留小组件'),
+            MenuItem(key: 'close_widget_keep_app', label: '退出小组件不退出程序'),
+            MenuItem(key: 'close_widget_never_show', label: '关闭小组件且不再展示'),
+          ] else
+            MenuItem(key: 'quit', label: '退出程序'),
         ],
       );
       await trayManager.setContextMenu(menu);
@@ -92,15 +102,57 @@ class _TrayHandler implements TrayListener {
 
   @override
   void onTrayMenuItemClick(MenuItem menuItem) {
+    unawaited(_handleMenuItem(menuItem));
+  }
+
+  Future<void> _handleMenuItem(MenuItem menuItem) async {
     if (menuItem.key == 'show') {
-      windowManager.show();
-      windowManager.focus();
+      await windowManager.show();
+      await windowManager.focus();
       _log.info('托盘菜单: 显示主窗口');
-    } else if (menuItem.key == 'quit') {
-      _log.info('退出程序');
-      BackendService().stop();
-      trayManager.destroy();
-      exit(0);
+      return;
     }
+    if (menuItem.key == 'quit') {
+      _log.info('退出程序');
+      await _exitApp();
+      return;
+    }
+    if (menuItem.key == 'quit_close_widget') {
+      _log.info('托盘菜单: 退出并关闭小组件');
+      SettingsStorage.updateSettings({'desktop_widget_enabled': false});
+      await ScheduleWidgetBridge.instance.setDesktopWidgetEnabled(false);
+      await _exitApp();
+      return;
+    }
+    if (menuItem.key == 'quit_keep_widget') {
+      _log.info('托盘菜单: 退出但保留小组件');
+      SettingsStorage.updateSettings({'desktop_widget_enabled': true});
+      try {
+        await ScheduleCoordinator.instance.syncSnapshotOnly();
+      } catch (_) {}
+      final ok = await ScheduleWidgetBridge.instance.detachWidgetToStandalone();
+      if (!ok) {
+        _log.warning('移交小组件到独立宿主失败，仍继续退出程序');
+      }
+      await _exitApp();
+      return;
+    }
+    if (menuItem.key == 'close_widget_keep_app') {
+      _log.info('托盘菜单: 退出小组件不退出程序');
+      await ScheduleWidgetBridge.instance.hideDesktopWidget();
+      return;
+    }
+    if (menuItem.key == 'close_widget_never_show') {
+      _log.info('托盘菜单: 关闭小组件且不再展示');
+      SettingsStorage.updateSettings({'desktop_widget_enabled': false});
+      await ScheduleWidgetBridge.instance.setDesktopWidgetEnabled(false);
+      return;
+    }
+  }
+
+  Future<void> _exitApp() async {
+    BackendService().stop();
+    await trayManager.destroy();
+    exit(0);
   }
 }

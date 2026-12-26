@@ -12,6 +12,9 @@
 #include <utility>
 #include <vector>
 
+#include "widget_host_ipc.h"
+#include "widget_snapshot_store.h"
+
 namespace {
 
 constexpr char kChannelName[] = "com.grademonitor.app/schedule_widget";
@@ -815,6 +818,75 @@ void ScheduleWidgetChannel::HandleMethodCall(
     return;
   }
 
+  if (method == "hideDesktopWidget") {
+    // Close the widget window for this session only; the persisted config is
+    // left untouched so the widget can be shown again later / next launch.
+    if (widget_window_) {
+      widget_window_->Destroy();
+    }
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "detachWidgetToStandalone") {
+    // Hand the widget over to a detached widget-only process so it survives
+    // this app exiting ("退出但保留小组件").
+    enabled_ = true;
+    SaveConfigEnabled(true);
+
+    wchar_t exe_path[MAX_PATH] = {};
+    const DWORD exe_len = ::GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+    if (exe_len == 0 || exe_len >= MAX_PATH) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+
+    // Hide our own widget before the host captures its blurred backdrop, so
+    // the host does not accidentally capture (and blur) our window.
+    if (widget_window_) {
+      widget_window_->Destroy();
+    }
+
+    HANDLE ready_event = ::CreateEventW(nullptr, FALSE, FALSE,
+                                        widget_host_ipc::kReadyEventName);
+    if (ready_event != nullptr) {
+      ::ResetEvent(ready_event);
+    }
+
+    std::wstring cmdline = L"\"" + std::wstring(exe_path) + L"\" " +
+                           widget_host_ipc::kWidgetOnlyArg;
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    const BOOL launched = ::CreateProcessW(
+        exe_path, cmdline.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
+        &startup, &process);
+
+    bool ok = false;
+    if (launched) {
+      ::CloseHandle(process.hThread);
+      if (ready_event != nullptr) {
+        ok = ::WaitForSingleObject(ready_event, 2500) == WAIT_OBJECT_0;
+      } else {
+        ok = true;
+      }
+      if (!ok) {
+        ::TerminateProcess(process.hProcess, 0);
+      }
+      ::CloseHandle(process.hProcess);
+    }
+    if (ready_event != nullptr) {
+      ::CloseHandle(ready_event);
+    }
+    if (!ok && widget_window_) {
+      // Failed to launch the host; restore our own widget so the user does
+      // not lose it.
+      widget_window_->CreateAndShow();
+    }
+    result->Success(flutter::EncodableValue(ok));
+    return;
+  }
+
   if (method == "getInitialDeepLink") {
     if (pending_deep_link_.IsNull()) {
       result->Success(flutter::EncodableValue());
@@ -914,4 +986,34 @@ void ScheduleWidgetChannel::DeleteSnapshotFromDisk() const {
   if (dir.empty()) return;
   std::wstring path = dir + L"\\widget_snapshot.json";
   ::DeleteFileW(path.c_str());
+}
+
+bool LoadWidgetConfigEnabledFromDiskStore() {
+  std::wstring dir = GetAppDataGradeMonitorDir();
+  if (dir.empty()) return false;
+  std::wstring path = dir + L"\\widget_config.json";
+  std::ifstream file(path, std::ios::binary);
+  if (!file.is_open()) return false;
+  std::ostringstream ss;
+  ss << file.rdbuf();
+  JsonValue root;
+  JsonParser parser(ss.str());
+  if (!parser.Parse(root) || root.type != JsonValue::Type::Object) {
+    return false;
+  }
+  if (const auto* v = root.Get("desktop_widget_enabled")) {
+    return v->AsBool(false);
+  }
+  return false;
+}
+
+bool LoadWidgetSnapshotFromDiskStore(ScheduleWidgetSnapshot& out_snapshot) {
+  std::wstring dir = GetAppDataGradeMonitorDir();
+  if (dir.empty()) return false;
+  std::wstring path = dir + L"\\widget_snapshot.json";
+  std::ifstream file(path, std::ios::binary);
+  if (!file.is_open()) return false;
+  std::ostringstream ss;
+  ss << file.rdbuf();
+  return ParseSnapshotFromJson(ss.str(), out_snapshot);
 }

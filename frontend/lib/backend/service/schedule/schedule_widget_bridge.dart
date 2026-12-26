@@ -85,6 +85,17 @@ class ScheduleWidgetBridge {
     return result == true;
   }
 
+  /// 仅关闭当前会话的桌面小组件窗口（不改动已保存的启用状态）。
+  Future<void> hideDesktopWidget() async {
+    await _invoke<void>('hideDesktopWidget');
+  }
+
+  /// 将桌面小组件交给独立的小组件宿主进程，使主程序退出后仍保留小组件。
+  Future<bool> detachWidgetToStandalone() async {
+    final result = await _invoke<bool>('detachWidgetToStandalone');
+    return result == true;
+  }
+
   /// 立即投递一条系统通知（Windows 走托盘气泡，macOS 走 UNUserNotificationCenter）。
   Future<void> showSystemNotification({
     required String title,

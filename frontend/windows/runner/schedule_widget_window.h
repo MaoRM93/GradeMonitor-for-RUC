@@ -69,7 +69,10 @@ class ScheduleWidgetWindow {
   void ClampToWorkArea(bool save_position);
   void LoadSavedState(int& out_x, int& out_y, bool& out_has_pos,
                       UINT& out_dpi, float& out_scale) const;
-  void SavePosition(int x, int y) const;
+  void SavePosition(int x, int y);
+  void SaveCurrentPosition();
+  void ScheduleSaveDebounce();
+  void CancelSaveDebounce();
 
   enum class ResizeCorner {
     kNone,
@@ -103,6 +106,12 @@ class ScheduleWidgetWindow {
   UINT dpi_ = 96;
   float user_scale_ = 1.0f;
   bool backdrop_enabled_ = false;
+
+  bool has_last_saved_state_ = false;
+  int last_saved_x_ = 0;
+  int last_saved_y_ = 0;
+  UINT last_saved_dpi_ = 0;
+  int last_saved_scale_pct_ = 0;
 
   ScheduleWidgetSnapshot snapshot_;
   std::vector<ScheduleWidgetItem> visible_items_;

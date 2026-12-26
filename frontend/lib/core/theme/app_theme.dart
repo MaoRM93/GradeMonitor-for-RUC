@@ -698,7 +698,12 @@ class AppTheme {
           color: scheme.inverseSurface,
           borderRadius: AppShape.inner,
         ),
-        textStyle: TextStyle(fontSize: 12, color: scheme.onInverseSurface),
+        textStyle: TextStyle(
+          fontSize: 12,
+          color: scheme.onInverseSurface,
+          fontFamily: activeFontFamily,
+          fontFamilyFallback: activeFontFallback,
+        ),
       ),
     );
     return base.copyWith(

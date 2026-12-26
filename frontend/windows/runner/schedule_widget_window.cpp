@@ -34,6 +34,8 @@ constexpr float kMinUserScale = 0.75f;
 constexpr float kMaxUserScale = 1.25f;
 constexpr int kLogicalResizeGrip = 14;
 constexpr UINT_PTR kRefreshTimerId = 1001;
+constexpr UINT_PTR kSaveTimerId = 1002;
+constexpr UINT kSaveDebounceMs = 600;
 
 #ifndef PBT_APMRESUMEAUTOMATIC
 #define PBT_APMRESUMEAUTOMATIC 0x0012
@@ -293,6 +295,34 @@ bool ParseIntField(const std::string& json, const char* key, int& out_val) {
   return true;
 }
 
+// Writes the whole payload and flushes it to stable storage before returning.
+bool WriteAllBytesDurable(const std::wstring& path, const std::string& data) {
+  HANDLE handle = ::CreateFileW(
+      path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) return false;
+
+  bool ok = true;
+  const char* ptr = data.data();
+  size_t remaining = data.size();
+  while (remaining > 0) {
+    const DWORD chunk = static_cast<DWORD>(
+        remaining > (1u << 30) ? (1u << 30) : remaining);
+    DWORD written = 0;
+    if (!::WriteFile(handle, ptr, chunk, &written, nullptr) || written == 0) {
+      ok = false;
+      break;
+    }
+    ptr += written;
+    remaining -= written;
+  }
+  if (ok && !::FlushFileBuffers(handle)) {
+    ok = false;
+  }
+  ::CloseHandle(handle);
+  return ok;
+}
+
 }  // namespace
 
 ScheduleWidgetWindow::ScheduleWidgetWindow() {
@@ -507,6 +537,47 @@ void ScheduleWidgetWindow::ApplyBackdrop() {
   ::RegGetValueW(HKEY_CURRENT_USER, kPersonalizeRegKey, L"EnableTransparency",
                  RRF_RT_REG_DWORD, nullptr, &transparency, &size);
   backdrop_enabled_ = !high_contrast && transparency != 0;
+
+  // Apply real OS blur-behind via SetWindowCompositionAttribute (Win 10/11).
+  if (hwnd_ != nullptr && ::IsWindow(hwnd_)) {
+    enum AccentState {
+      kAccentDisabled = 0,
+      kAccentEnableBlurBehind = 3,
+      kAccentEnableAcrylicBlurBehind = 4,
+    };
+    struct AccentPolicy {
+      int accent_state;
+      int accent_flags;
+      DWORD gradient_color;
+      int animation_id;
+    };
+    struct WindowCompositionAttribData {
+      int attrib;
+      void* pv_data;
+      size_t cb_data;
+    };
+    using SetWindowCompositionAttributeFn =
+        BOOL(WINAPI*)(HWND, WindowCompositionAttribData*);
+    HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
+    if (user32 != nullptr) {
+      auto set_wca = reinterpret_cast<SetWindowCompositionAttributeFn>(
+          ::GetProcAddress(user32, "SetWindowCompositionAttribute"));
+      if (set_wca != nullptr) {
+        AccentPolicy policy{};
+        policy.accent_state = backdrop_enabled_
+                                  ? kAccentEnableBlurBehind
+                                  : kAccentDisabled;
+        policy.accent_flags = 0;
+        policy.gradient_color = 0;
+        policy.animation_id = 0;
+        WindowCompositionAttribData data{};
+        data.attrib = 19;  // WCA_ACCENT_POLICY
+        data.pv_data = &policy;
+        data.cb_data = sizeof(policy);
+        set_wca(hwnd_, &data);
+      }
+    }
+  }
 }
 
 void ScheduleWidgetWindow::ApplyDpiAndSize(UINT dpi) {
@@ -555,17 +626,61 @@ void ScheduleWidgetWindow::LoadSavedState(int& out_x, int& out_y,
   }
 }
 
-void ScheduleWidgetWindow::SavePosition(int x, int y) const {
-  std::wstring dir = GetAppDataGradeMonitorDir();
+void ScheduleWidgetWindow::SavePosition(int x, int y) {
+  const int scale_pct = static_cast<int>(std::lround(user_scale_ * 100.0f));
+  if (has_last_saved_state_ && x == last_saved_x_ && y == last_saved_y_ &&
+      dpi_ == last_saved_dpi_ && scale_pct == last_saved_scale_pct_) {
+    return;
+  }
+
+  const std::wstring dir = GetAppDataGradeMonitorDir();
   if (dir.empty()) return;
   EnsureDirectoryExists(dir);
-  std::wstring path = dir + L"\\widget_position.json";
-  std::ofstream file(path, std::ios::binary | std::ios::trunc);
-  if (file.is_open()) {
-    int scale_pct = static_cast<int>(std::lround(user_scale_ * 100.0f));
-    file << "{\"x\":" << x << ",\"y\":" << y << ",\"dpi\":" << dpi_
-         << ",\"scale\":" << scale_pct << "}";
+  const std::wstring path = GetPositionFilePath();
+  if (path.empty()) return;
+  const std::wstring tmp_path = path + L".tmp";
+
+  std::ostringstream oss;
+  oss << "{\"x\":" << x << ",\"y\":" << y << ",\"dpi\":" << dpi_
+      << ",\"scale\":" << scale_pct << "}";
+  const std::string payload = oss.str();
+
+  // Write to a temp file first, flush it to disk, then atomically replace the
+  // real file. Even a sudden power loss leaves either the old or new state,
+  // never a truncated/corrupt file. No polling: this only runs on discrete
+  // move/resize/session events.
+  if (!WriteAllBytesDurable(tmp_path, payload)) {
+    return;
   }
+  if (!::MoveFileExW(tmp_path.c_str(), path.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    ::DeleteFileW(tmp_path.c_str());
+    return;
+  }
+
+  has_last_saved_state_ = true;
+  last_saved_x_ = x;
+  last_saved_y_ = y;
+  last_saved_dpi_ = dpi_;
+  last_saved_scale_pct_ = scale_pct;
+}
+
+void ScheduleWidgetWindow::SaveCurrentPosition() {
+  if (hwnd_ == nullptr || !::IsWindow(hwnd_)) return;
+  RECT wr{};
+  if (::GetWindowRect(hwnd_, &wr)) {
+    SavePosition(wr.left, wr.top);
+  }
+}
+
+void ScheduleWidgetWindow::ScheduleSaveDebounce() {
+  if (hwnd_ == nullptr || !::IsWindow(hwnd_)) return;
+  ::SetTimer(hwnd_, kSaveTimerId, kSaveDebounceMs, nullptr);
+}
+
+void ScheduleWidgetWindow::CancelSaveDebounce() {
+  if (hwnd_ == nullptr || !::IsWindow(hwnd_)) return;
+  ::KillTimer(hwnd_, kSaveTimerId);
 }
 
 void ScheduleWidgetWindow::ClampToWorkArea(bool save_position) {
@@ -814,6 +929,7 @@ void ScheduleWidgetWindow::HandleMouseMove(LPARAM lparam) {
 
     ::SetWindowPos(hwnd_, HWND_BOTTOM, new_left, new_top, new_w, new_h,
                    SWP_NOACTIVATE | SWP_NOZORDER);
+    ScheduleSaveDebounce();
     RebuildVisibleItemsAndTimer();
     RECT rc{};
     if (::GetClientRect(hwnd_, &rc)) {
@@ -834,21 +950,26 @@ void ScheduleWidgetWindow::HandleMouseMove(LPARAM lparam) {
   ::SetWindowPos(hwnd_, HWND_BOTTOM, drag_start_window_.left + dx,
                  drag_start_window_.top + dy, 0, 0,
                  SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+  ScheduleSaveDebounce();
 }
 
 void ScheduleWidgetWindow::HandleLeftButtonUp(LPARAM lparam) {
   (void)lparam;
   if (!pointer_down_) return;
-  ::ReleaseCapture();
+  // Snapshot drag state before ReleaseCapture(): it synchronously delivers
+  // WM_CAPTURECHANGED, which clears these flags.
   const bool was_dragging = is_dragging_;
   const bool was_resizing = (active_resize_corner_ != ResizeCorner::kNone);
   pointer_down_ = false;
   pointer_in_header_ = false;
   is_dragging_ = false;
   active_resize_corner_ = ResizeCorner::kNone;
+  CancelSaveDebounce();
+  ::ReleaseCapture();
 
   if (was_dragging || was_resizing) {
     ClampToWorkArea(true);
+    SaveCurrentPosition();
     return;
   }
 
@@ -1180,6 +1301,7 @@ LRESULT ScheduleWidgetWindow::HandleMessage(HWND hwnd, UINT message,
       UINT new_dpi = HIWORD(wparam);
       ApplyDpiAndSize(new_dpi);
       ClampToWorkArea(false);
+      SaveCurrentPosition();
       RECT rc{};
       if (::GetClientRect(hwnd, &rc)) Paint(nullptr, rc);
       return 0;
@@ -1187,6 +1309,7 @@ LRESULT ScheduleWidgetWindow::HandleMessage(HWND hwnd, UINT message,
 
     case WM_DISPLAYCHANGE: {
       ClampToWorkArea(false);
+      SaveCurrentPosition();
       RECT rc{};
       if (::GetClientRect(hwnd, &rc)) Paint(nullptr, rc);
       return 0;
@@ -1244,6 +1367,9 @@ LRESULT ScheduleWidgetWindow::HandleMessage(HWND hwnd, UINT message,
         RebuildVisibleItemsAndTimer();
         RECT rc{};
         if (::GetClientRect(hwnd, &rc)) Paint(nullptr, rc);
+      } else if (wparam == kSaveTimerId) {
+        ::KillTimer(hwnd, kSaveTimerId);
+        SaveCurrentPosition();
       }
       return 0;
 
@@ -1263,12 +1389,42 @@ LRESULT ScheduleWidgetWindow::HandleMessage(HWND hwnd, UINT message,
       HandleLeftButtonUp(lparam);
       return 0;
 
-    case WM_CAPTURECHANGED:
+    case WM_CAPTURECHANGED: {
+      const bool had_active_gesture =
+          pointer_down_ &&
+          (is_dragging_ || active_resize_corner_ != ResizeCorner::kNone);
       pointer_down_ = false;
       pointer_in_header_ = false;
       is_dragging_ = false;
       active_resize_corner_ = ResizeCorner::kNone;
+      CancelSaveDebounce();
+      if (had_active_gesture && hwnd != nullptr && ::IsWindow(hwnd)) {
+        ClampToWorkArea(false);
+        SaveCurrentPosition();
+      }
       return 0;
+    }
+
+    case WM_EXITSIZEMOVE: {
+      CancelSaveDebounce();
+      ClampToWorkArea(false);
+      SaveCurrentPosition();
+      return 0;
+    }
+
+    case WM_QUERYENDSESSION: {
+      CancelSaveDebounce();
+      SaveCurrentPosition();
+      return TRUE;
+    }
+
+    case WM_ENDSESSION: {
+      if (wparam != 0) {
+        CancelSaveDebounce();
+        SaveCurrentPosition();
+      }
+      return 0;
+    }
 
     case WM_PAINT: {
       PAINTSTRUCT ps{};
@@ -1280,10 +1436,13 @@ LRESULT ScheduleWidgetWindow::HandleMessage(HWND hwnd, UINT message,
       return 0;
     }
 
-    case WM_DESTROY:
+    case WM_DESTROY: {
+      CancelSaveDebounce();
+      SaveCurrentPosition();
       ::KillTimer(hwnd, kRefreshTimerId);
       hwnd_ = nullptr;
       return 0;
+    }
 
     default:
       return ::DefWindowProcW(hwnd, message, wparam, lparam);

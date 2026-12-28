@@ -19,6 +19,7 @@ import 'package:grademonitor/core/utils/semester_order.dart';
 import 'package:path/path.dart' as p;
 
 import '../utils/grade_record.dart';
+import 'counter_lock.dart';
 import 'credentials_storage.dart';
 
 final AppLogger _logger = AppLogger('backend.storage.cache');
@@ -286,21 +287,30 @@ class CacheStorage {
   static const JsonEncoder _prettyEncoder = JsonEncoder.withIndent('  ');
   static int _tmpSeq = 0;
 
+  static String _lockPath(String filepath) {
+    final canonical = p.canonicalize(filepath);
+    final lockKey = sha256
+        .convert(utf8.encode(canonical))
+        .toString()
+        .substring(0, 16);
+    final lockRoot = IosPlatformService.instance.isSupported
+        ? (IosPlatformService.instance.tempDir ?? Directory.systemTemp.path)
+        : Directory.systemTemp.path;
+    return p.join(lockRoot, 'gm_io_$lockKey.lock');
+  }
+
   static T _withPathLock<T>(String filepath, T Function() action) {
     RandomAccessFile? lock;
     try {
-      final canonical = p.canonicalize(filepath);
-      final lockKey = sha256
-          .convert(utf8.encode(canonical))
-          .toString()
-          .substring(0, 16);
-      final lockRoot = IosPlatformService.instance.isSupported
-          ? (IosPlatformService.instance.tempDir ?? Directory.systemTemp.path)
-          : Directory.systemTemp.path;
-      final lockFile = File(p.join(lockRoot, 'gm_io_$lockKey.lock'));
+      final lockFile = File(_lockPath(filepath));
       lock = lockFile.openSync(mode: FileMode.append);
       lock.lockSync(FileLock.blockingExclusive);
     } catch (e) {
+      try {
+        lock?.closeSync();
+      } on FileSystemException {
+        // 保留原始加锁错误。
+      }
       _logger.warning(
         '获取文件锁失败，降级继续执行 (${p.basename(filepath)}): ${e.runtimeType}',
       );
@@ -381,168 +391,193 @@ class CacheStorage {
     String text, {
     bool allowDeleteFallback = true,
   }) {
-    _withPathLock(filepath, () {
-      final dirPath = p.dirname(filepath);
-      final dir = Directory(dirPath.isEmpty ? '.' : dirPath);
-      if (!dir.existsSync()) {
-        dir.createSync(recursive: true);
-      }
+    _withPathLock(
+      filepath,
+      () => _writeUnlocked(
+        filepath,
+        text,
+        allowDeleteFallback: allowDeleteFallback,
+      ),
+    );
+  }
 
-      final stamp = DateTime.now().microsecondsSinceEpoch;
-      final seq = ++_tmpSeq;
-      final randTag = _secureRandom.nextInt(1 << 20);
-      final tmpPath = p.join(dir.path, '.tmp-$pid-$stamp-$seq-$randTag.json');
-      final tmpFile = File(tmpPath);
+  // 调用方必须持有同一路径锁，避免读改写过程中再次申请锁。
+  static void _writeUnlocked(
+    String filepath,
+    String text, {
+    bool allowDeleteFallback = true,
+  }) {
+    final dirPath = p.dirname(filepath);
+    final dir = Directory(dirPath.isEmpty ? '.' : dirPath);
+    if (!dir.existsSync()) {
+      dir.createSync(recursive: true);
+    }
+
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final seq = ++_tmpSeq;
+    final randTag = _secureRandom.nextInt(1 << 20);
+    final tmpPath = p.join(dir.path, '.tmp-$pid-$stamp-$seq-$randTag.json');
+    final tmpFile = File(tmpPath);
+
+    try {
+      final raf = tmpFile.openSync(mode: FileMode.writeOnly);
+      try {
+        raf.writeFromSync(utf8.encode(text));
+        raf.flushSync();
+      } finally {
+        raf.closeSync();
+      }
 
       try {
-        final raf = tmpFile.openSync(mode: FileMode.writeOnly);
-        try {
-          raf.writeFromSync(utf8.encode(text));
-          raf.flushSync();
-        } finally {
-          raf.closeSync();
-        }
-
-        try {
+        tmpFile.renameSync(filepath);
+      } on FileSystemException {
+        if (!allowDeleteFallback) rethrow;
+        final target = File(filepath);
+        if (!target.existsSync()) {
           tmpFile.renameSync(filepath);
-        } on FileSystemException {
-          if (!allowDeleteFallback) rethrow;
-          final target = File(filepath);
-          if (!target.existsSync()) {
+        } else {
+          final backup = File('$filepath.bak.$pid.$stamp.$seq');
+          target.renameSync(backup.path);
+          try {
             tmpFile.renameSync(filepath);
-          } else {
-            final backup = File('$filepath.bak.$pid.$stamp.$seq');
-            target.renameSync(backup.path);
+          } catch (e) {
             try {
-              tmpFile.renameSync(filepath);
-            } catch (e) {
-              try {
-                if (!target.existsSync() && backup.existsSync()) {
-                  backup.renameSync(filepath);
-                }
-              } catch (restoreErr) {
-                _logger.error(
-                  '原子替换失败且恢复备份失败 (${p.basename(filepath)}): ${restoreErr.runtimeType}',
-                );
+              if (!target.existsSync() && backup.existsSync()) {
+                backup.renameSync(filepath);
               }
-              rethrow;
-            }
-            try {
-              if (backup.existsSync()) {
-                backup.deleteSync();
-              }
-            } catch (delErr) {
-              _logger.warning(
-                '删除临时备份失败 (${p.basename(backup.path)}): ${delErr.runtimeType}',
+            } catch (restoreErr) {
+              _logger.error(
+                '原子替换失败且恢复备份失败 (${p.basename(filepath)}): ${restoreErr.runtimeType}',
               );
             }
+            rethrow;
+          }
+          try {
+            if (backup.existsSync()) {
+              backup.deleteSync();
+            }
+          } catch (delErr) {
+            _logger.warning(
+              '删除临时备份失败 (${p.basename(backup.path)}): ${delErr.runtimeType}',
+            );
           }
         }
-        // 新正式文件已确认就位，清理此前遗留的历史备份。
-        _cleanupBackupsFor(filepath);
-      } catch (_) {
-        try {
-          if (tmpFile.existsSync()) {
-            tmpFile.deleteSync();
-          }
-        } catch (cleanupErr) {
-          _logger.warning(
-            '清理失败临时文件异常 (${p.basename(tmpPath)}): ${cleanupErr.runtimeType}',
-          );
-        }
-        rethrow;
       }
-    });
+      // 新正式文件已确认就位，清理此前遗留的历史备份。
+      _cleanupBackupsFor(filepath);
+    } catch (_) {
+      try {
+        if (tmpFile.existsSync()) {
+          tmpFile.deleteSync();
+        }
+      } catch (cleanupErr) {
+        _logger.warning(
+          '清理失败临时文件异常 (${p.basename(tmpPath)}): ${cleanupErr.runtimeType}',
+        );
+      }
+      rethrow;
+    }
   }
 
   /// 带备份恢复的文本读取：
-  /// - 正式文件存在且通过 [validator]：返回内容并清理冗余备份；
+  /// - 正式文件存在且通过 [validator]：直接返回内容，历史备份在写入或恢复成功后清理；
   /// - 正式文件缺失或损坏：按新到旧校验 `.bak.*` 备份，找到首个有效备份后恢复到正式路径并返回。
   /// 绝不删除唯一有效副本。
   static String? readTextWithRecovery(
     String filepath, {
     bool Function(String raw)? validator,
   }) {
-    return _withPathLock(filepath, () {
-      final target = File(filepath);
-      var primaryExists = target.existsSync();
-      if (primaryExists) {
-        try {
-          final raw = target.readAsStringSync(encoding: utf8);
-          if (validator == null || validator(raw)) {
-            _cleanupBackupsFor(filepath);
-            return raw;
-          }
-          _logger.warning('文件校验未通过，尝试从备份恢复: ${p.basename(filepath)}');
-        } catch (e) {
-          _logger.warning(
-            '读取文件失败，尝试从备份恢复 (${p.basename(filepath)}): ${e.runtimeType}',
-          );
-        }
+    return _withPathLock(
+      filepath,
+      () => _readUnlocked<String>(
+        filepath,
+        (raw) => validator == null || validator(raw) ? raw : null,
+      ),
+    );
+  }
+
+  // 校验和解析合为一次。只有恢复落盘成功后才返回备份对应的结果。
+  static T? _readUnlocked<T extends Object>(
+    String filepath,
+    T? Function(String) parse,
+  ) {
+    final target = File(filepath);
+    var primaryExists = target.existsSync();
+    if (primaryExists) {
+      try {
+        final raw = target.readAsStringSync(encoding: utf8);
+        final value = parse(raw);
+        if (value != null) return value;
+        _logger.warning('文件校验未通过，尝试从备份恢复: ${p.basename(filepath)}');
+      } catch (e) {
+        _logger.warning(
+          '读取文件失败，尝试从备份恢复 (${p.basename(filepath)}): ${e.runtimeType}',
+        );
       }
+    }
 
-      final backups = _listBackupsFor(filepath);
-      for (final bak in backups) {
-        try {
-          final bakRaw = bak.readAsStringSync(encoding: utf8);
-          if (validator != null && !validator(bakRaw)) {
-            _logger.warning('备份文件校验失败，保留以防误删唯一副本: ${p.basename(bak.path)}');
-            continue;
-          }
+    final backups = _listBackupsFor(filepath);
+    for (final bak in backups) {
+      try {
+        final bakRaw = bak.readAsStringSync(encoding: utf8);
+        final value = parse(bakRaw);
+        if (value == null) {
+          _logger.warning('备份文件校验失败，保留以防误删唯一副本: ${p.basename(bak.path)}');
+          continue;
+        }
 
-          // 将有效备份恢复为正式文件：若损坏的正式文件仍存在，先写新临时文件再原子覆盖。
-          if (!primaryExists) {
-            bak.renameSync(filepath);
-          } else {
-            final stamp = DateTime.now().microsecondsSinceEpoch;
-            final seq = ++_tmpSeq;
-            final restoreTmp = File(
-              p.join(target.parent.path, '.tmp-restore-$pid-$stamp-$seq.json'),
-            );
-            final raf = restoreTmp.openSync(mode: FileMode.writeOnly);
-            try {
-              raf.writeFromSync(utf8.encode(bakRaw));
-              raf.flushSync();
-            } finally {
-              raf.closeSync();
-            }
-            try {
-              restoreTmp.renameSync(filepath);
-            } on FileSystemException {
-              final corruptBackup = File('$filepath.corrupt.$stamp.$seq');
-              if (target.existsSync()) {
-                target.renameSync(corruptBackup.path);
-              }
-              restoreTmp.renameSync(filepath);
-              try {
-                if (corruptBackup.existsSync()) corruptBackup.deleteSync();
-              } catch (delErr) {
-                _logger.warning(
-                  '清理已替换的损坏文件失败 (${p.basename(corruptBackup.path)}): ${delErr.runtimeType}',
-                );
-              }
-            }
+        // 将有效备份恢复为正式文件：若损坏的正式文件仍存在，先写新临时文件再原子覆盖。
+        if (!primaryExists) {
+          bak.renameSync(filepath);
+        } else {
+          final stamp = DateTime.now().microsecondsSinceEpoch;
+          final seq = ++_tmpSeq;
+          final restoreTmp = File(
+            p.join(target.parent.path, '.tmp-restore-$pid-$stamp-$seq.json'),
+          );
+          final raf = restoreTmp.openSync(mode: FileMode.writeOnly);
+          try {
+            raf.writeFromSync(utf8.encode(bakRaw));
+            raf.flushSync();
+          } finally {
+            raf.closeSync();
           }
-          _logger.warning('已从备份成功恢复文件: ${p.basename(filepath)}');
-          // 正式文件已恢复并确认有效，清理其它历史备份。
-          for (final other in backups) {
-            if (other.path == bak.path && !other.existsSync()) continue;
+          try {
+            restoreTmp.renameSync(filepath);
+          } on FileSystemException {
+            final corruptBackup = File('$filepath.corrupt.$stamp.$seq');
+            if (target.existsSync()) {
+              target.renameSync(corruptBackup.path);
+            }
+            restoreTmp.renameSync(filepath);
             try {
-              if (other.existsSync()) other.deleteSync();
-            } catch (e) {
+              if (corruptBackup.existsSync()) corruptBackup.deleteSync();
+            } catch (delErr) {
               _logger.warning(
-                '清理冗余备份失败 (${p.basename(other.path)}): ${e.runtimeType}',
+                '清理已替换的损坏文件失败 (${p.basename(corruptBackup.path)}): ${delErr.runtimeType}',
               );
             }
           }
-          return bakRaw;
-        } catch (e) {
-          _logger.error('从备份恢复失败 (${p.basename(bak.path)}): ${e.runtimeType}');
-          primaryExists = target.existsSync();
         }
+        _logger.warning('已从备份成功恢复文件: ${p.basename(filepath)}');
+        // 正式文件已恢复并确认有效，清理其它历史备份。
+        for (final other in backups) {
+          if (other.path == bak.path && !other.existsSync()) continue;
+          try {
+            if (other.existsSync()) other.deleteSync();
+          } catch (e) {
+            _logger.warning(
+              '清理冗余备份失败 (${p.basename(other.path)}): ${e.runtimeType}',
+            );
+          }
+        }
+        return value;
+      } catch (e) {
+        _logger.error('从备份恢复失败 (${p.basename(bak.path)}): ${e.runtimeType}');
+        primaryExists = target.existsSync();
       }
-      return null;
-    });
+    }
+    return null;
   }
 
   /// 清理过期临时文件（`.tmp-*`），仅删除超过 [maxAge] 的残留文件，不触碰正式文件与备份。
@@ -665,7 +700,9 @@ class CacheStorage {
     if (testDataDirOverride != null && testKey != null) return testKey;
     final cached = _academicKey;
     if (cached != null) return cached;
-    if (!Platform.isMacOS && !Platform.isWindows && !IosPlatformService.instance.isSupported) {
+    if (!Platform.isMacOS &&
+        !Platform.isWindows &&
+        !IosPlatformService.instance.isSupported) {
       throw StateError('成绩与排名缓存的系统密钥不可用');
     }
     var encoded = CredentialsStorage.loadSecret(
@@ -676,11 +713,7 @@ class CacheStorage {
       final candidate = base64Encode(
         List<int>.generate(32, (_) => _secureRandom.nextInt(256)),
       );
-      if (CredentialsStorage.saveSecret(
-        _academicKeyName,
-        candidate,
-        allowFallback: false,
-      )) {
+      if (CredentialsStorage.saveSecret(_academicKeyName, candidate)) {
         encoded = CredentialsStorage.loadSecret(
           _academicKeyName,
           useCache: false,
@@ -780,13 +813,14 @@ class CacheStorage {
     return courses.isNotEmpty ? courses : null;
   }
 
-  static bool _isValidAcademicRaw(String path, String raw) {
-    try {
-      final cleartext = _decodeAcademicCache(path, raw);
-      return jsonDecode(cleartext) is Map;
-    } catch (_) {
-      return false;
-    }
+  static ({String raw, Map<String, dynamic> data})? _readAcademic(String path) {
+    return _withPathLock(
+      path,
+      () => _readUnlocked(path, (raw) {
+        final data = jsonDecode(_decodeAcademicCache(path, raw));
+        return data is Map<String, dynamic> ? (raw: raw, data: data) : null;
+      }),
+    );
   }
 
   // 160/161 曾把仅含学期的行存为 legacy 键。只清理这些占位行，
@@ -797,8 +831,10 @@ class CacheStorage {
     Map<String, dynamic> grades,
   ) {
     final before = grades.length;
-    grades.removeWhere((key, row) =>
-        key.startsWith('legacy:') && row is Map && isGradePlaceholder(row));
+    grades.removeWhere(
+      (key, row) =>
+          key.startsWith('legacy:') && row is Map && isGradePlaceholder(row),
+    );
     if (grades.length == before) {
       _migrateAcademicCache(path, raw, grades);
       return;
@@ -822,20 +858,11 @@ class CacheStorage {
     final path = account != null
         ? localGradesFileFor(account)
         : localGradesFile;
-    final recovered = readTextWithRecovery(
-      path,
-      validator: (raw) => _isValidAcademicRaw(path, raw),
-    );
-
+    final recovered = _readAcademic(path);
     if (recovered != null) {
       try {
-        final cleartext = _decodeAcademicCache(path, recovered);
-        final data = jsonDecode(cleartext);
-        if (data is Map) {
-          final result = Map<String, dynamic>.from(data);
-          _prepareGradeCache(path, recovered, result);
-          return result;
-        }
+        _prepareGradeCache(path, recovered.raw, recovered.data);
+        return recovered.data;
       } catch (e) {
         _logger.warning('解析恢复后的成绩缓存失败: ${e.runtimeType}');
         return null;
@@ -1005,22 +1032,16 @@ class CacheStorage {
       return null;
     }
     final path = account != null ? localRanksFileFor(account) : localRanksFile;
-    final raw = readTextWithRecovery(
-      path,
-      validator: (text) => _isValidAcademicRaw(path, text),
-    );
-    if (raw == null) {
+    final recovered = _readAcademic(path);
+    if (recovered == null) {
       if (File(path).existsSync()) {
         _logger.warning('排名缓存无法读取');
       }
       return null;
     }
     try {
-      final data = jsonDecode(_decodeAcademicCache(path, raw));
-      if (data is! Map) return null;
-      final rank = Map<String, dynamic>.from(data);
-      _migrateAcademicCache(path, raw, rank);
-      return rank;
+      _migrateAcademicCache(path, recovered.raw, recovered.data);
+      return recovered.data;
     } catch (_) {
       _logger.warning('排名缓存无法读取');
       return null;
@@ -1079,14 +1100,9 @@ class CacheStorage {
     final path = account != null
         ? rankSemestersFileFor(account)
         : rankSemestersFile;
-    final raw = readTextWithRecovery(
-      path,
-      validator: (text) => _isValidAcademicRaw(path, text),
-    );
-    if (raw == null) return null;
+    final decoded = _readAcademic(path)?.data;
+    if (decoded == null) return null;
     try {
-      final decoded = jsonDecode(_decodeAcademicCache(path, raw));
-      if (decoded is! Map) return null;
       final rawList = decoded['semesters'];
       if (rawList is! List) return null;
       final semesters = <String>{
@@ -1143,12 +1159,9 @@ class CacheStorage {
 
   // ---------- 最近变更缓存 ----------
 
-  static bool _isJsonMap(String raw) {
-    try {
-      return jsonDecode(raw) is Map;
-    } catch (_) {
-      return false;
-    }
+  static Map<String, dynamic>? _parseMap(String raw) {
+    final data = jsonDecode(raw);
+    return data is Map<String, dynamic> ? data : null;
   }
 
   /// 保存最近一次检测到的变更摘要。
@@ -1182,18 +1195,7 @@ class CacheStorage {
     final path = account != null
         ? recentChangeFileFor(account)
         : recentChangeFile;
-    final raw = readTextWithRecovery(path, validator: _isJsonMap);
-    if (raw == null) return null;
-    try {
-      final data = jsonDecode(raw);
-      if (data is Map) {
-        return Map<String, dynamic>.from(data);
-      }
-      return null;
-    } catch (e) {
-      _logger.warning('Failed to load recent change: $e');
-      return null;
-    }
+    return _withPathLock(path, () => _readUnlocked(path, _parseMap));
   }
 
   /// 清除最近一次变更摘要。
@@ -1214,49 +1216,45 @@ class CacheStorage {
 
   // ---------- 统计缓存（查询次数持久化）----------
 
-  /// 加载累计查询次数。
-  static int loadTotalQueryCount({String? account}) {
-    if (!_canAccessAccountCache(account)) {
-      return 0;
-    }
-    final path = account != null ? statsFileFor(account) : statsFile;
-    final raw = readTextWithRecovery(path, validator: _isJsonMap);
-    if (raw == null) {
-      return 0;
-    }
+  // 统计失败不能改变查询的成功状态，也不能被当作首次查询。
+  static int? _withCounter(String? account, int Function(String) action) {
+    if (!_canAccessAccountCache(account)) return null;
     try {
-      final data = jsonDecode(raw);
-      if (data is Map) {
-        final rawCount = data['total_queries'];
-        if (rawCount is int) return rawCount;
-        if (rawCount is num) return rawCount.toInt();
-        if (rawCount is String) return int.tryParse(rawCount) ?? 0;
-      }
-      return 0;
+      final path = account != null ? statsFileFor(account) : statsFile;
+      return CounterLock.run(_lockPath(path), () => action(path));
     } catch (e) {
-      _logger.warning('读取查询统计失败: ${e.runtimeType}');
-      return 0;
+      _logger.warning('查询统计不可用: ${e.runtimeType}');
+      return null;
     }
   }
 
-  /// 查询次数 +1 并持久化，返回新值。
-  static int incrementQueryCount({String? account}) {
-    if (!_canAccessAccountCache(account)) {
-      return 0;
+  static int loadTotalQueryCount({String? account}) =>
+      _withCounter(account, _queryCountUnlocked) ?? 0;
+
+  static int _queryCountUnlocked(String path) {
+    final data = _readUnlocked(path, _parseMap);
+    if (data == null && File(path).existsSync()) {
+      throw const FormatException('查询统计损坏');
     }
-    final path = account != null ? statsFileFor(account) : statsFile;
-    final next = loadTotalQueryCount(account: account) + 1;
-    atomicWriteJson(path, <String, dynamic>{'total_queries': next});
-    return next;
+    final count = data?['total_queries'];
+    if (count is num && count.isFinite) return count.toInt();
+    if (count is String) return int.tryParse(count) ?? 0;
+    return 0;
   }
 
-  /// 重置查询计数。
+  /// 读改写共用一次加锁。未能持久化时返回 null。
+  static int? incrementQueryCount({String? account}) =>
+      _withCounter(account, (path) {
+        final next = _queryCountUnlocked(path) + 1;
+        _writeUnlocked(path, _prettyEncoder.convert({'total_queries': next}));
+        return next;
+      });
+
   static void resetQueryCount({String? account}) {
-    if (!_canAccessAccountCache(account)) {
-      return;
-    }
-    final path = account != null ? statsFileFor(account) : statsFile;
-    atomicWriteJson(path, <String, dynamic>{'total_queries': 0});
+    _withCounter(account, (path) {
+      _writeUnlocked(path, _prettyEncoder.convert({'total_queries': 0}));
+      return 0;
+    });
   }
 
   /// 清除指定账号（默认当前账号）的本地缓存数据，返回各文件清理结果。

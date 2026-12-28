@@ -303,7 +303,7 @@ class _UnifiedLoginCardState extends ConsumerState<UnifiedLoginCard> {
                   if (!opened && mounted) ToastHost().show('无法打开链接');
                 },
                 child: const Text(
-                  '点击此处↗',
+                  '点击此处↗\uFE0E',
                   style: TextStyle(decoration: TextDecoration.underline),
                 ),
               ),

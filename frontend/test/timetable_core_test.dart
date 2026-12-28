@@ -204,6 +204,27 @@ void main() {
       expect(weekNumberForDate(DateTime.utc(2025, 8, 31), cal.weekStartDate!), 0);
     });
 
+    test('考试周不重复空周次调课，保留明确日期的补课', () {
+      final day = DateTime.utc(2026, 12, 28);
+      TimetableCourse course(String id, DateTime? date) => TimetableCourse(
+        id: id, kcName: '信仰学概论', weekday: 1, fromAdjustment: true,
+        startTime: day, endTime: day.add(const Duration(hours: 1)),
+        explicitDate: date,
+      );
+      final snap = TimetableSnapshot(
+        semesterId: sem3, weekStartDate: semMonday(sem3), fetchedAt: day,
+        teachingWeekCount: 16, courses: [course('empty', null), course('dated', day)],
+      );
+      expect(snap.currentWeekAt(day), 17);
+      expect(snap.currentWeekAt(DateTime.utc(2027, 1, 4)), 18);
+      expect(snap.currentWeekAt(DateTime.utc(2027, 1, 11)), isNull);
+      expect(coursesForWeek(snap, 17, includeNonCurrent: true).single.id, 'dated');
+      expect(coursesForWeek(snap, 18), isEmpty);
+      expect(snap.courses.first.dateInWeek(17, snap.weekStartDate), isNull);
+      expect(const AcademicWeek(19, 16).label(), 'J1');
+      expect(const AcademicWeek(20, 16).label(compact: true), 'J2');
+    });
+
     test('缓存中的第 17、18 周不计入 16 个教学周', () {
       final oldCache = {
         'semesterId': sem1,

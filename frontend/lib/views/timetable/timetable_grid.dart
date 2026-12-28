@@ -107,12 +107,7 @@ class TimetableGrid extends StatelessWidget {
     final days = <DateTime>[for (final n in dayNumbers) addDays(monday, n - 1)];
 
     // 数据周内包含课程（含非本周/调停/周末），用于决定显示与空态提示。
-    final weekCourses = <TimetableCourse>[
-      ..._coursesInGridWeek(snapshot, monday, week),
-      if (showNonCurrentWeek)
-        ...snapshot.courses.where((c) =>
-            c.explicitDate == null && c.weeks.isNotEmpty && !c.weeks.contains(week)),
-    ];
+    final weekCourses = coursesForWeek(snapshot, week, includeNonCurrent: showNonCurrentWeek);
     final weekOverlays = overlays.where((o) {
       final sd = wallDate(o.start);
       final ed = wallDate(o.end);
@@ -555,25 +550,7 @@ class TimetableGrid extends StatelessWidget {
   }
 
   /// 网格周内课程：本周有效课程 + 明确调停课（停课/补课）记录。
-  static List<TimetableCourse> _coursesInGridWeek(
-    TimetableSnapshot snapshot,
-    DateTime monday,
-    int week,
-  ) {
-    final out = <TimetableCourse>[];
-    final weekEnd = addDays(monday, 7);
-    for (final c in snapshot.courses) {
-      if (c.explicitDate != null) {
-        final d = wallDate(c.explicitDate!);
-        if (!d.isBefore(monday) && d.isBefore(weekEnd)) out.add(c);
-        continue;
-      }
-      if (c.weeks.isEmpty || c.weeks.contains(week)) {
-        out.add(c);
-      }
-    }
-    return out;
-  }
+
 }
 
 

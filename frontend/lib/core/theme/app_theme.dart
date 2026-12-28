@@ -240,7 +240,7 @@ class AppTheme {
   static const Color accentBright = Color(0xFF60A5FA);
   static const Color lightBorder = Color(0xFFE2E8F0);
   static const Color darkBorder = Color(0xFF334155);
-  static const Color success = Color(0xFF10B981);
+  static const Color success = Color(0xFF047857);
   static const Color warning = Color(0xFFF59E0B);
   static const Color error = Color(0xFFEF4444);
 

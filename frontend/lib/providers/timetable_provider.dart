@@ -39,27 +39,6 @@ bool isTimetableSemesterVisible(Semester s) {
 List<Semester> visibleTimetableSemesters(List<Semester> all) =>
     all.where(isTimetableSemesterVisible).toList(growable: false);
 
-extension TimetableSemesterDates on TimetableSnapshot {
-  // 普通课程的 startTime 仅携带钟点，实际上课日期由周次和星期共同确定。
-  DateTime? get firstCourseMonday {
-    DateTime? first;
-    for (final course in courses) {
-      if (course.isCancelled) continue;
-      final weeks = course.weeks.where((w) => w > 0);
-      final week = weeks.isEmpty ? 1 : weeks.reduce((a, b) => a < b ? a : b);
-      final date = course.dateInWeek(week, weekStartDate);
-      if (date != null && (first == null || date.isBefore(first))) first = date;
-    }
-    return first == null ? null : addDays(first, 1 - first.weekday);
-  }
-
-  int get firstCourseWeek {
-    final base = weekStartDate;
-    final start = firstCourseMonday;
-    return base == null || start == null ? 1 : weekNumberForDate(start, base);
-  }
-}
-
 /// 视图模式。
 enum TimetableViewMode { week, day }
 
@@ -230,12 +209,8 @@ class TimetableState {
   final bool refreshing;
   final bool loadingSemesters;
   final String? error;
-  // 排课仍用教务原始周次，展示从首次实际开课起算，跳过第 0 周。
   final int selectedWeek;
-  int get displayWeek {
-    final relative = selectedWeek - (snapshot?.firstCourseWeek ?? 1);
-    return relative >= 0 ? relative + 1 : relative;
-  }
+  int get displayWeek => selectedWeek > 0 ? selectedWeek : selectedWeek - 1;
   final int todayRequestId;
   final TimetableViewMode viewMode;
   final WeekendDisplay weekendDisplay;
@@ -553,7 +528,7 @@ class TimetableController extends StateNotifier<TimetableState> {
       if (snap == null || snap.weekStartDate == null) continue;
       final term = Semester(id: id, name: snap.semesterName);
       if (term.isVacationSemester || !isTimetableSemesterVisible(term)) continue;
-      final start = snap.firstCourseMonday;
+      final start = snap.weekStartDate;
       if (start != null) _starts[id] = start;
     }
   }
@@ -580,7 +555,7 @@ class TimetableController extends StateNotifier<TimetableState> {
     if (snapshot?.weekStartDate == null) return 1;
     final snap = snapshot!;
     final week = weekNumberForDate(beijingWallClock(state.clock()), snap.weekStartDate!);
-    final first = snap.firstCourseWeek;
+    final first = 1;
     if (week < first - 2) return first;
     final last = _lastWeek(snap);
     return week > last ? last : week;
@@ -861,7 +836,7 @@ class TimetableController extends StateNotifier<TimetableState> {
     if (week > last) {
       final next = _termAt(target);
       if (next != null && next.key != snap.semesterId &&
-          next.value.isAfter(snap.firstCourseMonday ?? snap.weekStartDate!)) {
+          next.value.isAfter(snap.weekStartDate!)) {
         selectSemester(next.key);
         final base = state.snapshot?.weekStartDate;
         if (base != null) {
@@ -892,7 +867,7 @@ class TimetableController extends StateNotifier<TimetableState> {
       chosen ??= id;
       chosenWeek ??= week;
       // 上学期批次的缓考可安排在新学期正式开课前。
-      final relative = week - snap.firstCourseWeek;
+      final relative = week - 1;
       if (relative == -1 || relative == -2) {
         chosen = id;
         chosenWeek = week;

@@ -279,7 +279,7 @@ class _NotificationForwardersPageState
   Widget _link(String text, String url) => InkWell(
     onTap: () => _openLink(url),
     child: Text(
-      '$text ↗',
+      '$text ↗\uFE0E',
       style: TextStyle(
         fontSize: 12,
         color: Theme.of(context).colorScheme.primary,

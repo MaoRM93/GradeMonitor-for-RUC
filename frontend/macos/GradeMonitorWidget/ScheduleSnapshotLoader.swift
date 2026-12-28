@@ -362,6 +362,9 @@ enum ScheduleSnapshotLoader {
     let day = comps.day ?? 1
     let weekdayIndex = comps.weekday ?? 1
     let weekdayText = chineseWeekday(for: weekdayIndex)
+    if (17...18).contains(teachingWeek) {
+      return ("\(month)月\(day)日  K\(teachingWeek - 16)", weekdayText)
+    }
     if teachingWeek > 0 {
       return ("\(month)月\(day)日  第\(teachingWeek)周", weekdayText)
     } else {

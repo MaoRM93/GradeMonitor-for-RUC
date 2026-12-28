@@ -57,7 +57,7 @@ Color activityStateColor(BuildContext context, RegistrationState state) {
   final scheme = Theme.of(context).colorScheme;
   switch (state) {
     case RegistrationState.available:
-      return const Color(0xFF10B981);
+      return const Color(0xFF047857);
     case RegistrationState.registered:
       return scheme.primary;
     case RegistrationState.full:

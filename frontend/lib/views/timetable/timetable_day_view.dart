@@ -2,6 +2,7 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../backend/service/timetable/timetable_models.dart';
 import '../../backend/service/timetable/timetable_schedule.dart';
@@ -113,16 +114,11 @@ class _TimetableDayViewState extends State<TimetableDayView> {
       );
     }
 
-    final courses = snap.courses.where((c) {
-      final d = wallDate(dayDate);
-      if (c.explicitDate != null) {
-        return sameWallDate(wallDate(c.explicitDate!), d);
-      }
-      if (c.weekday != d.weekday) return false;
-      final inWeek = c.weeks.isEmpty || c.weeks.contains(widget.week);
-      if (!widget.showNonCurrentWeek && !inWeek) return false;
-      return true;
-    }).toList();
+    final courses = coursesForWeek(snap, widget.week,
+        includeNonCurrent: widget.showNonCurrentWeek).where((c) =>
+        c.explicitDate != null
+            ? sameWallDate(wallDate(c.explicitDate!), wallDate(dayDate))
+            : c.weekday == dayDate.weekday).toList();
 
     final dayOverlays = widget.overlays.where((o) {
       final sd = wallDate(o.start);
@@ -237,7 +233,8 @@ class _TimetableDayViewState extends State<TimetableDayView> {
     if (entries.isEmpty) {
       agenda = _empty(
         context,
-        title: isToday ? '今日无课' : '当日无课',
+        title: isToday ? '今天似乎没有日程安排' : '当日无课',
+        illustrated: true,
         subtitle: isToday && tomorrowCourses.isNotEmpty
             ? _tomorrowPreview(tomorrowCourses)
             : null,
@@ -314,11 +311,52 @@ class _TimetableDayViewState extends State<TimetableDayView> {
   Widget _empty(
     BuildContext context, {
     required String title,
+    bool illustrated = false,
     String? subtitle,
     String? actionLabel,
     VoidCallback? onAction,
   }) {
     final theme = Theme.of(context);
+    if (illustrated) {
+      final scheme = theme.colorScheme;
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SvgPicture.asset(
+                'assets/empty_schedule.svg',
+                width: 64,
+                height: 62,
+                fit: BoxFit.contain,
+                excludeFromSemantics: true,
+                colorMapper: theme.brightness == Brightness.dark
+                    ? const _DarkScheduleArt()
+                    : null,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: theme.textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    )),
+                    if (subtitle != null && subtitle.isNotEmpty)
+                      Text(subtitle, maxLines: 2, overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        )),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -338,6 +376,17 @@ class _TimetableDayViewState extends State<TimetableDayView> {
         ),
       ),
     );
+  }
+}
+
+class _DarkScheduleArt extends ColorMapper {
+  const _DarkScheduleArt();
+
+  @override
+  Color substitute(String? id, String elementName, String attributeName, Color color) {
+    if (color == const Color(0xFF171717)) return const Color(0xFFECEAF0);
+    if (color == const Color(0xFFB4B4B4)) return const Color(0xFFA4A1AD);
+    return color;
   }
 }
 

@@ -196,6 +196,7 @@ ConflictResult conflicts(
   final endMax = wallEnd.add(commute);
   final titles = <String>[];
   var checkedAnyOccurrence = false;
+  var unresolved = false;
 
   for (final c in snapshot.courses) {
     if (c.isCancelled) continue;
@@ -204,10 +205,14 @@ ConflictResult conflicts(
     if (explicit != null) {
       candidateWeeks = weeks ?? const <int>[-999];
     } else {
-      if (c.weeks.isEmpty) return ConflictResult.unknown;
+      if (c.weeks.isEmpty) {
+        unresolved = true;
+        continue;
+      }
       candidateWeeks = weeks != null ? weeks.where(c.weeks.contains) : c.weeks;
     }
     for (final week in candidateWeeks) {
+      if (explicit == null && (week < 1 || week > weekCount)) continue;
       final interval = c.absoluteInterval(week, ws);
       if (interval == null) continue;
       checkedAnyOccurrence = true;
@@ -217,6 +222,7 @@ ConflictResult conflicts(
       }
     }
   }
+  if (unresolved && titles.isEmpty) return ConflictResult.unknown;
   if (!checkedAnyOccurrence && !snapshot.confirmedEmpty) {
     // 显式指定 weeks 且无交集 → 明确无冲突；否则有课程但无法展开授课周次 → 未知。
     final allCancelled = snapshot.courses.isNotEmpty && snapshot.courses.every((c) => c.isCancelled);
@@ -270,7 +276,10 @@ List<TimetableCourse> coursesForWeek(
       }
       continue;
     }
-    if (c.weeks.isEmpty || c.weeks.contains(week) || includeNonCurrent) {
+    if (c.weeks.isEmpty) continue;
+    if (snapshot.teachingWeekCount > 0 &&
+        (week < 1 || week > snapshot.teachingWeekCount)) continue;
+    if (c.weeks.contains(week) || includeNonCurrent) {
       result.add(c);
     }
   }
@@ -280,6 +289,6 @@ List<TimetableCourse> coursesForWeek(
 /// 判断课程在给定周是否“本周有效”（用于淡化显示）。
 bool isCourseInWeek(TimetableCourse c, int week) {
   if (c.explicitDate != null) return true;
-  if (c.weeks.isEmpty) return true;
+  if (c.weeks.isEmpty) return false;
   return c.weeks.contains(week);
 }

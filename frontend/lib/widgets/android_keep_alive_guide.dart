@@ -407,7 +407,7 @@ class _AndroidKeepAliveChecklistState extends State<AndroidKeepAliveChecklist>
                   InkWell(
                     onTap: () => openExternalUrl('https://dontkillmyapp.com/'),
                     child: Text(
-                      '查看 dontkillmyapp.com 完整机型指南 ↗',
+                      '查看 dontkillmyapp.com 完整机型指南 ↗\uFE0E',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w500,

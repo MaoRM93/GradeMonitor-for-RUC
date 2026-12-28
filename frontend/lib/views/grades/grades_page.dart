@@ -47,7 +47,11 @@ final _coreRankProvider = FutureProvider.autoDispose<_CoreRankResponse>((
 });
 
 class GradesPage extends ConsumerStatefulWidget {
-  const GradesPage({super.key});
+  const GradesPage({super.key, this.embedded = false});
+
+  /// 作为「学业发展」首标签挂载时为 true：隐藏独立顶栏并将 3 个快捷开关移至搜索栏位置。
+  final bool embedded;
+
   @override
   ConsumerState<GradesPage> createState() => _GradesPageState();
 }
@@ -55,6 +59,7 @@ class GradesPage extends ConsumerStatefulWidget {
 class _GradesPageState extends ConsumerState<GradesPage> {
   final _searchController = TextEditingController();
   String _searchQuery = '';
+  bool _mobileSearchOpen = false;
   String _semester = '全部';
   final Set<String> _calculationSemesters = <String>{};
   int _sortColumnIndex = 0;
@@ -72,78 +77,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
   /// 移动端已展开详情的课程 key 集合
   final Set<String> _expandedCourses = <String>{};
 
-  /// 按学期汇总统计（门数 / 学分 / GPA）
-  ///
-  /// GPA 口径与表内“绩点”列一致：`jd` 是学分绩点（绩点×学分），
-  /// 因此学期 GPA = Σjd ÷ Σxf，与 `GradeCourse.avgGpa` 的单课口径同源。
-  ///
-  /// **PF 制（两级制）课程不参与 GPA 计算**：既不计入分子 Σjd，
-  /// 也不计入分母 Σxf（与教务系统 `sumxf`/`pjxfjd` 口径一致）。
-  /// 门数仍按该学期全部课程统计（与下方表格所见门数一致）。
-  List<_SemesterStat> _semesterStats(List<GradeCourse> list) {
-    final grouped = <String, List<GradeCourse>>{};
-    for (final g in list) {
-      if (g.xnxq.isEmpty) continue;
-      grouped.putIfAbsent(g.xnxq, () => []).add(g);
-    }
-    final stats = <_SemesterStat>[];
-    grouped.forEach((term, courses) {
-      var credits = 0.0;
-      var jdSum = 0.0;
-      var counted = 0;
-      var passFail = 0;
-      for (final c in courses) {
-        // PF 制课程（P/F、合格/不合格…）整体剔除，不参与 GPA 与学分合计
-        if (CoreGpaUtil.isPassFail(c)) {
-          passFail++;
-          continue;
-        }
-        final xf = double.tryParse(c.xf);
-        final jd = double.tryParse(c.jd);
-        if (xf == null || xf <= 0 || jd == null) continue;
-        credits += xf;
-        jdSum += jd;
-        counted++;
-      }
-      stats.add(
-        _SemesterStat(
-          term: term,
-          count: courses.length,
-          countedCourses: counted,
-          passFailCourses: passFail,
-          credits: credits,
-          jdSum: jdSum,
-          gpa: credits > 0 ? jdSum / credits : null,
-        ),
-      );
-    });
-    // 学期降序（新学年在上，同学年：国际小学期 > 春季 > 秋季）
-    stats.sort((a, b) => SemesterOrder.compareDesc(a.term, b.term));
-    return stats;
-  }
-
-  /// 计算任意课程集合的学分加权平均绩点。
-  ///
-  /// 与学期卡片一致：PF 制课程及缺少有效学分/绩点的课程不参与计算。
-  double? _weightedGpa(Iterable<GradeCourse> courses) {
-    var credits = 0.0;
-    var jdSum = 0.0;
-    for (final course in courses) {
-      if (CoreGpaUtil.isPassFail(course)) continue;
-      final xf = double.tryParse(course.xf);
-      final jd = double.tryParse(course.jd);
-      if (xf == null || xf <= 0 || jd == null) continue;
-      credits += xf;
-      jdSum += jd;
-    }
-    return credits > 0 ? jdSum / credits : null;
-  }
-
-  int _numCmp(String a, String b) {
-    final na = double.tryParse(a) ?? 0;
-    final nb = double.tryParse(b) ?? 0;
-    return na.compareTo(nb);
-  }
+  _GradeSummary? _summary;
 
   @override
   void initState() {
@@ -198,37 +132,24 @@ class _GradesPageState extends ConsumerState<GradesPage> {
 
     // 学期筛选选项：来自全部成绩数据的学期集合（降序）
     final gradesList = gradesAsync.asData?.value ?? const <GradeCourse>[];
-    final semesterSet = <String>{
-      for (final g in gradesList)
-        if (g.xnxq.isNotEmpty) g.xnxq,
-    };
-    final semesterItems = <String>[
-      '全部',
-      ...SemesterOrder.sortDesc(semesterSet),
-    ];
+    // Provider 每次发布新成绩都会创建新列表。搜索和显示选项不影响统计。
+    var summary = _summary;
+    if (summary == null ||
+        !identical(summary.grades, gradesList) ||
+        summary.hideUnknown != hideUnknown) {
+      summary = _summary = _GradeSummary(gradesList, hideUnknown);
+    }
+    final semesterItems = summary.terms;
     final semesterValue = semesterItems.contains(_semester) ? _semester : '全部';
-
-    // 核心绩口径：白名单 ∩ 有效课程（与下方核心绩筛选所见课程集合一致）
-    final coreResult = gradesList.isEmpty
-        ? null
-        : CoreGpaUtil.analyze(gradesList);
-    final coreCount = coreResult?.courses.length ?? 0;
-    final coreText = coreResult?.gpaText ?? '-';
-
-    // 按学期统计（已应用“隐藏未知课程”口径，与表格所见一致）
-    final statSource = hideUnknown
-        ? gradesList.where((g) => g.kcname != '未知课程').toList()
-        : gradesList;
-    final trendSource = _scopeCore
-        ? statSource.where(CoreGpaUtil.isValidForCalc).toList()
-        : statSource;
-    final semesterStats = _semesterStats(trendSource);
-    final calculationTerms = semesterItems.where((term) => term != '全部');
-    final calculationCourses = statSource
-        .where((course) => _calculationSemesters.contains(course.xnxq))
-        .toList();
-    final calculationGpa = _weightedGpa(calculationCourses);
-    final calculationCoreGpa = CoreGpaUtil.analyze(calculationCourses).gpa;
+    final coreCount = summary.core.courses.length;
+    final coreText = summary.core.gpaText;
+    final statSource = summary.all;
+    final trendSource = _scopeCore ? summary.coreVisible : statSource;
+    final semesterStats = _scopeCore ? summary.coreStats : summary.allStats;
+    final calculationTerms = semesterItems.skip(1);
+    final (calculationGpa, calculationCoreGpa) = summary.calculate(
+      _calculationSemesters,
+    );
 
     final compact = isCompactLayout(context);
     final hPad = compact ? 16.0 : 28.0;
@@ -560,6 +481,179 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                   ),
                 );
 
+                if (widget.embedded) {
+                  final searchToggleButton = IconButton(
+                    key: const ValueKey('grades-search-toggle-button'),
+                    tooltip: _mobileSearchOpen ? '收起搜索' : '搜索课程',
+                    style: IconButton.styleFrom(
+                      backgroundColor: AppShape.insetFill(colorScheme),
+                      foregroundColor:
+                          (_mobileSearchOpen || _searchQuery.isNotEmpty)
+                          ? colorScheme.primary
+                          : colorScheme.onSurface.withValues(alpha: .78),
+                      shape: const CircleBorder(),
+                      fixedSize: const Size.square(38),
+                      minimumSize: const Size.square(38),
+                      padding: EdgeInsets.zero,
+                      iconSize: 20,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () {
+                      setState(() {
+                        _mobileSearchOpen = !_mobileSearchOpen;
+                        if (!_mobileSearchOpen && _searchQuery.isNotEmpty) {
+                          _searchController.clear();
+                          _searchQuery = '';
+                        }
+                      });
+                    },
+                    icon: Icon(
+                      _mobileSearchOpen
+                          ? Icons.close_rounded
+                          : Icons.search_rounded,
+                      size: 20,
+                    ),
+                  );
+
+                  final actionButtons = Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (hasSearch) ...[
+                        searchToggleButton,
+                        const SizedBox(width: 8),
+                      ],
+                      IconButton(
+                        key: const ValueKey('grades-hide-scores-button'),
+                        tooltip: _hideScores ? '显示成绩' : '隐藏成绩',
+                        style: IconButton.styleFrom(
+                          backgroundColor: AppShape.insetFill(colorScheme),
+                          foregroundColor: _hideScores
+                              ? colorScheme.primary
+                              : colorScheme.onSurface.withValues(alpha: .78),
+                          shape: const CircleBorder(),
+                          fixedSize: const Size.square(38),
+                          minimumSize: const Size.square(38),
+                          padding: EdgeInsets.zero,
+                          iconSize: 20,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: _toggleHideScores,
+                        icon: Icon(
+                          _hideScores
+                              ? Icons.visibility_off_outlined
+                              : Icons.visibility_outlined,
+                          size: 20,
+                        ),
+                      ),
+                      if (semesterStats.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        FeatureGate(
+                          flag: FeatureGateService.flag1014SemesterStats,
+                          fallback: const SizedBox.shrink(),
+                          child: IconButton(
+                            key: const ValueKey('grades-calculator-button'),
+                            tooltip: '抽取计算',
+                            style: IconButton.styleFrom(
+                              backgroundColor: AppShape.insetFill(colorScheme),
+                              foregroundColor: _calculationSemesters.isEmpty
+                                  ? colorScheme.onSurface.withValues(
+                                      alpha: .78,
+                                    )
+                                  : colorScheme.primary,
+                              shape: const CircleBorder(),
+                              fixedSize: const Size.square(38),
+                              minimumSize: const Size.square(38),
+                              padding: EdgeInsets.zero,
+                              iconSize: 20,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () => _showCalculationSemesterDialog(
+                              calculationTerms.toList(),
+                              statSource: statSource,
+                            ),
+                            icon: Badge(
+                              isLabelVisible: _calculationSemesters.isNotEmpty,
+                              backgroundColor: colorScheme.primary,
+                              smallSize: 6,
+                              child: const Icon(
+                                Icons.calculate_outlined,
+                                size: 20,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 8),
+                      IconButton(
+                        key: const ValueKey('grades-table-view-button'),
+                        tooltip: _mobileTableView ? '卡片视图' : '表格视图',
+                        style: IconButton.styleFrom(
+                          backgroundColor: AppShape.insetFill(colorScheme),
+                          foregroundColor: _mobileTableView
+                              ? colorScheme.primary
+                              : colorScheme.onSurface.withValues(alpha: .78),
+                          shape: const CircleBorder(),
+                          fixedSize: const Size.square(38),
+                          minimumSize: const Size.square(38),
+                          padding: EdgeInsets.zero,
+                          iconSize: 20,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: () => setState(
+                          () => _mobileTableView = !_mobileTableView,
+                        ),
+                        icon: Icon(
+                          _mobileTableView
+                              ? Icons.view_agenda_outlined
+                              : Icons.table_chart_outlined,
+                          size: 20,
+                        ),
+                      ),
+                    ],
+                  );
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          actionButtons,
+                          if (hasScope) ...[
+                            const Spacer(),
+                            SizedBox(
+                              width: rightControlWidth,
+                              child: scopeDropdown,
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (hasSearch &&
+                          (_mobileSearchOpen || _searchQuery.isNotEmpty)) ...[
+                        const SizedBox(height: 10),
+                        searchControl,
+                      ],
+                      if (hasSemester || hasSort) ...[
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            if (hasSemester) Expanded(child: semesterDropdown),
+                            if (hasSemester && hasSort)
+                              const SizedBox(width: 8),
+                            if (hasSort)
+                              SizedBox(
+                                width: rightControlWidth,
+                                child: _buildMobileSortChip(
+                                  colorScheme,
+                                  height: controlHeight,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  );
+                }
+
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -752,15 +846,6 @@ class _GradesPageState extends ConsumerState<GradesPage> {
     final totalQueries = ref.watch(
       monitorProvider.select((s) => s.totalQueries),
     );
-    final trendPoints = [
-      for (final stat in semesterStats.reversed)
-        SemesterGpaPoint(
-          term: stat.term,
-          count: stat.count,
-          credits: stat.credits,
-          gpa: stat.gpa,
-        ),
-    ];
     final compactHeaderWidget = Padding(
       padding: EdgeInsets.fromLTRB(hPad, 0, hPad, compact ? 10 : 12),
       child: _buildMobileOverview(
@@ -780,72 +865,20 @@ class _GradesPageState extends ConsumerState<GradesPage> {
             : null,
         coreText: coreText,
         totalQueries: totalQueries,
-        trendPoints: trendPoints,
+        trendPoints: _scopeCore ? summary.corePoints : summary.allPoints,
         selectedTerm: semesterValue,
         isLoading: gradesAsync.isLoading && gradesList.isEmpty,
         compact: compact,
       ),
     );
 
-    List<GradeCourse> filterAndSort(List<GradeCourse> grades) {
-      final list = hideUnknown
-          ? grades.where((g) => g.kcname != '未知课程').toList()
-          : grades;
-      final bySemester = semesterValue == '全部'
-          ? list
-          : list.where((g) => g.xnxq == semesterValue).toList();
-      final inScope = _scopeCore
-          ? bySemester
-                .where(
-                  (g) => (coreResult?.courses ?? const <GradeCourse>[])
-                      .contains(g),
-                )
-                .toList()
-          : bySemester;
-      final filtered = _searchQuery.isEmpty
-          ? inScope
-          : inScope
-                .where(
-                  (g) => g.kcname.toLowerCase().contains(
-                    _searchQuery.toLowerCase(),
-                  ),
-                )
-                .toList();
-      final sorted = List<GradeCourse>.from(filtered);
-      sorted.sort((a, b) {
-        int cmp;
-        switch (_sortColumnIndex) {
-          case 0:
-            cmp = SemesterOrder.compareAsc(a.xnxq, b.xnxq);
-            break;
-          case 1:
-            cmp = a.kcname.compareTo(b.kcname);
-            break;
-          case 2:
-            cmp = _numCmp(a.xf, b.xf);
-            break;
-          case 3:
-            cmp = _numCmp(a.cjxm1, b.cjxm1);
-            break;
-          case 4:
-            cmp = _numCmp(a.cjxm3, b.cjxm3);
-            break;
-          case 5:
-            cmp = _numCmp(a.zcj, b.zcj);
-            break;
-          case 6:
-            cmp = _numCmp(a.jd, b.jd);
-            break;
-          case 7:
-            cmp = _numCmp(a.avgGpa, b.avgGpa);
-            break;
-          default:
-            cmp = 0;
-        }
-        return _sortAscending ? cmp : -cmp;
-      });
-      return sorted;
-    }
+    final sorted = summary.rows(
+      _scopeCore,
+      semesterValue,
+      _searchQuery,
+      _sortColumnIndex,
+      _sortAscending,
+    );
 
     String emptyMessage() => _searchQuery.isNotEmpty
         ? '无匹配结果'
@@ -950,34 +983,34 @@ class _GradesPageState extends ConsumerState<GradesPage> {
           top: false,
           child: CustomScrollView(
             slivers: [
-              SliverPersistentHeader(
-                pinned: true,
-                delegate: CollapsingTopBarDelegate(
-                  title: '成绩单',
-                  topInset: topInset,
-                  horizontalPadding: hPad,
-                  backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-                  titleColor: colorScheme.onSurface,
-                  expandedHeight: 64,
-                  collapsedHeight: 50,
-                  expandedFontSize: 24,
-                  collapsedFontSize: 18,
-                  expandedBottomOffset: 8,
-                  trailing: mobileTrailing,
-                  revisionKey: (
-                    _hideScores,
-                    _mobileTableView,
-                    _calculationSemesters.isNotEmpty,
-                    semesterStats.isNotEmpty,
+              if (!widget.embedded)
+                SliverPersistentHeader(
+                  pinned: true,
+                  delegate: CollapsingTopBarDelegate(
+                    title: '成绩单',
+                    topInset: topInset,
+                    horizontalPadding: hPad,
+                    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+                    titleColor: colorScheme.onSurface,
+                    expandedHeight: 64,
+                    collapsedHeight: 50,
+                    expandedFontSize: 24,
+                    collapsedFontSize: 18,
+                    expandedBottomOffset: 8,
+                    trailing: mobileTrailing,
+                    revisionKey: (
+                      _hideScores,
+                      _mobileTableView,
+                      _calculationSemesters.isNotEmpty,
+                      semesterStats.isNotEmpty,
+                    ),
                   ),
                 ),
-              ),
               SliverToBoxAdapter(child: compactHeaderWidget),
               SliverToBoxAdapter(child: bannerWidget),
               SliverToBoxAdapter(child: toolbarWidget),
               ...gradesAsync.when(
-                data: (grades) {
-                  final sorted = filterAndSort(grades);
+                data: (_) {
                   if (sorted.isEmpty) {
                     return [
                       SliverFillRemaining(
@@ -1066,8 +1099,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
             if (semesterStats.isNotEmpty)
               SliverToBoxAdapter(child: statsWidget),
             ...gradesAsync.when(
-              data: (grades) {
-                final sorted = filterAndSort(grades);
+              data: (_) {
                 if (sorted.isEmpty) {
                   return [
                     SliverFillRemaining(
@@ -1452,7 +1484,9 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '加权 ${_maskScore(c.zcj.isEmpty ? '-' : c.zcj)}',
+                        _hideScores || c.zcj.isEmpty
+                            ? _maskScore(c.zcj.isEmpty ? '-' : c.zcj)
+                            : '${c.zcj}${double.tryParse(c.zcj) != null ? ' 分' : ''}',
                         style: TextStyle(
                           fontSize: 11.5,
                           color: cs.onSurface.withValues(alpha: .55),
@@ -1655,7 +1689,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
           final selectedCourses = statSource
               .where((course) => pending.contains(course.xnxq))
               .toList();
-          final previewGpa = _weightedGpa(selectedCourses);
+          final previewGpa = _GradeSummary._weightedGpa(selectedCourses);
           final previewCoreGpa = CoreGpaUtil.analyze(selectedCourses).gpa;
           final previewGpaText = previewGpa?.toStringAsFixed(2) ?? '-';
           final previewCoreText = previewCoreGpa?.toStringAsFixed(2) ?? '-';
@@ -2249,15 +2283,18 @@ class _GradesPageState extends ConsumerState<GradesPage> {
       CoreGpaUtil.passFailDisplayLabel(course) ?? course.avgGpa;
 
   TextStyle _gpaStyle(String gpa, ColorScheme cs) {
+    final green = cs.brightness == Brightness.dark
+        ? const Color(0xFF34D399)
+        : const Color(0xFF047857);
     if (gpa == 'P') {
-      return const TextStyle(
-        fontWeight: FontWeight.w500,
-        color: Color(0xFF10B981),
+      return TextStyle(
+        fontWeight: FontWeight.w700,
+        color: green,
       );
     }
     if (gpa == 'F') {
       return const TextStyle(
-        fontWeight: FontWeight.w500,
+        fontWeight: FontWeight.w700,
         color: Color(0xFFEF4444),
       );
     }
@@ -2265,7 +2302,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
     Color c = cs.onSurface;
     if (v != null) {
       if (v >= 4.0) {
-        c = const Color(0xFF10B981);
+        c = green;
       } else if (v >= 3.3) {
         c = const Color(0xFF3B82F6);
       } else if (v >= 2.0) {
@@ -2274,7 +2311,7 @@ class _GradesPageState extends ConsumerState<GradesPage> {
         c = const Color(0xFFEF4444);
       }
     }
-    return TextStyle(fontWeight: FontWeight.w500, color: c);
+    return TextStyle(fontWeight: FontWeight.w700, color: c);
   }
 }
 
@@ -2364,5 +2401,163 @@ class _DesktopTableHeaderDelegate extends SliverPersistentHeaderDelegate {
         oldDelegate.backgroundColor != backgroundColor ||
         oldDelegate.revisionKey != revisionKey ||
         oldDelegate.child != child;
+  }
+}
+
+class _GradeSummary {
+  _GradeSummary(this.grades, this.hideUnknown);
+  final List<GradeCourse> grades;
+  final bool hideUnknown;
+  late final terms = [
+    '全部',
+    ...SemesterOrder.sortDesc({
+      for (final g in grades)
+        if (g.xnxq.isNotEmpty) g.xnxq,
+    }),
+  ];
+  late final core = CoreGpaUtil.analyze(grades);
+  List<GradeCourse> _visible(List<GradeCourse> list) =>
+      hideUnknown ? list.where((g) => g.kcname != '未知课程').toList() : list;
+  late final all = _visible(grades);
+  late final coreVisible = _visible(core.courses);
+  late final allStats = _semesterStats(all);
+  late final coreStats = _semesterStats(coreVisible);
+
+  late final allPoints = _points(allStats);
+  late final corePoints = _points(coreStats);
+  static List<SemesterGpaPoint> _points(List<_SemesterStat> semesterStats) => [
+    for (final stat in semesterStats.reversed)
+      SemesterGpaPoint(
+        term: stat.term,
+        count: stat.count,
+        credits: stat.credits,
+        gpa: stat.gpa,
+      ),
+  ];
+  (bool, String, String, int, bool)? _lastFilter;
+  late List<GradeCourse> _rows;
+
+  List<GradeCourse> rows(
+    bool coreOnly,
+    String semesterValue,
+    String search,
+    int column,
+    bool ascending,
+  ) {
+    final query = search.toLowerCase();
+    final filter = (coreOnly, semesterValue, query, column, ascending);
+    if (filter == _lastFilter) return _rows;
+    final trendSource = coreOnly ? coreVisible : all;
+    final sorted = trendSource
+        .where(
+          (g) =>
+              (semesterValue == '全部' || g.xnxq == semesterValue) &&
+              (query.isEmpty || g.kcname.toLowerCase().contains(query)),
+        )
+        .toList();
+    int compare(GradeCourse a, GradeCourse b) => column == 0
+        ? SemesterOrder.compareAsc(a.xnxq, b.xnxq)
+        : a.kcname.compareTo(b.kcname);
+    if (column < 2) {
+      sorted.sort((a, b) => ascending ? compare(a, b) : -compare(a, b));
+    } else {
+      double value(GradeCourse g) =>
+          double.tryParse(switch (column) {
+            2 => g.xf,
+            3 => g.cjxm1,
+            4 => g.cjxm3,
+            5 => g.zcj,
+            6 => g.jd,
+            _ => g.avgGpa,
+          }) ??
+          0;
+      final keys = {for (final g in sorted) g: value(g)};
+      sorted.sort(
+        (a, b) => ascending
+            ? keys[a]!.compareTo(keys[b]!)
+            : keys[b]!.compareTo(keys[a]!),
+      );
+    }
+    _lastFilter = filter;
+    return _rows = sorted;
+  }
+
+  Set<String> _selection = {};
+  (double?, double?) _result = (null, null);
+  (double?, double?) calculate(Set<String> selected) {
+    if (_selection.length != selected.length ||
+        !_selection.containsAll(selected)) {
+      _selection = Set.of(selected);
+      final courses = all.where((c) => selected.contains(c.xnxq)).toList();
+      _result = (_weightedGpa(courses), CoreGpaUtil.analyze(courses).gpa);
+    }
+    return _result;
+  }
+
+  /// 按学期汇总统计（门数 / 学分 / GPA）
+  ///
+  /// GPA 口径与表内“绩点”列一致：`jd` 是学分绩点（绩点×学分），
+  /// 因此学期 GPA = Σjd ÷ Σxf，与 `GradeCourse.avgGpa` 的单课口径同源。
+  ///
+  /// **PF 制（两级制）课程不参与 GPA 计算**：既不计入分子 Σjd，
+  /// 也不计入分母 Σxf（与教务系统 `sumxf`/`pjxfjd` 口径一致）。
+  /// 门数仍按该学期全部课程统计（与下方表格所见门数一致）。
+  List<_SemesterStat> _semesterStats(List<GradeCourse> list) {
+    final grouped = <String, List<GradeCourse>>{};
+    for (final g in list) {
+      if (g.xnxq.isEmpty) continue;
+      grouped.putIfAbsent(g.xnxq, () => []).add(g);
+    }
+    final stats = <_SemesterStat>[];
+    grouped.forEach((term, courses) {
+      var credits = 0.0;
+      var jdSum = 0.0;
+      var counted = 0;
+      var passFail = 0;
+      for (final c in courses) {
+        // PF 制课程（P/F、合格/不合格…）整体剔除，不参与 GPA 与学分合计
+        if (CoreGpaUtil.isPassFail(c)) {
+          passFail++;
+          continue;
+        }
+        final xf = double.tryParse(c.xf);
+        final jd = double.tryParse(c.jd);
+        if (xf == null || xf <= 0 || jd == null) continue;
+        credits += xf;
+        jdSum += jd;
+        counted++;
+      }
+      stats.add(
+        _SemesterStat(
+          term: term,
+          count: courses.length,
+          countedCourses: counted,
+          passFailCourses: passFail,
+          credits: credits,
+          jdSum: jdSum,
+          gpa: credits > 0 ? jdSum / credits : null,
+        ),
+      );
+    });
+    // 学期降序（新学年在上，同学年：国际小学期 > 春季 > 秋季）
+    stats.sort((a, b) => SemesterOrder.compareDesc(a.term, b.term));
+    return stats;
+  }
+
+  /// 计算任意课程集合的学分加权平均绩点。
+  ///
+  /// 与学期卡片一致：PF 制课程及缺少有效学分/绩点的课程不参与计算。
+  static double? _weightedGpa(Iterable<GradeCourse> courses) {
+    var credits = 0.0;
+    var jdSum = 0.0;
+    for (final course in courses) {
+      if (CoreGpaUtil.isPassFail(course)) continue;
+      final xf = double.tryParse(course.xf);
+      final jd = double.tryParse(course.jd);
+      if (xf == null || xf <= 0 || jd == null) continue;
+      credits += xf;
+      jdSum += jd;
+    }
+    return credits > 0 ? jdSum / credits : null;
   }
 }

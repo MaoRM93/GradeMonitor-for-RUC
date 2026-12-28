@@ -102,7 +102,7 @@ class ActivitiesPage extends StatelessWidget {
 }
 
 class EmbeddedContentNavigator extends StatefulWidget {
-  const EmbeddedContentNavigator({required this.child});
+  const EmbeddedContentNavigator({super.key, required this.child});
   final Widget child;
 
   @override
@@ -241,9 +241,6 @@ class ActivitySectionPage extends StatelessWidget {
     );
   }
 }
-
-/// 兼容别名。
-typedef ActivityPage = ActivitiesPage;
 
 class _ActivityScope extends ConsumerWidget {
   const _ActivityScope({

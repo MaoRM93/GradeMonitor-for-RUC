@@ -1,7 +1,7 @@
 /// 教务系统期末考试日程检测与缓存服务。
 ///
 /// 规则：
-/// - 仅真实教学周第 14、15、16 周自动检测；
+/// - 仅真实教学周第 14–18 周自动检测；
 /// - 尚未取得有效数据前：北京时间 08:30–19:30 每 50 分钟最多检测一次；
 /// - 已取得有效数据后：每 72 小时最多检测一次；
 /// - 检测失败、空结果、解析异常、认证失败、缺少凭据均计入节流，不删除旧数据；
@@ -487,7 +487,7 @@ class ExamScheduleService {
   static const String _cacheFileName = 'exam_schedule_cache.json';
   static const String _lockFileName = 'exam_schedule.lock';
 
-  static const Set<int> autoFetchWeeks = <int>{14, 15, 16};
+  static const Set<int> autoFetchWeeks = <int>{14, 15, 16, 17, 18};
   static const int _windowStartMinutes = 8 * 60 + 30; // 08:30
   static const int _windowEndMinutes = 19 * 60 + 30; // 19:30
   static const Duration _emptyRetryInterval = Duration(minutes: 50);
@@ -1042,8 +1042,8 @@ class ExamScheduleService {
 
   /// 重试持久化待发送通知；不发起任何教务网络请求。
   ///
-  /// 生产入口传入当前真实学期与教学周，只投递该学期在第 14–16 周产生的待发通知，
-  /// 避免寒暑假、第 17 周或新学期错误补发过期考试通知。
+  /// 生产入口传入当前真实学期与教学周，只投递该学期在第 14–18 周产生的待发通知，
+  /// 避免寒暑假或新学期错误补发过期考试通知。
   Future<void> flushPendingNotifications({
     String? account,
     String? semesterId,
@@ -1870,8 +1870,8 @@ class ExamScheduleService {
         calendarAvailable: false,
       );
     }
-    // 先依据真实校历校验当前学期与教学周，只有处于第 14–16 周时才重试该学期的
-    // 历史待发送通知，避免寒暑假、第 17 周或新学期补发过期考试通知。
+    // 先依据真实校历校验当前学期与教学周，只有处于第 14–18 周时才重试该学期的
+    // 历史待发送通知，避免寒暑假或新学期补发过期考试通知。
     final ctx = resolveCachedSemesterContext(
       resolvedAccount,
       nowWall,

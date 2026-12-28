@@ -335,7 +335,7 @@ class UnifiedScheduleEngine {
   ) {
     if (weekStartDate == null || teachingWeekCount <= 0) return null;
     final w = weekNumberForDate(wallDateOnly, weekStartDate);
-    if (w < 1 || w > teachingWeekCount) return null;
+    if (!AcademicWeek(w, teachingWeekCount).active) return null;
     return w;
   }
 

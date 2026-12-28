@@ -62,7 +62,7 @@ class TimetableToolbar extends StatelessWidget {
     final scheme = theme.colorScheme;
     final hasSnapshot = state.snapshot != null;
     final maxWeek = hasSnapshot ? state.snapshot!.teachingWeekCount : 0;
-    final week = state.displayWeek;
+    final week = AcademicWeek(state.selectedWeek, maxWeek);
     final refreshing = state.refreshing;
 
     final semesterButton = _SemesterButton(
@@ -147,7 +147,7 @@ class TimetableToolbar extends StatelessWidget {
                 child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
               child: Text(
-                '第$week周',
+                week.label(compact: true),
                 maxLines: 1,
                 textAlign: TextAlign.center,
                 overflow: TextOverflow.ellipsis,
@@ -168,7 +168,7 @@ class TimetableToolbar extends StatelessWidget {
                   children: [
                     Flexible(
                       child: Text(
-                        '第 $week 周',
+                        week.label(),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.titleSmall?.copyWith(

@@ -21,6 +21,7 @@ import '../../providers/monitor_provider.dart';
 import '../../providers/timetable_provider.dart';
 import '../timetable/timetable_section.dart';
 import '../scheme/scheme_core.dart';
+import '../portal/portal_favorites_grid.dart';
 import '../../providers/grades_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../providers/unified_auth_provider.dart';
@@ -499,11 +500,11 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                         ],
                       ),
                     ),
-                  if (!viewOnly ||
-                      ref.watch(
+                  if (ref.watch(
                         unifiedAuthProvider.select((view) => view.showVExpiry),
-                      ))
-                    // 第二条：最新动态或微账号失效提示。
+                      ) ||
+                      (!viewOnly && _hasRecentLatestMessage()))
+                    // 第二条：最新动态（仅 3 小时内有新消息时展示）或微账号失效提示。
                     FeatureGate(
                       flag: FeatureGateService.flag1003LatestCard,
                       child: Column(
@@ -548,6 +549,11 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                             ),
                           ],
                         ),
+                      ),
+                    if ((Platform.isAndroid || Platform.isIOS) && compact)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 12),
+                        child: PortalFavoritesGridCard(maxCount: 50),
                       ),
                   ],
                 ];
@@ -1191,6 +1197,24 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
   }
 
   /// 手动切换历史/事件类型后的动态池：优先展示未读的重要事件。
+  /// 仅在最近 3 小时内存在最新动态消息时返回 true，避免过期消息长期占据首页空间。
+  bool _hasRecentLatestMessage() {
+    final pool = _historyPool();
+    if (pool.isEmpty) return false;
+    final now = DateTime.now();
+    const maxAge = Duration(hours: 3);
+    for (final e in pool) {
+      final parsed = DateTime.tryParse(e.at);
+      if (parsed == null) continue;
+      final age = now.difference(parsed.toLocal());
+      if (!age.isNegative && age <= maxAge) return true;
+      if (age.isNegative && age.abs() <= const Duration(minutes: 5)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   List<NotificationCenterEntry> _historyPool() {
     if (_history.isNotEmpty) return _history;
     final legacy = _latestChange;
@@ -1436,7 +1460,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     );
     final courseCountTile = _StatTileData(
       icon: Icons.menu_book_rounded,
-      iconColor: const Color(0xFF10B981),
+      iconColor: const Color(0xFF047857),
       label: '修读课程',
       value: rd?.countnum ?? 'N/A',
       numberSize: compact ? 40 : 60,

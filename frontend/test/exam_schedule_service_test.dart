@@ -149,8 +149,8 @@ void main() {
       );
     });
 
-    test('仅第 14、15、16 周且在 08:30–19:30 允许自动检测', () {
-      for (final week in <int>[13, 17, 0, -1]) {
+    test('仅第 14–18 周且在 08:30–19:30 允许自动检测', () {
+      for (final week in <int>[13, 19, 0, -1]) {
         expect(
           svc.shouldAutoFetch(
             currentWeek: week,
@@ -168,7 +168,7 @@ void main() {
         ),
         isFalse,
       );
-      for (final week in <int>[14, 15, 16]) {
+      for (final week in <int>[14, 15, 16, 17, 18]) {
         expect(
           svc.shouldAutoFetch(
             currentWeek: week,
@@ -1443,7 +1443,7 @@ void main() {
       expect(svc.pendingNotificationCountForTest(), 0);
     });
 
-    test('历史待发送通知仅在当前学期第 14–16 周重试，过期学期被清理', () async {
+    test('历史待发送通知仅在当前学期第 14–18 周重试，过期学期被清理', () async {
       notificationShouldFail = true;
       svc.testTransport = successTransport();
       final t0 = DateTime(2026, 12, 14, 9, 0);

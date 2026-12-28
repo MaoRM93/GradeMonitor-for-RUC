@@ -1298,7 +1298,9 @@ void ScheduleWidgetWindow::Paint(HDC /*hdc*/, const RECT& client_rect) {
     std::wstring date_prefix =
         std::to_wstring(local_now.wMonth) + L"月" +
         std::to_wstring(local_now.wDay) + L"日  ";
-    if (snapshot_.teaching_week > 0) {
+    if (snapshot_.teaching_week == 17 || snapshot_.teaching_week == 18) {
+      date_prefix += L"K" + std::to_wstring(snapshot_.teaching_week - 16) + L"  ";
+    } else if (snapshot_.teaching_week > 0) {
       date_prefix +=
           L"第" + std::to_wstring(snapshot_.teaching_week) + L"周  ";
     }

@@ -2,9 +2,26 @@
 <network-security-config>
     <!-- 默认强制 HTTPS，禁止外部明文传输 -->
     <base-config cleartextTrafficPermitted="false" />
-    <!-- 仅允许本地回环地址走 HTTP（内置 Dart 本地后端 127.0.0.1:18923） -->
+    <!-- 仅允许本地回环、校内域名及校内财务内网子网 IP（10.21.2.30–45）走 HTTP -->
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">127.0.0.1</domain>
         <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="true">ruc.edu.cn</domain>
+        <domain includeSubdomains="false">10.21.2.30</domain>
+        <domain includeSubdomains="false">10.21.2.31</domain>
+        <domain includeSubdomains="false">10.21.2.32</domain>
+        <domain includeSubdomains="false">10.21.2.33</domain>
+        <domain includeSubdomains="false">10.21.2.34</domain>
+        <domain includeSubdomains="false">10.21.2.35</domain>
+        <domain includeSubdomains="false">10.21.2.36</domain>
+        <domain includeSubdomains="false">10.21.2.37</domain>
+        <domain includeSubdomains="false">10.21.2.38</domain>
+        <domain includeSubdomains="false">10.21.2.39</domain>
+        <domain includeSubdomains="false">10.21.2.40</domain>
+        <domain includeSubdomains="false">10.21.2.41</domain>
+        <domain includeSubdomains="false">10.21.2.42</domain>
+        <domain includeSubdomains="false">10.21.2.43</domain>
+        <domain includeSubdomains="false">10.21.2.44</domain>
+        <domain includeSubdomains="false">10.21.2.45</domain>
     </domain-config>
 </network-security-config>

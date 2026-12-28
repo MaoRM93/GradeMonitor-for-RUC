@@ -310,6 +310,26 @@ class UpdateService {
   static Future<List<Map<String, dynamic>>?> Function()?
   cnbReleasesLoaderOverride;
 
+  /// 测试时覆盖当前平台标识（`android` / `ios` / `macos` / `windows` / `linux`）。
+  @visibleForTesting
+  static String? platformOverride;
+
+  /// 测试时覆盖当前已安装版本号。
+  @visibleForTesting
+  static String? currentVersionOverride;
+
+  /// 当前运行平台标识。
+  static String get currentPlatformKey {
+    final override = platformOverride;
+    if (override != null) return override.trim().toLowerCase();
+    if (Platform.isAndroid) return 'android';
+    if (Platform.isIOS) return 'ios';
+    if (Platform.isMacOS) return 'macos';
+    if (Platform.isWindows) return 'windows';
+    if (Platform.isLinux) return 'linux';
+    return '';
+  }
+
   Future<List<Map<String, dynamic>>?> _fetchReleaseList({bool force = false}) {
     final override = githubReleasesLoaderOverride;
     if (override != null) return override();
@@ -537,7 +557,10 @@ class UpdateService {
     final allowBeta = includePrerelease ?? checkBetaUpdatesEnabled;
     _checking = true;
     try {
-      if (_currentVersion.isEmpty) {
+      if (currentVersionOverride != null &&
+          currentVersionOverride!.trim().isNotEmpty) {
+        _currentVersion = currentVersionOverride!.trim();
+      } else if (_currentVersion.isEmpty) {
         try {
           _currentVersion = await _resolveCurrentVersion();
         } catch (_) {}
@@ -552,6 +575,7 @@ class UpdateService {
           Map<String, dynamic>? data;
 
           String? stableTag;
+          var anyAppReleaseFound = false;
           if (allowBeta) {
             final results = await Future.wait<Object?>([
               _fetchPrimaryLatestUpdate().catchError((_) => null),
@@ -571,12 +595,21 @@ class UpdateService {
             if (mergedReleases.isNotEmpty) {
               fetchedReleases = mergedReleases;
             }
-            // 从同一批结果筛选正式版，避免较新的测试包掩盖本机的预发行状态。
+            anyAppReleaseFound =
+                _pickBestReleaseCandidate(
+                  primary: primary,
+                  cnbReleases: cnbList,
+                  githubReleases: ghList,
+                  allowPrerelease: true,
+                ) !=
+                null;
+            // 从同一批结果筛选本平台正式版，避免较新的测试包或其它平台包掩盖本机状态。
             final stable = _pickBestReleaseCandidate(
               primary: primary,
               cnbReleases: cnbList,
               githubReleases: ghList,
               allowPrerelease: false,
+              requirePlatformAsset: true,
             );
             stableTag = stable?.data['tag_name'] as String?;
             final picked = _pickBestReleaseCandidate(
@@ -584,19 +617,28 @@ class UpdateService {
               cnbReleases: cnbList,
               githubReleases: ghList,
               allowPrerelease: true,
+              requirePlatformAsset: true,
             );
             if (picked != null) {
               data = picked.data;
               source = picked.source;
             }
           } else {
-            // 1) 直接检测 CNB 最新正式版 Release
+            // 1) 直接检测 CNB 最新正式版 Release（仅选取包含本平台安装包的发布）
             final cnbList = await _fetchCnbReleaseList(force: !silent);
             if (cnbList != null && cnbList.isNotEmpty) {
               fetchedReleases = cnbList;
+              anyAppReleaseFound =
+                  anyAppReleaseFound ||
+                  _pickBestReleaseCandidate(
+                        cnbReleases: cnbList,
+                        allowPrerelease: false,
+                      ) !=
+                      null;
               final picked = _pickBestReleaseCandidate(
                 cnbReleases: cnbList,
                 allowPrerelease: false,
+                requirePlatformAsset: true,
               );
               if (picked != null) {
                 data = picked.data;
@@ -604,13 +646,21 @@ class UpdateService {
               }
             }
 
-            // 2) 兜底：CNB 不可达或暂无正式版时，依次尝试主通道元数据与 GitHub Releases
+            // 2) 兜底：CNB 不可达或暂无本平台正式版时，依次尝试主通道元数据与 GitHub Releases
             if (data == null) {
               final primary = await _fetchPrimaryLatestUpdate();
               if (primary != null) {
+                anyAppReleaseFound =
+                    anyAppReleaseFound ||
+                    _pickBestReleaseCandidate(
+                          primary: primary,
+                          allowPrerelease: false,
+                        ) !=
+                        null;
                 final picked = _pickBestReleaseCandidate(
                   primary: primary,
                   allowPrerelease: false,
+                  requirePlatformAsset: true,
                 );
                 if (picked != null) {
                   data = picked.data;
@@ -629,9 +679,17 @@ class UpdateService {
                   ...?fetchedReleases,
                   ...releases,
                 ];
+                anyAppReleaseFound =
+                    anyAppReleaseFound ||
+                    _pickBestReleaseCandidate(
+                          githubReleases: releases,
+                          allowPrerelease: false,
+                        ) !=
+                        null;
                 final picked = _pickBestReleaseCandidate(
                   githubReleases: releases,
                   allowPrerelease: false,
+                  requirePlatformAsset: true,
                 );
                 if (picked != null) {
                   data = picked.data;
@@ -644,6 +702,12 @@ class UpdateService {
             }
           }
           if (data == null) {
+            // 仓库已有发布版本，但尚未提供当前平台的安装包：静默视作暂无可用更新，不弹更新。
+            if (anyAppReleaseFound) {
+              updateAvailable.value = false;
+              _log.info('当前平台（$currentPlatformKey）暂无对应新版本安装包，跳过更新提示');
+              return const UpdateCheckResult(ok: true, hasUpdate: false);
+            }
             return UpdateCheckResult(
               ok: false,
               error: allowBeta ? '未找到可用应用版本' : '未找到正式应用版本',
@@ -744,13 +808,12 @@ class UpdateService {
             );
           }
 
-          final platformAssetAvailable = (Platform.isAndroid || Platform.isIOS)
-              ? pickPlatformAsset(assets) != null
-              : true;
+          // 所有端统一校验是否存在当前平台对应的安装包；缺失时不弹更新与预发行告警。
+          final platformAssetAvailable = pickPlatformAsset(assets) != null;
           final hasUpdate =
               platformAssetAvailable &&
               _isNewer(latestVersion, _currentVersion);
-          // 反向比较：当前版本比最新正式版还新 → 预发行（预览）副本
+          // 反向比较：当前版本比本平台最新正式版还新 → 预发行（预览）副本
           final isPreRelease =
               platformAssetAvailable &&
               _isNewer(_currentVersion, latestVersion);
@@ -1046,12 +1109,34 @@ class UpdateService {
     return dash >= 0 ? clean.substring(dash + 1).toLowerCase() : '';
   }
 
+  /// 判断原始 Release map 的 `assets` 是否包含指定平台（默认当前平台）的安装包。
+  static bool releaseHasPlatformAsset(
+    Map<String, dynamic> release, {
+    String? platform,
+  }) {
+    final rawAssets = release['assets'];
+    if (rawAssets is! List || rawAssets.isEmpty) return false;
+    final parsed = <ReleaseAsset>[
+      for (final raw in rawAssets)
+        if (raw is Map<String, dynamic>)
+          if ((raw['browser_download_url'] ?? '').toString().isNotEmpty)
+            ReleaseAsset(
+              name: (raw['name'] ?? '').toString(),
+              url: (raw['browser_download_url'] ?? '').toString(),
+              size: (raw['size'] is int) ? raw['size'] as int : 0,
+            ),
+    ];
+    return pickPlatformAssetFor(parsed, platform: platform) != null;
+  }
+
   static ({Map<String, dynamic> data, String source})?
   _pickBestReleaseCandidate({
     Map<String, dynamic>? primary,
     List<Map<String, dynamic>>? cnbReleases,
     List<Map<String, dynamic>>? githubReleases,
     required bool allowPrerelease,
+    bool requirePlatformAsset = false,
+    String? platform,
   }) {
     final candidates =
         <({Map<String, dynamic> data, String source, int rank})>[];
@@ -1066,6 +1151,10 @@ class UpdateService {
         if (isDraft || (!allowPrerelease && isPre) || !_isAppReleaseTag(tag)) {
           continue;
         }
+        if (requirePlatformAsset &&
+            !releaseHasPlatformAsset(item, platform: platform)) {
+          continue;
+        }
         candidates.add((data: item, source: source, rank: rank));
       }
     }
@@ -1074,7 +1163,10 @@ class UpdateService {
       final tag = (primary['tag_name'] ?? '').toString().trim();
       final isPre =
           primary['prerelease'] == true || primary['is_prerelease'] == true;
-      if ((allowPrerelease || !isPre) && _isAppReleaseTag(tag)) {
+      if ((allowPrerelease || !isPre) &&
+          _isAppReleaseTag(tag) &&
+          (!requirePlatformAsset ||
+              releaseHasPlatformAsset(primary, platform: platform))) {
         candidates.add((data: primary, source: '国内源', rank: 2));
       }
     }
@@ -1803,43 +1895,56 @@ class UpdateService {
 
   // ---- 应用内直接下载 ----
 
-  /// 按当前平台从 Release 资源中挑选合适的安装包；找不到返回 null。
+  /// 按指定平台（默认当前运行平台）从 Release 资源中挑选合适的安装包；找不到返回 null。
   ///
-  /// mac → 名称含 "mac" 且是 zip（自动安装靠 ditto 解 zip，dmg 解不了）
-  /// windows → 含 "windows"（优先 x64）
-  ///
-  /// 出现多种 mac 资源时（例如同时发布 .zip 给自动更新、.dmg 给手动分发），
-  /// 必须优先选 .zip：两者名字都含 "mac"，按数组顺序取第一个会随机拿到 dmg，
-  /// 导致安装阶段 ditto 解包失败。这里显式排除 dmg/pkg，只认 zip。
-  ReleaseAsset? pickPlatformAsset(List<ReleaseAsset> assets) {
+  /// - android → `.apk`
+  /// - ios → `.ipa`
+  /// - macos → 名称含 "mac" 或 `.dmg` / `.pkg`（优先 `.zip`，因为自动更新靠 ditto 解 zip）
+  /// - windows → 名称含 "windows" 或 `.exe` / `.msi`（优先 x64）
+  /// - linux → 名称含 "linux" 或 `.appimage` / `.deb` / `.rpm`
+  static ReleaseAsset? pickPlatformAssetFor(
+    List<ReleaseAsset> assets, {
+    String? platform,
+  }) {
     if (assets.isEmpty) return null;
-    final bool isMac = Platform.isMacOS;
-    final bool isWin = Platform.isWindows;
-    final bool isAndroid = Platform.isAndroid;
-    final bool isIOS = Platform.isIOS;
+    final key = (platform ?? currentPlatformKey).trim().toLowerCase();
     ReleaseAsset? fallback;
     for (final a in assets) {
       final n = a.name.toLowerCase();
-      if (isAndroid) {
-        if (n.endsWith('.apk')) return a;
-      } else if (isIOS) {
-        // iOS 自签分发不参与应用内自动更新；仅显式提供 .ipa 时才视为可用。
-        if (n.endsWith('.ipa')) return a;
-      } else if (isMac) {
-        if (n.contains('mac')) {
-          // 自动更新只接受 zip；dmg/pkg 留作手动安装
-          if (n.endsWith('.zip')) return a;
-          fallback ??= a;
-        }
-      } else if (isWin) {
-        if (n.contains('windows')) {
-          if (n.contains('x64')) return a;
-          fallback ??= a;
-        }
+      switch (key) {
+        case 'android':
+          if (n.endsWith('.apk')) return a;
+        case 'ios':
+          // iOS 自签分发不参与应用内自动更新；仅显式提供 .ipa 时才视为可用。
+          if (n.endsWith('.ipa')) return a;
+        case 'macos':
+          if (n.contains('mac') || n.endsWith('.dmg') || n.endsWith('.pkg')) {
+            // 自动更新只接受 zip；dmg/pkg 留作手动安装
+            if (n.endsWith('.zip')) return a;
+            fallback ??= a;
+          }
+        case 'windows':
+          if (n.contains('windows') ||
+              n.endsWith('.exe') ||
+              n.endsWith('.msi')) {
+            if (n.contains('x64')) return a;
+            fallback ??= a;
+          }
+        case 'linux':
+          if (n.contains('linux') ||
+              n.endsWith('.appimage') ||
+              n.endsWith('.deb') ||
+              n.endsWith('.rpm')) {
+            return a;
+          }
       }
     }
     return fallback;
   }
+
+  /// 按当前平台从 Release 资源中挑选合适的安装包；找不到返回 null。
+  ReleaseAsset? pickPlatformAsset(List<ReleaseAsset> assets) =>
+      pickPlatformAssetFor(assets);
 
   /// 用户“下载”文件夹路径
   String _downloadsDir() {

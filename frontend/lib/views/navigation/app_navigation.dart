@@ -11,6 +11,7 @@ import '../dashboard/dashboard_page.dart';
 import '../grades/grades_page.dart';
 import '../academic_planning/academic_planning_page.dart';
 import '../activities/activities_page.dart';
+import '../portal/portal_page.dart';
 import '../checkin/qr_scan_page.dart';
 import '../../backend/service/checkin/checkin_verifier.dart';
 import '../../providers/activities_provider.dart';
@@ -36,6 +37,7 @@ import '../../core/service/nav_signal.dart'
 import '../../core/service/session_service.dart';
 import '../../backend/auth/legacy_auth_migration.dart';
 import '../../backend/auth/unified_auth_service.dart';
+import '../../backend/service/portal/portal_webview_service.dart';
 import '../../providers/unified_auth_provider.dart';
 import '../auth/force_login_page.dart';
 import '../auth/reauth_page.dart';
@@ -58,6 +60,11 @@ enum NavDestination {
     outlinedIcon: Icons.campaign_outlined,
     label: '学务中心',
     flag: FeatureGateService.flag1105Activities,
+  ),
+  services(
+    icon: Icons.apps_rounded,
+    outlinedIcon: Icons.apps_outlined,
+    label: '服务',
   ),
   planning(
     icon: Icons.assignment_rounded,
@@ -348,7 +355,9 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     if (!mounted) return;
     final dest = switch (target) {
       AppNavTarget.dashboard => NavDestination.dashboard,
-      AppNavTarget.grades => NavDestination.grades,
+      AppNavTarget.grades => isCompactLayout(context)
+          ? NavDestination.planning
+          : NavDestination.grades,
       AppNavTarget.scheme => NavDestination.planning,
       AppNavTarget.planning => NavDestination.planning,
       AppNavTarget.planningProgress => NavDestination.planning,
@@ -364,7 +373,9 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
       });
       return;
     }
-    if (target == AppNavTarget.scheme) {
+    if (target == AppNavTarget.grades && isCompactLayout(context)) {
+      nav_signal.academicPlanningTabRequest.value = 'grades';
+    } else if (target == AppNavTarget.scheme) {
       nav_signal.academicPlanningTabRequest.value = 'scheme';
     } else if (target == AppNavTarget.planningProgress) {
       nav_signal.academicPlanningTabRequest.value = 'progress';
@@ -377,6 +388,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
   void _onLoggedOut() {
     if (!mounted) return;
     // 清理课表/活动/学业规划内存状态，避免残留上一账号数据或密码仓库。
+    unawaited(PortalWebViewService.instance.clearForAccountChange());
     ref.read(timetableControllerProvider.notifier).switchAccount('');
     ref.invalidate(activityServiceProvider);
     ref.invalidate(activityControllerProvider);
@@ -531,6 +543,8 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                 }
               : null,
         );
+      case NavDestination.services:
+        return const PortalPage(embedded: true);
       case NavDestination.planning:
         return const AcademicPlanningPage();
       case NavDestination.forwarders:
@@ -568,12 +582,12 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
   }
 
   /// 移动端底部导航栏可见目的地列表：
-  /// 隐藏“通知转发”入口（底层功能与代码保留），只保留核心学业与设置页。
+  /// 仅在移动端将“成绩单”并入“学业”首标签，并在“讲座”与“学业”之间加入“服务”（桌面端侧栏不受影响）。
   List<NavDestination> _mobileDestinations() {
     const ordered = <NavDestination>[
       NavDestination.dashboard,
-      NavDestination.grades,
       NavDestination.activities,
+      NavDestination.services,
       NavDestination.planning,
       NavDestination.settings,
     ];
@@ -585,6 +599,7 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     NavDestination.dashboard => '首页',
     NavDestination.grades => '成绩单',
     NavDestination.activities => '讲座',
+    NavDestination.services => '服务',
     NavDestination.planning => '学业',
     NavDestination.settings => '设置',
     NavDestination.forwarders => '转发',
@@ -642,8 +657,12 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     final destFlagDisabled = !_isDestEnabled(_currentDest);
     final effectiveDest =
         destFlagDisabled ||
-            (compact && _currentDest == NavDestination.forwarders)
-        ? NavDestination.dashboard
+            (compact &&
+                (_currentDest == NavDestination.forwarders ||
+                    _currentDest == NavDestination.grades))
+        ? (compact && _currentDest == NavDestination.grades
+              ? NavDestination.planning
+              : NavDestination.dashboard)
         : _currentDest;
     final showMobileNav =
         compact &&
@@ -715,7 +734,13 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                   : _reauthRequired
                   ? ReauthPage(onCompleted: _onReauthCompleted)
                   : compact
-                  ? _buildPage(effectiveDest)
+                  ? (effectiveDest == NavDestination.services ||
+                            effectiveDest == NavDestination.dashboard
+                        ? EmbeddedContentNavigator(
+                            key: ValueKey(effectiveDest),
+                            child: _buildPage(effectiveDest),
+                          )
+                        : _buildPage(effectiveDest))
                   : Row(
                       children: [
                         // Flag-1051：左侧导航栏可被远程静默下线。

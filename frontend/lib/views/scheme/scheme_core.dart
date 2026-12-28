@@ -126,12 +126,14 @@ class CoreGpaUtil {
 
   /// 课程是否"有效参与计算"：
   /// ① 白名单命中；② 非 PF 制；③ jd / xf 均可解析且 xf > 0
-  static bool isValidForCalc(GradeCourse course) {
-    return isCore(course) &&
-        !isPassFail(course) &&
-        double.tryParse(course.jd) != null &&
-        double.tryParse(course.xf) != null &&
-        double.parse(course.xf) > 0;
+  static bool isValidForCalc(GradeCourse course) => _values(course) != null;
+
+  static ({double jd, double xf})? _values(GradeCourse course) {
+    if (!isCore(course) || isPassFail(course)) return null;
+    final xf = double.tryParse(course.xf);
+    final jd = double.tryParse(course.jd);
+    if (xf == null || !(xf > 0) || jd == null) return null;
+    return (jd: jd, xf: xf);
   }
 
   /// 计算核心绩：白名单 ∩ 有效课程，核心绩 = Σjd ÷ Σxf（学分加权）
@@ -140,10 +142,11 @@ class CoreGpaUtil {
     double sumJd = 0;
     double sumXf = 0;
     for (final c in all) {
-      if (!isCore(c) || !isValidForCalc(c)) continue;
+      final values = _values(c);
+      if (values == null) continue;
       valid.add(c);
-      sumJd += double.parse(c.jd);
-      sumXf += double.parse(c.xf);
+      sumJd += values.jd;
+      sumXf += values.xf;
     }
     final gpa = sumXf > 0 ? sumJd / sumXf : null;
     return CoreGpaResult(courses: valid, gpa: gpa, sumJd: sumJd, sumXf: sumXf);

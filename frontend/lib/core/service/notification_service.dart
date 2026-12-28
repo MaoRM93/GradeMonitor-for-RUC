@@ -3,7 +3,6 @@ import 'package:flutter/services.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:timezone/timezone.dart' as tz;
-import 'dart:ui' show Color;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import '../../backend/service/schedule/schedule_widget_bridge.dart';
 import '../../backend/storage/feature_gates_storage.dart';

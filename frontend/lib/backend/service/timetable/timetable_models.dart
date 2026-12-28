@@ -161,8 +161,7 @@ class TimetableCourse {
     final explicit = explicitDate;
     if (explicit != null) return wallDate(explicit);
     if (weekStartDate == null || weekday < 1 || weekday > 7) return null;
-    if (weeks.isNotEmpty && !weeks.contains(week)) return null;
-    if (weeks.isEmpty && week < 1) return null;
+    if (week < 1 || !weeks.contains(week)) return null;
     return addDays(weekStartDate, (week - 1) * 7 + (weekday - 1));
   }
 
@@ -373,7 +372,7 @@ class TimetableSnapshot {
     final ws = weekStartDate;
     if (ws == null || teachingWeekCount <= 0) return null;
     final w = weekNumberForDate(wallNow, ws);
-    if (w < 1 || w > teachingWeekCount) return null;
+    if (!AcademicWeek(w, teachingWeekCount).active) return null;
     return w;
   }
 
@@ -613,4 +612,30 @@ DateTime? _parseWallIso(dynamic raw) {
     );
   }
   return parseBeijingDateTime(raw);
+}
+
+enum AcademicPhase { teaching, exam, vacation, unknown }
+
+class AcademicWeek {
+  const AcademicWeek(this.number, this.teachingCount);
+  final int number;
+  final int teachingCount;
+
+  AcademicPhase get phase {
+    if (teachingCount <= 0) return AcademicPhase.unknown;
+    if (number < 1) return AcademicPhase.vacation;
+    if (number <= teachingCount) return AcademicPhase.teaching;
+    if (teachingCount == 16 && number <= 18) return AcademicPhase.exam;
+    return AcademicPhase.vacation;
+  }
+
+  bool get active => phase == AcademicPhase.teaching || phase == AcademicPhase.exam;
+
+  String label({bool compact = false}) => switch (phase) {
+    AcademicPhase.exam => 'K${number - teachingCount}',
+    AcademicPhase.vacation => number < 1 ? '假期' :
+        'J${number - teachingCount - (teachingCount == 16 ? 2 : 0)}',
+    AcademicPhase.unknown => '周次待定',
+    AcademicPhase.teaching => compact ? '第$number周' : '第 $number 周',
+  };
 }

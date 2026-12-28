@@ -11,6 +11,8 @@ import 'package:grademonitor/providers/grades_provider.dart';
 import 'package:grademonitor/views/grades/grades_page.dart';
 import 'package:grademonitor/views/grades/semester_gpa_trend_chart.dart';
 
+import 'support/test_storage_isolation.dart';
+
 class _FakeGrades extends GradesNotifier {
   _FakeGrades(List<GradeCourse> list) : super(ApiClient()) {
     state = AsyncValue.data(list);
@@ -50,6 +52,33 @@ Rect _rectOf(Element e) {
 }
 
 void main() {
+  late Directory dir;
+  setUp(() {
+    dir = Directory.systemTemp.createTempSync('gm_grade_ui_');
+    TestStorageIsolation.install(dataDir: dir.path);
+  });
+  tearDown(() {
+    TestStorageIsolation.uninstall(clearDataDirOverride: true);
+    dir.deleteSync(recursive: true);
+  });
+
+  testWidgets('搜索仅改变课程列表，清除后恢复且复用趋势数据', (tester) async {
+    await _pumpPage(tester, const Size(1440, 900));
+    List<SemesterGpaPoint> points() => tester.widget<SemesterGpaTrendChart>(
+      find.byType(SemesterGpaTrendChart),
+    ).points;
+    final before = points();
+    final field = find.byType(TextField).first;
+    await tester.enterText(field, 'no-such-course-000');
+    await tester.pump();
+    expect(find.text('无匹配结果'), findsOneWidget);
+    expect(points(), same(before));
+    await tester.enterText(field, '');
+    await tester.pump();
+    expect(find.byType(DataTable), findsNWidgets(2));
+    expect(points(), same(before));
+  });
+
   testWidgets('默认窗口扣除侧栏后筛选栏仍为一行且输入框等高', (tester) async {
     await _pumpPage(tester, const Size(888, 720));
     Rect frame(String name) =>
@@ -124,12 +153,16 @@ void main() {
     expect(find.textContaining('合计 52 门'), findsNothing);
     expect(find.textContaining('PF 6 门'), findsNothing);
     // 各学期口径（与教务 sumxf/pjxfjd 一致；PF 课程仍不计入 GPA）
-    expect(find.text('14门，26.0学分，绩点：3.78'), findsOneWidget);
-    expect(
-      find.textContaining('绩点：3.49'),
-      findsOneWidget,
-    ); // 2024-2025 秋，含 3 门 PF
-    expect(find.textContaining('绩点：3.70'), findsOneWidget); // 国际小学期
+    final points = tester.widget<SemesterGpaTrendChart>(
+      find.byType(SemesterGpaTrendChart),
+    ).points;
+    final byTerm = {for (final point in points) point.term: point};
+    final fall = byTerm['2025-2026学年秋季学期']!;
+    expect(fall.count, 14);
+    expect(fall.credits, 26);
+    expect(fall.gpa, closeTo(98.4 / 26, 1e-9));
+    expect(byTerm['2024-2025学年秋季学期']!.gpa, closeTo(66.4 / 19, 1e-9));
+    expect(byTerm['2024-2025学年国际小学期']!.gpa, closeTo(3.70, 1e-9));
   });
 
   testWidgets('窄窗口下退回最小列宽并由横向滚动兜底', (tester) async {
@@ -278,11 +311,14 @@ void main() {
     await tester.ensureVisible(nodeFinder);
     await tester.tap(nodeFinder);
     await tester.pump();
-    expect(find.text('已筛选：2025-2026学年秋季学期'), findsOneWidget);
+    String selectedTerm() => tester.widget<SemesterGpaTrendChart>(
+      find.byType(SemesterGpaTrendChart),
+    ).selectedTerm;
+    expect(selectedTerm(), '2025-2026学年秋季学期');
 
     await tester.tap(nodeFinder);
     await tester.pump();
-    expect(find.text('已筛选：2025-2026学年秋季学期'), findsNothing);
+    expect(selectedTerm(), '全部');
 
     // 6. 长按节点查看完整学期详情弹窗
     await tester.longPress(nodeFinder);
@@ -306,14 +342,14 @@ void main() {
   });
 
   test('趋势图简称格式化与稳定纵轴映射', () {
-    expect(SemesterGpaTrendChart.formatShortTerm('2024-2025学年秋季学期'), '24秋');
-    expect(SemesterGpaTrendChart.formatShortTerm('2024-2025学年春季学期'), '25春');
-    expect(SemesterGpaTrendChart.formatShortTerm('2024-2025学年国际小学期'), '25夏');
+    expect(SemesterGpaTrendChart.formatShortTerm('2024-2025学年秋季学期'), '24-25\n秋季');
+    expect(SemesterGpaTrendChart.formatShortTerm('2024-2025学年春季学期'), '24-25\n春季');
+    expect(SemesterGpaTrendChart.formatShortTerm('2024-2025学年国际小学期'), '国际\n小学期');
 
     final narrowRange = SemesterGpaTrendChart.computeYRange(const [
       SemesterGpaPoint(term: 'a', count: 5, credits: 10, gpa: 3.70),
       SemesterGpaPoint(term: 'b', count: 5, credits: 10, gpa: 3.75),
     ]);
-    expect(narrowRange.max - narrowRange.min, closeTo(1.0, 0.01));
+    expect(narrowRange.max - narrowRange.min, closeTo(0.9, 0.01));
   });
 }

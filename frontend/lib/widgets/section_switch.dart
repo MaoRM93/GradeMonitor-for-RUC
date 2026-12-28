@@ -24,32 +24,73 @@ class SectionSwitch<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final trackColor = cs.surfaceContainer;
+
+    if (expand && !scrollable && sections.isNotEmpty) {
+      final rawIndex = sections.indexWhere((s) => s.value == selected);
+      final selectedIndex = rawIndex < 0 ? 0 : rawIndex;
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: trackColor,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final segmentWidth = constraints.maxWidth / sections.length;
+            return Stack(
+              children: [
+                AnimatedPositioned(
+                  duration: const Duration(milliseconds: 260),
+                  curve: Curves.easeOutCubic,
+                  left: selectedIndex * segmentWidth,
+                  top: 0,
+                  bottom: 0,
+                  width: segmentWidth,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: cs.secondaryContainer,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.max,
+                  children: [
+                    for (final section in sections)
+                      Expanded(
+                        child: _segment(
+                          context,
+                          section.value,
+                          section.label,
+                          section.icon,
+                          expanded: true,
+                          useSlidingPill: true,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    }
+
     final row = Row(
-      mainAxisSize: expand && !scrollable ? MainAxisSize.max : MainAxisSize.min,
+      mainAxisSize: MainAxisSize.min,
       children: [
         for (final section in sections)
-          if (expand && !scrollable)
-            Expanded(
-              child: _segment(
-                context,
-                section.value,
-                section.label,
-                section.icon,
-                expanded: true,
-              ),
-            )
-          else
-            _segment(
-              context,
-              section.value,
-              section.label,
-              section.icon,
-              dense: scrollable,
-            ),
+          _segment(
+            context,
+            section.value,
+            section.label,
+            section.icon,
+            dense: scrollable,
+          ),
       ],
     );
     final bar = Container(
-      width: expand && !scrollable ? double.infinity : null,
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: trackColor,
@@ -68,12 +109,14 @@ class SectionSwitch<T> extends StatelessWidget {
     IconData icon, {
     bool expanded = false,
     bool dense = false,
+    bool useSlidingPill = false,
   }) {
     final cs = Theme.of(context).colorScheme;
     final active = tab == selected;
     final horizontal = expanded ? 6.0 : (dense ? 6.0 : 18.0);
     final gap = dense ? 3.0 : (expanded ? 5.0 : 6.0);
     final fontSize = dense ? 13.0 : 14.0;
+    final fgColor = active ? cs.primary : cs.onSurface.withValues(alpha: .7);
     final labelRow = Row(
       mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
@@ -84,38 +127,49 @@ class SectionSwitch<T> extends StatelessWidget {
           color: active ? cs.primary : cs.onSurface.withValues(alpha: .6),
         ),
         SizedBox(width: gap),
-        Text(
-          label,
-          maxLines: 1,
-          softWrap: false,
+        AnimatedDefaultTextStyle(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
           style: TextStyle(
             fontFamily: AppTheme.sansFontFamily,
             fontSize: fontSize,
             fontWeight: active ? FontWeight.w500 : FontWeight.w400,
-            color: active
-                ? cs.primary
-                : cs.onSurface.withValues(alpha: .7),
+            color: fgColor,
           ),
+          child: Text(label, maxLines: 1, softWrap: false),
         ),
       ],
     );
-    return Material(
-      color: active ? cs.secondaryContainer : Colors.transparent,
+    final ink = InkWell(
+      onTap: active ? null : () => onSelected(tab),
       borderRadius: BorderRadius.circular(999),
-      child: InkWell(
-        onTap: active ? null : () => onSelected(tab),
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: horizontal, vertical: 9),
+        child: expanded
+            ? Center(
+                child: FittedBox(fit: BoxFit.scaleDown, child: labelRow),
+              )
+            : labelRow,
+      ),
+    );
+    if (useSlidingPill) {
+      return Material(
+        color: Colors.transparent,
         borderRadius: BorderRadius.circular(999),
-        child: Padding(
-          padding: EdgeInsets.symmetric(horizontal: horizontal, vertical: 9),
-          child: expanded
-              ? Center(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: labelRow,
-                  ),
-                )
-              : labelRow,
-        ),
+        child: ink,
+      );
+    }
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      decoration: BoxDecoration(
+        color: active ? cs.secondaryContainer : Colors.transparent,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(999),
+        child: ink,
       ),
     );
   }

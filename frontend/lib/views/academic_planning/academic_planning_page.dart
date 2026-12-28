@@ -17,18 +17,21 @@ import '../../core/service/platform_info.dart';
 import '../../core/theme/app_theme.dart';
 import '../../widgets/collapsing_top_bar.dart';
 import '../../widgets/section_switch.dart';
+import '../grades/grades_page.dart';
 import '../progress/progress_page.dart';
 import '../scheme/scheme_page.dart';
 
-enum AcademicPlanningTab { progress, scheme }
+enum AcademicPlanningTab { grades, progress, scheme }
 
 /// 外部（旧 progress/scheme 导航）请求切到某个标签；页面消费后置回 null。
 final ValueNotifier<AcademicPlanningTab?> academicPlanningTabRequest =
     ValueNotifier<AcademicPlanningTab?>(null);
 
-/// 把 lead 的字符串 tab 请求（'progress' / 'scheme'）转换成枚举。
+/// 把 lead 的字符串 tab 请求（'grades' / 'progress' / 'scheme'）转换成枚举。
 AcademicPlanningTab? parseAcademicPlanningTab(String? raw) {
   switch (raw) {
+    case 'grades':
+      return AcademicPlanningTab.grades;
     case 'progress':
       return AcademicPlanningTab.progress;
     case 'scheme':
@@ -65,7 +68,7 @@ class _AcademicPlanningPageState extends ConsumerState<AcademicPlanningPage> {
   @override
   void initState() {
     super.initState();
-    _tab = widget.initialTab ?? AcademicPlanningTab.progress;
+    _tab = widget.initialTab ?? AcademicPlanningTab.grades;
     _attachSignals();
     // 若在本页挂载前已有人写入待处理请求（例如导航初始化），不要丢失。
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -147,21 +150,55 @@ class _AcademicPlanningPageState extends ConsumerState<AcademicPlanningPage> {
     return ValueListenableBuilder<Map<String, bool>>(
       valueListenable: service.states,
       builder: (context, states, _) {
+        final showGrades = compact;
         final showProgress = _progressVisible(states);
         final showScheme = _schemeVisible(states);
-        if (!showProgress && !showScheme) {
+        if (!showGrades && !showProgress && !showScheme) {
           return const SizedBox.shrink();
         }
         // 只有一个标签时隐藏分段栏，直接显示唯一子页。
+        // 移动端默认首位为「成绩单」，桌面端保持原有「修读进度」「方案计算」不受影响。
         AcademicPlanningTab effective = _tab;
-        if (!showProgress) effective = AcademicPlanningTab.scheme;
-        if (!showScheme) effective = AcademicPlanningTab.progress;
+        if (!showGrades && effective == AcademicPlanningTab.grades) {
+          effective = showProgress
+              ? AcademicPlanningTab.progress
+              : AcademicPlanningTab.scheme;
+        }
+        if (!showProgress && effective == AcademicPlanningTab.progress) {
+          effective = showGrades
+              ? AcademicPlanningTab.grades
+              : AcademicPlanningTab.scheme;
+        }
+        if (!showScheme && effective == AcademicPlanningTab.scheme) {
+          effective = showGrades
+              ? AcademicPlanningTab.grades
+              : AcademicPlanningTab.progress;
+        }
 
-        final showTabs = showProgress && showScheme;
+        final visibleCount = (showGrades ? 1 : 0) +
+            (showProgress ? 1 : 0) +
+            (showScheme ? 1 : 0);
+        final showTabs = visibleCount > 1;
         // 只为可见的子页构建 TabPane：被 Flag 关闭的模块不挂载、不发请求；
         // 直接子项带稳定 Key，防止动态开关 Flag 时误销毁另一子页的状态。
         final panes = <Widget>[];
         var activeIndex = 0;
+        if (showGrades) {
+          if (effective == AcademicPlanningTab.grades) {
+            activeIndex = panes.length;
+          }
+          // 直接挂载原有 GradesPage，保持内部 UI 与滚动行为完全不变。
+          panes.add(
+            TickerMode(
+              key: const ValueKey<String>('academic_grades_pane'),
+              enabled: effective == AcademicPlanningTab.grades,
+              child: const GradesPage(
+                key: PageStorageKey<String>('academic_grades_tab'),
+                embedded: true,
+              ),
+            ),
+          );
+        }
         if (showProgress) {
           if (effective == AcademicPlanningTab.progress)
             activeIndex = panes.length;
@@ -190,23 +227,36 @@ class _AcademicPlanningPageState extends ConsumerState<AcademicPlanningPage> {
             ),
           );
         }
+        final mobileSections = <({
+          AcademicPlanningTab value,
+          String label,
+          IconData icon,
+        })>[
+          if (showGrades)
+            (
+              value: AcademicPlanningTab.grades,
+              label: '成绩单',
+              icon: Icons.school_rounded,
+            ),
+          if (showProgress)
+            (
+              value: AcademicPlanningTab.progress,
+              label: '修读进度',
+              icon: Icons.donut_large_rounded,
+            ),
+          if (showScheme)
+            (
+              value: AcademicPlanningTab.scheme,
+              label: '方案计算',
+              icon: Icons.calculate_rounded,
+            ),
+        ];
         final segmentBar = showTabs
             ? Padding(
                 padding: EdgeInsets.fromLTRB(hPad, 6, hPad, 8),
                 child: SectionSwitch<AcademicPlanningTab>(
                   expand: true,
-                  sections: const [
-                    (
-                      value: AcademicPlanningTab.progress,
-                      label: '修读进度',
-                      icon: Icons.donut_large_rounded,
-                    ),
-                    (
-                      value: AcademicPlanningTab.scheme,
-                      label: '方案计算',
-                      icon: Icons.calculate_rounded,
-                    ),
-                  ],
+                  sections: mobileSections,
                   selected: effective,
                   onSelected: _select,
                 ),

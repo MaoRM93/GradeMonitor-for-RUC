@@ -312,7 +312,9 @@ void main() {
         ],
       },
     ];
+    UpdateService.platformOverride = 'android';
     addTearDown(() {
+      UpdateService.platformOverride = null;
       UpdateService.primaryLatestLoaderOverride = null;
       UpdateService.githubReleasesLoaderOverride = null;
       UpdateService.cnbReleasesLoaderOverride = null;
@@ -438,7 +440,9 @@ void main() {
         ],
       },
     ];
+    UpdateService.platformOverride = 'android';
     addTearDown(() {
+      UpdateService.platformOverride = null;
       UpdateService.primaryLatestLoaderOverride = null;
       UpdateService.githubReleasesLoaderOverride = null;
       UpdateService.cnbReleasesLoaderOverride = null;

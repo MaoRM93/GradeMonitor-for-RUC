@@ -660,7 +660,7 @@ void main() {
       expect(find.byType(TimetableDayView), findsOneWidget);
       expect(find.byType(TimetableGrid), findsNothing);
       expect(find.text('高等数学'), findsWidgets);
-      expect(find.text('今日无课'), findsNothing);
+      expect(find.text('今天似乎没有日程安排'), findsNothing);
       // 切换到周视图：窄屏滚动周视图仍无溢出
       await tester.binding.runAsync(() async => h.controller.setViewMode(TimetableViewMode.week));
       await tester.pumpAndSettle();
@@ -679,7 +679,11 @@ void main() {
       // 时钟周三 10:00，本周周三无课（周三课程不在 weeks）
       await tester.pumpWidget(wrapSection(controller: h.controller, width: 390, height: 700));
       await tester.pumpAndSettle();
-      expect(find.textContaining('无课'), findsWidgets);
+      expect(find.text('今天似乎没有日程安排'), findsOneWidget);
+      await tester.pumpWidget(wrapSection(controller: h.controller, dark: true, width: 390, height: 700));
+      await tester.pumpAndSettle();
+      expect(find.text('今天似乎没有日程安排'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('深色模式渲染不报错', (tester) async {
@@ -1173,9 +1177,9 @@ void main() {
       expect(find.text('高等数学'), findsOneWidget);
     });
 
-    test('以首门有效课所在周一为界，翻周、今天和考试通知进入新学期', () async {
+    test('以校历第一周周一为界，翻周、今天和考试通知进入新学期', () async {
       final base = DateTime.utc(2027, 2, 15);
-      var now = DateTime.utc(2027, 2, 21, 3);
+      var now = DateTime.utc(2027, 2, 14, 3);
       final h = TestHarness.create(
         account: 'userA', snapshot: buildSnapshot(), clock: () => now,
       );
@@ -1189,19 +1193,19 @@ void main() {
       await h.init('userA');
       final c = h.controller;
       expect(c.state.selectedSemesterId, '2026-2027-1');
-      expect(c.state.snapshot!.mondayOfWeek(c.state.selectedWeek), base);
+      expect(c.state.snapshot!.mondayOfWeek(c.state.selectedWeek), base.subtract(const Duration(days: 7)));
       c.nextWeek();
       expect(c.state.selectedSemesterId, next.semesterId);
       expect(c.state.displayWeek, 1);
-      expect(c.state.snapshot!.mondayOfWeek(c.state.selectedWeek), DateTime.utc(2027, 2, 22));
-      expect(c.state.selectedWeek, 2);
+      expect(c.state.snapshot!.mondayOfWeek(c.state.selectedWeek), base);
+      expect(c.state.selectedWeek, 1);
       c.previousWeek();
       expect(c.state.displayWeek, -1);
       c.nextWeek();
       expect(c.state.displayWeek, 1);
-      now = DateTime.utc(2027, 2, 22, 1);
+      now = DateTime.utc(2027, 2, 15, 1);
       c.selectSemester('2026-2027-1');
-      expect(c.state.snapshot!.mondayOfWeek(c.state.selectedWeek), base);
+      expect(c.state.snapshot!.mondayOfWeek(c.state.selectedWeek), base.subtract(const Duration(days: 7)));
       c.goToday();
       expect(c.state.selectedSemesterId, next.semesterId);
       expect(c.state.displayWeek, 1);
@@ -1223,7 +1227,10 @@ void main() {
       ));
       await tester.pumpAndSettle();
       expect(h.controller.state.selectedWeek, 17);
+      expect(find.text('K1'), findsOneWidget);
       h.controller.nextWeek();
+      await tester.pumpAndSettle();
+      expect(find.text('K2'), findsOneWidget);
       expect(h.controller.state.selectedWeek, 18);
       h.controller.previousWeek();
       expect(h.controller.state.selectedWeek, 17);

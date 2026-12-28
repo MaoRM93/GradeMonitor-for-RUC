@@ -7,7 +7,7 @@
 /// - 背景模糊与不透明度随折叠进度渐入，展开态保持透明无边框。
 library;
 
-import 'dart:ui' show ImageFilter, lerpDouble;
+import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
 
@@ -23,6 +23,7 @@ class CollapsingTopBarDelegate extends SliverPersistentHeaderDelegate {
     this.expandedFontSize = 26.0,
     this.collapsedFontSize = 18.0,
     this.expandedBottomOffset = 10.0,
+    this.leading,
     this.titleTrailing,
     this.trailing,
     this.revisionKey,
@@ -38,6 +39,9 @@ class CollapsingTopBarDelegate extends SliverPersistentHeaderDelegate {
   final double expandedFontSize;
   final double collapsedFontSize;
   final double expandedBottomOffset;
+
+  /// 左侧导航按钮（非嵌入式页面可传入返回按钮）。
+  final Widget? leading;
 
   /// 紧跟在标题右侧的辅助元素（如课程指引按钮、演示徽章）。
   final Widget? titleTrailing;
@@ -67,8 +71,7 @@ class CollapsingTopBarDelegate extends SliverPersistentHeaderDelegate {
       maxExtent,
     );
 
-    final blurSigma = lerpDouble(0.0, 16.0, t)!;
-    final bgAlpha = lerpDouble(0.0, 0.86, t)!;
+    final bgAlpha = overlapsContent ? 1.0 : lerpDouble(0.0, 1.0, t)!;
 
     final titleScale = lerpDouble(
       1.0,
@@ -83,7 +86,7 @@ class CollapsingTopBarDelegate extends SliverPersistentHeaderDelegate {
     final collapsedCenterY = topInset + collapsedHeight / 2;
     final centerY = lerpDouble(expandedCenterY, collapsedCenterY, t)!;
 
-    final headerContent = SizedBox(
+    return SizedBox(
       height: currentHeight,
       width: double.infinity,
       child: ColoredBox(
@@ -100,6 +103,14 @@ class CollapsingTopBarDelegate extends SliverPersistentHeaderDelegate {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
+                  if (leading != null) ...[
+                    Transform.scale(
+                      scale: trailingScale,
+                      alignment: Alignment.centerLeft,
+                      child: leading!,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
                   Expanded(
                     child: Align(
                       alignment: Alignment.centerLeft,
@@ -145,16 +156,6 @@ class CollapsingTopBarDelegate extends SliverPersistentHeaderDelegate {
         ),
       ),
     );
-
-    if (blurSigma <= 0.1) {
-      return ClipRect(child: headerContent);
-    }
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-        child: headerContent,
-      ),
-    );
   }
 
   @override
@@ -170,6 +171,7 @@ class CollapsingTopBarDelegate extends SliverPersistentHeaderDelegate {
         oldDelegate.collapsedFontSize != collapsedFontSize ||
         oldDelegate.expandedBottomOffset != expandedBottomOffset ||
         oldDelegate.revisionKey != revisionKey ||
+        (oldDelegate.leading == null) != (leading == null) ||
         (oldDelegate.titleTrailing == null) != (titleTrailing == null) ||
         (oldDelegate.trailing == null) != (trailing == null);
   }
@@ -201,20 +203,12 @@ class PinnedSegmentBarDelegate extends SliverPersistentHeaderDelegate {
     double shrinkOffset,
     bool overlapsContent,
   ) {
-    final bgColor = overlapsContent
-        ? backgroundColor.withValues(alpha: 0.86)
-        : Colors.transparent;
-    final content = SizedBox(
+    // 与顶部折叠栏保持同一无缝底色，避免两个独立 ClipRect + BackdropFilter
+    // 之间出现横向模糊截断缝隙。
+    return SizedBox(
       height: height,
       width: double.infinity,
-      child: ColoredBox(color: bgColor, child: child),
-    );
-    if (!overlapsContent) return content;
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: content,
-      ),
+      child: ColoredBox(color: backgroundColor, child: child),
     );
   }
 

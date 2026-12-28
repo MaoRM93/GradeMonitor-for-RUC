@@ -23,23 +23,23 @@ import 'package:grademonitor/core/network/api_client.dart';
 import 'package:grademonitor/core/network/websocket_service.dart';
 import 'package:grademonitor/core/service/update_service.dart';
 
+import 'support/test_storage_isolation.dart';
+
 void main() {
   late Directory tempDir;
 
   setUp(() {
     tempDir = Directory.systemTemp.createTempSync('gm_dart_backend_test_');
-    CacheStorage.testDataDirOverride = tempDir.path;
+    TestStorageIsolation.install(dataDir: tempDir.path);
     CacheStorage.testAcademicCacheKey = SecretKeyData(List.filled(32, 7));
-    CacheStorage.resetDataDirCache();
     LocalBackend.instance.resetForTest();
   });
 
   tearDown(() {
     NotificationScheduler.instance.cancelAll();
     CacheStorage.setActiveAccount(null);
-    CacheStorage.testDataDirOverride = null;
+    TestStorageIsolation.uninstall(clearDataDirOverride: true);
     CacheStorage.testAcademicCacheKey = null;
-    CacheStorage.resetDataDirCache();
     if (tempDir.existsSync()) {
       tempDir.deleteSync(recursive: true);
     }

@@ -2186,7 +2186,7 @@ class LocalBackend {
     }
 
     final count = CacheStorage.incrementQueryCount(account: username);
-    _log.info('手动查询完成 (累计查询: $count)');
+    _log.info(count == null ? '手动查询完成' : '手动查询完成 (累计查询: $count)');
     return <String, dynamic>{
       'success': true,
       'results': results,

@@ -1153,7 +1153,6 @@ class CredentialsStorage {
   static bool saveSecret(
     String name,
     String value, {
-    bool allowFallback = true,
     String source = '',
   }) {
     final String key;
@@ -1222,7 +1221,6 @@ class CredentialsStorage {
       }
     }
 
-    // allowFallback 参数保留是为了兼容旧调用点，但已彻底停用：
     // 安全存储失败时绝不把密钥降级写进 Base64 文件。
     if (!ok) {
       _logger.error('系统安全存储不可用（$key），已拒绝写入不安全兜底文件');

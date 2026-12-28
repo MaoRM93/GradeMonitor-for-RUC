@@ -5,7 +5,6 @@
 library;
 
 import 'dart:convert' show base64Decode;
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 

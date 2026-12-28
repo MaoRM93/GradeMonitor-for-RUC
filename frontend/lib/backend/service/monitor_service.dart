@@ -408,16 +408,6 @@ class MonitorService {
         final username = (settings['username'] ?? '').toString();
         final password = (settings['password'] ?? '').toString();
 
-        // 是否为“这台机器安装以来累计的第一次查询”：
-        // 用持久化的累计查询计数判断（stats.json 的 total_queries），
-        // 而不是内存标志位 —— 否则每次开机自启动都会被当成第一次。
-        var isFirstEverQuery = false;
-        try {
-          isFirstEverQuery = CacheStorage.loadTotalQueryCount() == 0;
-        } catch (_) {
-          isFirstEverQuery = false;
-        }
-
         // 工作模式：view（仅查看与管理）不自动查询，等下一轮再看。
         // 界面已经隐藏了开关，这里再兜一层，防止旧配置残留导致后台偷跑。
         if (_foregroundPaused) continue;
@@ -535,20 +525,13 @@ class MonitorService {
           break;
         }
 
-        if (queried) {
-          CacheStorage.incrementQueryCount(account: username);
-        }
-
+        final count = queried
+            ? CacheStorage.incrementQueryCount(account: username)
+            : null;
         lastQueryAt = _now();
 
-        // 首次安装后的第一个查询必须“立刻执行”：本轮不进入随机/定时等待，
-        // 直接回到循环顶部继续下一次查询。判断依据是本轮开头读到的持久化
-        // 累计计数是否为 0（见 isFirstEverQuery），本轮已完成
-        // incrementQueryCount()，计数变 1，下一轮就恢复原有的随机/定时逻辑。
-        // 注意：只有本轮真的查询过（queried）才跳过等待，避免两路监控都关闭时
-        // 计数永远为 0 导致空转。
-        if (isFirstEverQuery &&
-            queried &&
+        // 仅首次成功持久化的查询跳过等待，计数失败时按正常间隔继续。
+        if (count == 1 &&
             FeatureGatesStorage.gateEnabled('Flag-1094')) {
           _logger.info('[自动监控] 首次安装后的首轮查询完成，跳过本轮等待');
           if (!_foregroundPaused) continue;

@@ -568,8 +568,8 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                 dismissible: false,
                 text:
                     '下列进度仅供参考，请务必手动核对培养方案的要求，'
-                    '避免影响您的学业。如您发现错漏，请联系开发者↗便于我们尽快修复错误。',
-                linkText: '联系开发者↗',
+                    '避免影响您的学业。如您发现错漏，请联系开发者↗\uFE0E便于我们尽快修复错误。',
+                linkText: '联系开发者↗\uFE0E',
                 onLinkTap: _openFeedback,
               ),
               SizedBox(height: compact ? 10 : 16),
@@ -993,7 +993,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
                         child: const Text(
-                          '，去归类 ↗',
+                          '，去归类 ↗\uFE0E',
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w500,
@@ -1059,7 +1059,7 @@ class _ProgressPageState extends ConsumerState<ProgressPage> {
                                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               ),
                               child: const Text(
-                                '，去归类 ↗',
+                                '，去归类 ↗\uFE0E',
                                 style: TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w500,

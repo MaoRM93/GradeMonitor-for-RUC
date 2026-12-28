@@ -35,6 +35,11 @@ class HttpSessionResponse {
 }
 
 /// 可序列化的 Cookie 条目，字段格式兼容 Python `session_store.py`。
+///
+/// 新增 RFC 6265 完整作用域属性（`hostOnly` / `httpOnly` / `sameSite` /
+/// `hasCompleteAttributes`），用于判断是否允许安全桥接到 Android WebView。
+/// 旧版本保存的记录缺少这些字段时，`hasCompleteAttributes` 为 `false`，
+/// 桥接层会拒绝复用并要求重新正常认证。
 class StoredCookie {
   final String name;
   final String value;
@@ -42,6 +47,10 @@ class StoredCookie {
   final String path;
   final bool secure;
   final int? expires;
+  final bool hostOnly;
+  final bool httpOnly;
+  final String? sameSite;
+  final bool hasCompleteAttributes;
 
   const StoredCookie({
     required this.name,
@@ -50,6 +59,10 @@ class StoredCookie {
     this.path = '/',
     this.secure = false,
     this.expires,
+    this.hostOnly = true,
+    this.httpOnly = false,
+    this.sameSite,
+    this.hasCompleteAttributes = false,
   });
 
   bool get isExpired {
@@ -59,6 +72,14 @@ class StoredCookie {
     return exp <= nowSeconds;
   }
 
+  /// 是否具备安全桥接到 Android WebView 所需的完整属性。
+  bool get isBridgeSafe =>
+      hasCompleteAttributes &&
+      name.isNotEmpty &&
+      value.isNotEmpty &&
+      domain.isNotEmpty &&
+      !isExpired;
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'name': name,
         'value': value,
@@ -66,6 +87,10 @@ class StoredCookie {
         'path': path,
         'secure': secure,
         'expires': expires,
+        'host_only': hostOnly,
+        'http_only': httpOnly,
+        if (sameSite != null && sameSite!.isNotEmpty) 'same_site': sameSite,
+        'attr_complete': hasCompleteAttributes,
       };
 
   factory StoredCookie.fromJson(Map<String, dynamic> json) {
@@ -79,15 +104,29 @@ class StoredCookie {
       parsedExpires = int.tryParse(rawExpires.trim());
     }
 
+    final hasHostOnly = json.containsKey('host_only');
+    final hasHttpOnly = json.containsKey('http_only');
+    final explicitComplete = json['attr_complete'] == true;
+    final rawDomain = (json['domain'] ?? '').toString();
+    final rawSameSite = json['same_site']?.toString().trim();
+
     return StoredCookie(
       name: (json['name'] ?? '').toString(),
       value: (json['value'] ?? '').toString(),
-      domain: (json['domain'] ?? '').toString(),
+      domain: rawDomain,
       path: (json['path'] ?? '/').toString().isEmpty
           ? '/'
           : (json['path'] ?? '/').toString(),
       secure: json['secure'] == true,
       expires: parsedExpires,
+      hostOnly: hasHostOnly
+          ? json['host_only'] == true
+          : !rawDomain.startsWith('.'),
+      httpOnly: hasHttpOnly ? json['http_only'] == true : false,
+      sameSite: (rawSameSite == null || rawSameSite.isEmpty)
+          ? null
+          : rawSameSite,
+      hasCompleteAttributes: explicitComplete && hasHostOnly && hasHttpOnly,
     );
   }
 }
@@ -126,6 +165,10 @@ class HttpSession {
     String path = '/',
     bool secure = false,
     int? expires,
+    bool hostOnly = true,
+    bool httpOnly = false,
+    String? sameSite,
+    bool hasCompleteAttributes = false,
   }) {
     final cleanName = name.trim();
     if (cleanName.isEmpty) return;
@@ -146,6 +189,10 @@ class HttpSession {
       path: cleanPath,
       secure: secure,
       expires: expires,
+      hostOnly: hostOnly,
+      httpOnly: httpOnly,
+      sameSite: sameSite,
+      hasCompleteAttributes: hasCompleteAttributes,
     );
 
     if (value.isEmpty || cookie.isExpired) {
@@ -183,6 +230,10 @@ class HttpSession {
         path: c.path,
         secure: c.secure,
         expires: c.expires,
+        hostOnly: c.hostOnly,
+        httpOnly: c.httpOnly,
+        sameSite: c.sameSite,
+        hasCompleteAttributes: c.hasCompleteAttributes,
       );
     }
   }
@@ -425,6 +476,9 @@ class HttpSession {
     String domain = requestHost;
     String path = _defaultCookiePath(requestUri.path);
     bool secure = false;
+    bool hostOnly = true;
+    bool httpOnly = false;
+    String? sameSite;
     int? maxAgeSecs;
     bool hasMaxAge = false;
     DateTime? parsedExpires;
@@ -447,6 +501,7 @@ class HttpSession {
                 (requestHost == normalized ||
                     requestHost.endsWith('.$normalized'))) {
               domain = '.$normalized';
+              hostOnly = false;
             } else {
               // 非法跨站 Domain 属性，按 RFC 6265 忽略该 Cookie
               return;
@@ -460,6 +515,19 @@ class HttpSession {
           break;
         case 'secure':
           secure = true;
+          break;
+        case 'httponly':
+          httpOnly = true;
+          break;
+        case 'samesite':
+          final normalizedSameSite = attrVal.toLowerCase();
+          if (normalizedSameSite == 'lax') {
+            sameSite = 'Lax';
+          } else if (normalizedSameSite == 'strict') {
+            sameSite = 'Strict';
+          } else if (normalizedSameSite == 'none') {
+            sameSite = 'None';
+          }
           break;
         case 'max-age':
           final secs = int.tryParse(attrVal);
@@ -520,6 +588,10 @@ class HttpSession {
         path: path,
         secure: secure,
         expires: expires,
+        hostOnly: hostOnly,
+        httpOnly: httpOnly,
+        sameSite: sameSite,
+        hasCompleteAttributes: true,
       ),
     );
   }

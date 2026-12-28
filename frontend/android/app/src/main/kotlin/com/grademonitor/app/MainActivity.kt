@@ -10,6 +10,7 @@ class MainActivity : FlutterActivity() {
         AndroidPlatformBridge.attach(this, flutterEngine)
         QrInputBridge.attach(this, flutterEngine)
         ScheduleWidgetChannel.attach(this, flutterEngine, intent)
+        PortalWebViewBridge.attach(this, flutterEngine)
     }
 
     override fun onNewIntent(intent: Intent) {

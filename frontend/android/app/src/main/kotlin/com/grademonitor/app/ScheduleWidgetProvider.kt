@@ -343,7 +343,9 @@ internal object ScheduleWidgetSnapshotStore {
             Calendar.SATURDAY -> "星期六"
             else -> "星期日"
         }
-        val dateWeek = if (teachingWeek > 0) {
+        val dateWeek = if (teachingWeek in 17..18) {
+            "${month}月${day}日  K${teachingWeek - 16}"
+        } else if (teachingWeek > 0) {
             "${month}月${day}日  第${teachingWeek}周"
         } else {
             "${month}月${day}日"

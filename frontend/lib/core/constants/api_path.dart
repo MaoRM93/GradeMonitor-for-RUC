@@ -3,7 +3,6 @@ class ApiPath {
   ApiPath._();
 
   static const String baseUrl = 'http://127.0.0.1:18923';
-  static const String wsUrl = 'ws://127.0.0.1:18923/ws/events';
 
   // Auth
   static const String login = '/api/login';

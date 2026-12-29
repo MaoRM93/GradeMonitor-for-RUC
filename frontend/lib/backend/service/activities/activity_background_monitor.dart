@@ -10,23 +10,27 @@ class WaitlistEntry {
   final String name;
   final RegistrationState lastState;
   final DateTime addedAt;
+  final String entryId;
 
   const WaitlistEntry({
     required this.aid,
     required this.name,
     this.lastState = RegistrationState.full,
     required this.addedAt,
+    this.entryId = '',
   });
 
   WaitlistEntry copyWith({
     String? name,
     RegistrationState? lastState,
+    String? entryId,
   }) {
     return WaitlistEntry(
       aid: aid,
       name: name ?? this.name,
       lastState: lastState ?? this.lastState,
       addedAt: addedAt,
+      entryId: entryId ?? this.entryId,
     );
   }
 
@@ -35,6 +39,7 @@ class WaitlistEntry {
         'name': name,
         'lastState': lastState.name,
         'addedAt': addedAt.toUtc().toIso8601String(),
+        if (entryId.isNotEmpty) 'entryId': entryId,
       };
 
   static WaitlistEntry? fromJson(Map<String, dynamic> json) {
@@ -55,6 +60,7 @@ class WaitlistEntry {
       name: json['name']?.toString() ?? '',
       lastState: state,
       addedAt: addedAt,
+      entryId: json['entryId']?.toString() ?? '',
     );
   }
 }

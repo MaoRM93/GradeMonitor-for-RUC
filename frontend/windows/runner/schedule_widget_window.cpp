@@ -1345,7 +1345,7 @@ void ScheduleWidgetWindow::Paint(HDC /*hdc*/, const RECT& client_rect) {
 
     if (visible_items_.empty()) {
       std::wstring empty_text = snapshot_.empty_state_text.empty()
-                                    ? L"暂无后续日程"
+                                    ? L"今天似乎没有日程安排"
                                     : snapshot_.empty_state_text;
       Gdiplus::Font empty_font(&font_family, ScalePxF(13.0f),
                                Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);

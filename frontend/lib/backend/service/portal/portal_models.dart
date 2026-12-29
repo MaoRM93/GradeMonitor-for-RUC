@@ -225,7 +225,14 @@ class PortalEntry {
   }
 }
 
-/// 门户目录快照（含账号隔离与新鲜度标记）。
+/// 门户单来源同步状态。
+enum PortalSourceSyncStatus {
+  never,
+  ok,
+  failed,
+}
+
+/// 门户目录快照（含账号隔离与分来源新鲜度标记）。
 class PortalCatalogSnapshot {
   const PortalCatalogSnapshot({
     required this.account,
@@ -233,6 +240,10 @@ class PortalCatalogSnapshot {
     required this.fetchedAtUtc,
     required this.isLiveSynced,
     required this.items,
+    this.hallFetchedAtUtc,
+    this.mgmtFetchedAtUtc,
+    this.hallSyncStatus = PortalSourceSyncStatus.never,
+    this.mgmtSyncStatus = PortalSourceSyncStatus.never,
   });
 
   final String account;
@@ -240,9 +251,21 @@ class PortalCatalogSnapshot {
   final DateTime fetchedAtUtc;
   final bool isLiveSynced;
   final List<PortalEntry> items;
+  final DateTime? hallFetchedAtUtc;
+  final DateTime? mgmtFetchedAtUtc;
+  final PortalSourceSyncStatus hallSyncStatus;
+  final PortalSourceSyncStatus mgmtSyncStatus;
 
   bool isStale({Duration maxAge = const Duration(hours: 24), DateTime? now}) {
     final current = (now ?? DateTime.now()).toUtc();
+    if (hallSyncStatus != PortalSourceSyncStatus.never ||
+        mgmtSyncStatus != PortalSourceSyncStatus.never) {
+      final hallStale = hallFetchedAtUtc == null ||
+          current.difference(hallFetchedAtUtc!.toUtc()) > maxAge;
+      final mgmtStale = mgmtFetchedAtUtc == null ||
+          current.difference(mgmtFetchedAtUtc!.toUtc()) > maxAge;
+      return hallStale || mgmtStale;
+    }
     return current.difference(fetchedAtUtc.toUtc()) > maxAge;
   }
 }

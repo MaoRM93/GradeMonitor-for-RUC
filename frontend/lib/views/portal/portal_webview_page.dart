@@ -11,12 +11,14 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
+import 'package:grademonitor/backend/service/portal/portal_download_service.dart';
 import 'package:grademonitor/backend/service/portal/portal_models.dart';
 import 'package:grademonitor/backend/service/portal/portal_webview_service.dart';
 import 'package:grademonitor/core/service/session_service.dart';
@@ -42,12 +44,14 @@ class PortalWebViewPage extends StatefulWidget {
 class _PortalWebViewPageState extends State<PortalWebViewPage> {
   WebViewController? _controller;
   late final int _sessionGeneration;
+  int _pageNavigationGeneration = 0;
   late String _currentUrl;
   String _pageTitle = '';
   int _progress = 0;
   bool _canGoBack = false;
   bool _initializing = true;
   bool _closingForSessionChange = false;
+  String? _rootUrl;
   String? _errorMessage;
   String _bridgeNotice = '';
 
@@ -70,6 +74,7 @@ class _PortalWebViewPageState extends State<PortalWebViewPage> {
 
   @override
   void dispose() {
+    _pageNavigationGeneration++;
     SessionService.logoutSignal.removeListener(_onLogout);
     _findController.dispose();
     _findFocusNode.dispose();
@@ -77,6 +82,78 @@ class _PortalWebViewPageState extends State<PortalWebViewPage> {
     _controller?.loadRequest(Uri.parse('about:blank'));
     _controller = null;
     super.dispose();
+  }
+
+  Future<List<String>> _handleFileSelector(FileSelectorParams params) async {
+    if (!_isGenerationValid()) return const <String>[];
+    final navGen = _pageNavigationGeneration;
+    final acceptTypes = params.acceptTypes;
+    final allowMultiple = params.mode == FileSelectorMode.openMultiple;
+    final isCapture = params.isCaptureEnabled;
+    final picked = await PortalWebViewService.instance.pickFiles(
+      acceptTypes: acceptTypes,
+      allowMultiple: allowMultiple,
+      isCaptureEnabled: isCapture,
+    );
+    if (!_isGenerationValid() || navGen != _pageNavigationGeneration) {
+      return const <String>[];
+    }
+    return picked;
+  }
+
+  static const Set<String> _downloadExtensions = <String>{
+    '.pdf',
+    '.doc',
+    '.docx',
+    '.xls',
+    '.xlsx',
+    '.ppt',
+    '.pptx',
+    '.zip',
+    '.rar',
+    '.7z',
+    '.tar',
+    '.gz',
+    '.csv',
+    '.txt',
+  };
+
+  bool _isDownloadUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null) return false;
+    final path = uri.path.toLowerCase();
+    for (final ext in _downloadExtensions) {
+      if (path.endsWith(ext)) return true;
+    }
+    final query = uri.query.toLowerCase();
+    return query.contains('disposition=attachment') ||
+        query.contains('response-content-disposition=attachment');
+  }
+
+  Future<void> _downloadAuthenticatedFile(String url) async {
+    if (!_isGenerationValid()) return;
+    final outDir = Directory('${Directory.systemTemp.path}/grademonitor_portal_downloads');
+    final res = await PortalDownloadService.download(
+      url: url,
+      outputDir: outDir,
+      isCancelled: () => !_isGenerationValid(),
+    );
+    if (!mounted || res.cancelled) return;
+    if (res.ok && res.file != null) {
+      final launched = await launchUrl(
+        Uri.file(res.file!.path),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('文件已下载：${res.file!.path}')),
+        );
+      }
+    } else if (res.message.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(res.message)),
+      );
+    }
   }
 
   void _onLogout() {
@@ -153,10 +230,17 @@ class _PortalWebViewPageState extends State<PortalWebViewPage> {
     final platformController = controller.platform;
     if (platformController is AndroidWebViewController) {
       await platformController.setAllowFileAccess(false);
-      await platformController.setAllowContentAccess(false);
+      await platformController.setAllowContentAccess(true);
       await platformController.setMediaPlaybackRequiresUserGesture(true);
       await platformController.setUseWideViewPort(true);
       await platformController.setTextZoom(100);
+      await platformController.setOnShowFileSelector(
+        (params) => _handleFileSelector(params),
+      );
+      await platformController.setOnPlatformPermissionRequest((request) {
+        // 无法可靠验证子资源/权限请求真实来源，默认拒绝敏感设备权限。
+        request.deny();
+      });
     }
 
     await controller.setNavigationDelegate(
@@ -167,6 +251,7 @@ class _PortalWebViewPageState extends State<PortalWebViewPage> {
         },
         onPageStarted: (url) {
           if (!_isGenerationValid()) return;
+          _pageNavigationGeneration++;
           setState(() {
             _currentUrl = url;
             _errorMessage = null;
@@ -181,6 +266,13 @@ class _PortalWebViewPageState extends State<PortalWebViewPage> {
           final title = await controller.getTitle();
           final back = await controller.canGoBack();
           if (!_isGenerationValid()) return;
+          final host = PortalUrlPolicy.displayHost(url);
+          if (_rootUrl == null &&
+              url != 'about:blank' &&
+              host.isNotEmpty &&
+              host != 'cas.ruc.edu.cn') {
+            _rootUrl = _normalizeUrlForBack(url);
+          }
           setState(() {
             _currentUrl = url;
             _canGoBack = back;
@@ -189,21 +281,36 @@ class _PortalWebViewPageState extends State<PortalWebViewPage> {
             }
           });
         },
+        onUrlChange: (change) async {
+          if (!_isGenerationValid()) return;
+          final url = change.url;
+          if (url == null || url.isEmpty) return;
+          final back = await controller.canGoBack();
+          if (!_isGenerationValid()) return;
+          setState(() {
+            _currentUrl = url;
+            _canGoBack = back;
+          });
+        },
         onNavigationRequest: (request) {
           if (!_isGenerationValid()) return NavigationDecision.prevent;
           final url = request.url;
           if (url == 'about:blank') return NavigationDecision.navigate;
-          final navDecision = PortalUrlPolicy.evaluate(url);
-          if (navDecision == PortalNavigationDecision.allowInApp) {
-            return NavigationDecision.navigate;
+          switch (PortalUrlPolicy.evaluate(url)) {
+            case PortalNavigationDecision.allowInApp:
+              if (request.isMainFrame && _isDownloadUrl(url)) {
+                unawaited(_downloadAuthenticatedFile(url));
+                return NavigationDecision.prevent;
+              }
+              return NavigationDecision.navigate;
+            case PortalNavigationDecision.promptExternal:
+              if (request.isMainFrame) {
+                unawaited(_confirmOpenExternal(url));
+              }
+              return NavigationDecision.prevent;
+            case PortalNavigationDecision.blockInsecure:
+              return NavigationDecision.prevent;
           }
-          if (navDecision == PortalNavigationDecision.promptExternal &&
-              request.isMainFrame) {
-            unawaited(_confirmOpenExternal(url));
-            return NavigationDecision.prevent;
-          }
-          // 允许其他常规跳转，不弹“已拦截不安全协议跳转”错误。
-          return NavigationDecision.navigate;
         },
         onWebResourceError: (error) {
           if (!_isGenerationValid()) return;
@@ -545,12 +652,43 @@ class _PortalWebViewPageState extends State<PortalWebViewPage> {
     });
   }
 
+  String _normalizeUrlForBack(String url) {
+    final trimmed = url.trim();
+    if (trimmed.endsWith('/') && trimmed.length > 1) {
+      return trimmed.substring(0, trimmed.length - 1);
+    }
+    return trimmed;
+  }
+
   Future<void> _handleBack() async {
     final controller = _controller;
-    if (controller != null && await controller.canGoBack()) {
+    if (controller == null) {
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
+    final before = _normalizeUrlForBack(_currentUrl);
+    if (_rootUrl != null && before == _rootUrl) {
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
+    if (await controller.canGoBack()) {
       await controller.goBack();
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      if (!mounted) return;
+      final afterRaw = await controller.currentUrl() ?? '';
+      final afterHost = PortalUrlPolicy.displayHost(afterRaw);
+      final after = _normalizeUrlForBack(afterRaw);
       final back = await controller.canGoBack();
-      if (mounted) setState(() => _canGoBack = back);
+      if (!mounted) return;
+      setState(() {
+        if (afterRaw.isNotEmpty) _currentUrl = afterRaw;
+        _canGoBack = back;
+      });
+      if (afterRaw == 'about:blank' ||
+          afterHost == 'cas.ruc.edu.cn' ||
+          after == before) {
+        Navigator.of(context).pop();
+      }
       return;
     }
     if (mounted) Navigator.of(context).pop();

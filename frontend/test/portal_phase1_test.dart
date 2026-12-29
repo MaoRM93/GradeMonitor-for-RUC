@@ -172,13 +172,15 @@ void main() {
   });
 
   group('PortalCatalogService 种子、合并与账号隔离', () {
-    test('种子目录完整包含全部 298 条真实入口且全部绑定已存在的原始图标文件', () async {
+    test('种子目录完整包含全部 297 条真实入口且全部绑定已存在的原始图标文件', () async {
       final seedFile = File('assets/portal_catalog_seed.json');
       expect(seedFile.existsSync(), isTrue);
       final items = await PortalCatalogService.instance.loadSeed(
         overrideJson: seedFile.readAsStringSync(),
       );
-      expect(items.length, 298);
+      expect(items.length, 297);
+      expect(items.map((e) => e.id).toSet().length, items.length);
+      expect(items.map((e) => e.stableKey).toSet().length, items.length);
 
       final core = items.where((e) => e.batch == '核心').length;
       final offline = items.where((e) => e.isOffline).length;
@@ -304,6 +306,63 @@ void main() {
       service.clearAccountCache('account_a');
       expect(service.loadFavorites('account_a'), isEmpty);
       expect(service.loadFavorites('account_b'), <String>{'hall:10047'});
+    });
+
+    test('T11/T13/T14/T15/T16: 旧版缓存废弃、损坏回退、退出不落盘与双来源独立新鲜度', () async {
+      final seedJson = File('assets/portal_catalog_seed.json').readAsStringSync();
+      final svc = PortalCatalogService.instance;
+      const acct = '20239999';
+
+      svc.saveFavorites(acct, {'hall:10386'});
+
+      final cacheFile = File(
+        CacheStorage.getDataFilePath('portal_catalog_${PortalCatalogService.accountKey(acct)}.json'),
+      );
+      cacheFile.parent.createSync(recursive: true);
+      cacheFile.writeAsStringSync(jsonEncode({
+        'catalogVersion': 1,
+        'accountKey': PortalCatalogService.accountKey(acct),
+        'snapshotDate': '2026-01-01',
+        'fetchedAtUtc': '2026-01-01T00:00:00Z',
+        'isLiveSynced': true,
+        'items': const [],
+      }));
+      final migrated = await svc.loadSnapshot(account: acct, overrideSeedJson: seedJson);
+      expect(migrated.items.length, 297);
+      expect(svc.loadFavorites(acct), contains('hall:10386'));
+
+      cacheFile.writeAsStringSync('{corrupted json');
+      final recovered = await svc.loadSnapshot(account: acct, overrideSeedJson: seedJson);
+      expect(recovered.items.length, 297);
+
+      if (cacheFile.existsSync()) cacheFile.deleteSync();
+      await svc.mergeLiveResponses(
+        account: acct,
+        baseItems: recovered.items,
+        hallApps: const [{'serviceNumber': '10386', 'isAllow': true, 'isOpen': true}],
+        mgmtApps: const [],
+        hallSucceeded: true,
+        mgmtSucceeded: false,
+        shouldPersist: () => false,
+      );
+      expect(cacheFile.existsSync(), isFalse);
+
+      final t1 = DateTime.utc(2026, 6, 1, 12, 0);
+      final partialSnap = await svc.mergeLiveResponses(
+        account: acct,
+        baseItems: recovered.items,
+        previousSnapshot: recovered,
+        hallApps: const [{'serviceNumber': '10386', 'isAllow': true, 'isOpen': true}],
+        mgmtApps: const [],
+        hallSucceeded: true,
+        mgmtSucceeded: false,
+        nowUtc: t1,
+      );
+      expect(partialSnap.hallFetchedAtUtc, t1);
+      expect(partialSnap.mgmtFetchedAtUtc, isNull);
+      expect(partialSnap.hallSyncStatus, PortalSourceSyncStatus.ok);
+      expect(partialSnap.mgmtSyncStatus, PortalSourceSyncStatus.failed);
+      expect(partialSnap.isStale(now: t1.add(const Duration(minutes: 1))), isTrue);
     });
   });
 }

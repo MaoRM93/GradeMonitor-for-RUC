@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "com.grademonitor.app",
+    "vendor": "GradeMonitor",
+    "versionCode": 100,
+    "versionName": "112.0.0",
+    "icon": "$media:app_icon",
+    "label": "$string:app_name"
+  }
+}

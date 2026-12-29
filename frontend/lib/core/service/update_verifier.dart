@@ -129,6 +129,7 @@ class UpdateVerifier {
 
   /// 该平台对应的标记值
   static String platformTag() {
+    if (Platform.operatingSystem == 'ohos') return 'ohos';
     if (Platform.isAndroid) return 'android';
     if (Platform.isIOS) return 'ios';
     return Platform.isMacOS ? 'macos' : 'windows';

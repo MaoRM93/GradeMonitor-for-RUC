@@ -23,6 +23,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import '../service/android_platform_service.dart';
+import '../service/ohos_platform_service.dart';
 import '../service/ios_platform_service.dart';
 
 /// 日志级别
@@ -70,6 +71,12 @@ String _getLogDir() {
     final iosDir = IosPlatformService.instance.appDataDir;
     if (iosDir != null && iosDir.isNotEmpty) {
       return '$iosDir/logs';
+    }
+  }
+  if (OhosPlatformService.isSupported) {
+    final ohosDir = OhosPlatformService.instance.appDataDir;
+    if (ohosDir != null && ohosDir.isNotEmpty) {
+      return '$ohosDir/logs';
     }
   }
   // 回退：尝试从可执行文件路径推导（开发模式或便携部署时，

@@ -21,6 +21,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (QrInputBridge.onActivityResult(requestCode, resultCode, data)) return
+        if (PortalWebViewBridge.onActivityResult(this, requestCode, resultCode, data)) return
         super.onActivityResult(requestCode, resultCode, data)
     }
 
@@ -32,6 +33,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         ScheduleWidgetChannel.dispose()
         QrInputBridge.dispose()
+        PortalWebViewBridge.dispose(this)
         super.onDestroy()
     }
 }

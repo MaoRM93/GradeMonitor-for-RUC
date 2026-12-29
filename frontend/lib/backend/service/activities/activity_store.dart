@@ -213,6 +213,38 @@ class ActivityLocalStore {
   void writeBackgroundState(ActivityBackgroundState state) =>
       _writeJson(bgMonitorPath, state.toJson());
 
+  /// 跨 Isolate 安全的后台状态事务更新：在文件排他锁内重读、合并并原子落盘。
+  ActivityBackgroundState updateBackgroundState(
+    ActivityBackgroundState Function(ActivityBackgroundState current) updater,
+  ) {
+    if (inMemory) {
+      return updater(const ActivityBackgroundState());
+    }
+    RandomAccessFile? lockRaf;
+    try {
+      final lockFile = File('$bgMonitorPath.lock');
+      lockFile.parent.createSync(recursive: true);
+      lockRaf = lockFile.openSync(mode: FileMode.write);
+      lockRaf.lockSync(FileLock.exclusive);
+      final current = readBackgroundState();
+      final next = updater(current);
+      writeBackgroundState(next);
+      return next;
+    } catch (_) {
+      final current = readBackgroundState();
+      final next = updater(current);
+      writeBackgroundState(next);
+      return next;
+    } finally {
+      try {
+        lockRaf?.unlockSync();
+      } catch (_) {}
+      try {
+        lockRaf?.closeSync();
+      } catch (_) {}
+    }
+  }
+
   void clearAll() {
     if (inMemory) return;
     for (final path in [cachePath, subscriptionPath, monitorPath, bgMonitorPath, goalPath]) {

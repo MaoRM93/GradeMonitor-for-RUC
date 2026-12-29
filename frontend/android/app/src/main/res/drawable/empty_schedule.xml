@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="72dp"
+    android:height="69dp"
+    android:viewportWidth="440"
+    android:viewportHeight="422">
+    <!-- Open box -->
+    <path
+        android:pathData="M60,183.5H204.8 M304.1,183.5H360.6L326.6,233.5"
+        android:strokeWidth="4.5"
+        android:strokeColor="#B4B4B4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="miter" />
+    <path
+        android:pathData="M94.4,233.5V372.2H326.6V233.5 M237,233.5V372.2"
+        android:strokeWidth="4.5"
+        android:strokeColor="#B4B4B4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="miter" />
+    <path
+        android:pathData="M281.7,233.5V316.6L237,372.2 M281.7,316.6L326.6,372.2"
+        android:strokeWidth="4.5"
+        android:strokeColor="#B4B4B4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="miter" />
+    <path
+        android:pathData="M120.5,301.6L155.2,334.4L141.2,348.4L107.2,316.5Z"
+        android:strokeWidth="4.5"
+        android:strokeColor="#B4B4B4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="miter" />
+    <path
+        android:pathData="M165.6,292a13.5,13.5 0,1 0,0.01,0z"
+        android:strokeWidth="4.5"
+        android:strokeColor="#B4B4B4" />
+    <!-- Curled tail -->
+    <path
+        android:pathData="M134.7,183.1C136.4,172 143.4,157.5 147.8,145.2C153.7,129.1 151.9,114.6 142.4,104.5C131.7,92.5 117.5,88.3 101.6,93.1C94.1,95.9 87.1,91.9 87.1,84.4C87.1,78.1 92.8,74.2 100.3,72.4C123.5,66.2 145.2,76.2 158.2,92.5C173.4,111.7 175.6,131.3 168.3,150.1C164,161.4 157.8,175.1 155.1,183.1"
+        android:strokeWidth="5"
+        android:strokeColor="@color/widget_on_surface"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Cat silhouette -->
+    <path
+        android:pathData="M205.2,184.7C209.5,158.1 217.8,126.6 226.7,106.1Q228.1,102.2 231.1,105.4L244.8,121H272.3L284.4,105.5Q286.9,102.7 288.3,106.9C299.4,147.9 306,194.1 308.2,232.5"
+        android:strokeWidth="5"
+        android:strokeColor="@color/widget_on_surface"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Eyes and mouth -->
+    <path
+        android:fillColor="@color/widget_on_surface"
+        android:pathData="M238.8,136.95a2.15,2.15 0,1 0,0.01,0z M256.9,136.95a2.15,2.15 0,1 0,0.01,0z" />
+    <path
+        android:pathData="M238.9,158.1L246.8,147.1L254.1,158.1"
+        android:strokeWidth="4.5"
+        android:strokeColor="@color/widget_on_surface"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Front flap -->
+    <path
+        android:pathData="M60,183.5H204.8L237,233.5H94.4Z M237,233.5H326.6"
+        android:strokeWidth="4.5"
+        android:strokeColor="#B4B4B4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="miter" />
+    <!-- Question mark -->
+    <path
+        android:pathData="M320.8,102.8C321,96.8 325.5,92.8 331.4,92.8C337.4,92.8 341.5,96.8 341.5,102.1C341.5,107.2 338.4,109.9 334.4,112.8C331.3,115 330.7,117.3 330.7,121.1"
+        android:strokeWidth="5"
+        android:strokeColor="@color/widget_on_surface"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="@color/widget_on_surface"
+        android:pathData="M330.7,126.95a1.35,1.35 0,1 0,0.01,0z" />
+</vector>

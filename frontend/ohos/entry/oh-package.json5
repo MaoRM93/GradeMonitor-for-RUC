@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "112.0.0",
+  "description": "GradeMonitor HarmonyOS entry module",
+  "main": "",
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@ohos/flutter_ohos": "har/flutter.har"
+  }
+}

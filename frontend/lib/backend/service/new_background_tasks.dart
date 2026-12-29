@@ -228,7 +228,27 @@ class NewBackgroundTasks {
           }
         }
 
-        service.store.writeBackgroundState(bgState);
+        bgState = service.store.updateBackgroundState((latest) {
+          final mergedWaitlist = Map<String, WaitlistEntry>.from(latest.waitlistItems);
+          for (final entry in bgState.waitlistItems.entries) {
+            final current = mergedWaitlist[entry.key];
+            if (current != null &&
+                current.entryId == entry.value.entryId &&
+                current.addedAt == entry.value.addedAt) {
+              mergedWaitlist[entry.key] = entry.value;
+            }
+          }
+          return latest.copyWith(
+            baselineEstablished: bgState.baselineEstablished,
+            knownAids: {...latest.knownAids, ...bgState.knownAids},
+            notifiedNewAids: {...latest.notifiedNewAids, ...bgState.notifiedNewAids},
+            nextNewLectureAt: bgState.nextNewLectureAt,
+            dailyCountDate: bgState.dailyCountDate,
+            dailyNewLectureCount: bgState.dailyNewLectureCount,
+            waitlistItems: mergedWaitlist,
+            nextWaitlistAt: bgState.nextWaitlistAt,
+          );
+        });
 
         final candidates = <DateTime>[
           if (subscription.newLectureEnabled &&

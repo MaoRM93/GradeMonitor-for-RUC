@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -2307,39 +2308,31 @@ class _PointsSummaryState extends ConsumerState<_PointsSummary> {
           const SizedBox(height: 14),
           Align(
             alignment: Alignment.centerLeft,
-            child: Text(
-              '积分可能包含美育讲座，请以学务中心明细为准。',
+            child: Text.rich(
+              TextSpan(
+                style: textTheme.bodySmall?.copyWith(
+                  color: noteColor,
+                  height: 1.5,
+                ),
+                children: [
+                  const TextSpan(text: '积分可能包含美育讲座，请您在'),
+                  TextSpan(
+                    text: '学务中心',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.primary,
+                      decoration: TextDecoration.underline,
+                      decorationColor: Theme.of(context).colorScheme.primary,
+                      height: 1.5,
+                    ),
+                    recognizer: TapGestureRecognizer()
+                      ..onTap = () => widget.onOpenOfficial(''),
+                  ),
+                  const TextSpan(text: '中具体核验每一个活动的属性。'),
+                ],
+              ),
               key: const ValueKey('activity-points-disclaimer'),
               textAlign: TextAlign.left,
-              style: textTheme.bodySmall?.copyWith(
-                color: noteColor,
-                height: 1.5,
-              ),
             ),
-          ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            children: [
-              FilledButton.icon(
-                key: const ValueKey('activity-points-query'),
-                onPressed: _querying ? null : () => _query(allowPrompt: true),
-                icon: _querying
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.refresh_rounded, size: 18),
-                label: const Text('刷新'),
-              ),
-              OutlinedButton.icon(
-                onPressed: () => widget.onOpenOfficial(''),
-                icon: const Icon(Icons.open_in_new_rounded, size: 18),
-                label: const Text('查看'),
-              ),
-            ],
           ),
         ],
       ),

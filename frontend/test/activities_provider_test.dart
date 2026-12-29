@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:grademonitor/backend/service/activities/activity_background_monitor.dart';
 import 'package:grademonitor/backend/service/activities/activity_demo_data.dart';
 import 'package:grademonitor/backend/service/activities/activity_filter.dart';
 import 'package:grademonitor/backend/service/activities/activity_models.dart';
@@ -12,6 +13,7 @@ import 'package:grademonitor/backend/service/activities/activity_store.dart';
 import 'package:grademonitor/backend/service/activities/activity_transport.dart';
 import 'package:grademonitor/backend/storage/cache_storage.dart';
 import 'package:grademonitor/providers/activities_provider.dart';
+import 'support/test_storage_isolation.dart';
 
 final DateTime _fixedNow = DateTime.utc(2026, 5, 12, 2);
 
@@ -548,6 +550,12 @@ void main() {
 
   group('Riverpod provider', () {
     test('activityServiceProvider 默认接入官方 HTTPS 传输层（零构造期请求）；覆写后与 activitiesProvider 同源', () async {
+      final isolationDir = Directory.systemTemp.createTempSync('activity_provider_isolation_');
+      TestStorageIsolation.install(dataDir: isolationDir.path);
+      addTearDown(() {
+        TestStorageIsolation.uninstall(clearDataDirOverride: true);
+        if (isolationDir.existsSync()) isolationDir.deleteSync(recursive: true);
+      });
       final container = ProviderContainer();
       addTearDown(container.dispose);
       final defaults = container.read(activityServiceProvider);
@@ -567,6 +575,119 @@ void main() {
       await ctrl.refresh();
       expect(overridden.read(activitiesProvider).activities, isNotEmpty);
       expect(overridden.read(activitiesProvider).offline, isTrue);
+    });
+  });
+
+  group('候补清理与并发状态完整性 (T01-T07)', () {
+    test('T01-T04: 仅白名单已确认报名状态清理候补，空/待审核/失败/未知状态及分页缺失均保留', () async {
+      final now = DateTime(2026, 6, 1, 10, 0);
+      final futureStart = DateTime(2026, 6, 5, 14, 0);
+      final act = (String aid) => SchoolActivity(
+            aid: aid,
+            name: '活动 $aid',
+            startTime: futureStart,
+            endTime: futureStart.add(const Duration(hours: 2)),
+          );
+      final service = ActivityService(
+        account: 'wl-status-acct',
+        storeDir: tmp.path,
+        clock: () => now,
+        transport: _backend({}),
+      );
+      addTearDown(service.close);
+
+      // T02/T03: 空字符串、待审核、报名失败、未报名、未知新状态均保留
+      for (final status in const ['', '待审核', '报名失败', '未报名', '已取消', '已退报', '神秘新状态']) {
+        expect(isConfirmedMyActivityStatus(status), isFalse, reason: 'status="$status" 不应视为已确认报名');
+      }
+      // T04: 明确已确认报名状态返回 true
+      for (final status in const ['已报名', '已参加', '已签到', '报名成功', '已通过']) {
+        expect(isConfirmedMyActivityStatus(status), isTrue, reason: 'status="$status" 应视为已确认报名');
+      }
+
+      // T01: 第三页候补在仅刷新第一页时保留
+      final ctrl = ActivityController(service: service);
+      addTearDown(ctrl.dispose);
+      expect(ctrl.addWaitlist(act('page3-aid')), isTrue);
+      expect(ctrl.addWaitlist(act('pending-aid')), isTrue);
+
+      ctrl.pruneWaitlistForTest(
+        activities: [act('page1-aid')],
+        myItems: [
+          MyActivityItem(aid: 'pending-aid', name: '活动 pending-aid', statusName: '待审核'),
+        ],
+        isPartial: false,
+      );
+      expect(ctrl.isWaitlistOn('page3-aid'), isTrue);
+      expect(ctrl.isWaitlistOn('pending-aid'), isTrue);
+
+      // 已确认报名则清理
+      ctrl.pruneWaitlistForTest(
+        activities: [act('page1-aid')],
+        myItems: [
+          MyActivityItem(aid: 'pending-aid', name: '活动 pending-aid', statusName: '已报名'),
+        ],
+        isPartial: false,
+      );
+      expect(ctrl.isWaitlistOn('pending-aid'), isFalse);
+      expect(ctrl.isWaitlistOn('page3-aid'), isTrue);
+    });
+
+    test('T05: 活动开始时间临界值按注入时钟判定', () {
+      final now = DateTime(2026, 6, 1, 10, 0);
+      final service = ActivityService(
+        account: 'wl-clock-acct',
+        storeDir: tmp.path,
+        clock: () => now,
+      );
+      addTearDown(service.close);
+      final ctrl = ActivityController(service: service);
+      addTearDown(ctrl.dispose);
+
+      final exactStart = SchoolActivity(aid: 'exact', name: '刚好开始', startTime: now);
+      final laterStart = SchoolActivity(aid: 'later', name: '尚未开始', startTime: now.add(const Duration(seconds: 1)));
+      expect(ctrl.addWaitlist(exactStart), isTrue);
+      expect(ctrl.addWaitlist(laterStart), isTrue);
+
+      ctrl.pruneWaitlistForTest(
+        activities: [exactStart, laterStart],
+        myItems: const [],
+        isPartial: false,
+      );
+      expect(ctrl.isWaitlistOn('exact'), isFalse);
+      expect(ctrl.isWaitlistOn('later'), isTrue);
+    });
+
+    test('T06-T07: ActivityStore.updateBackgroundState 保留并发字段且不误删重加的同 ID 候补', () {
+      final now = DateTime(2026, 6, 1, 10, 0);
+      final store = ActivityLocalStore(baseDir: tmp.path, account: 'wl-tx-acct');
+      final e1 = WaitlistEntry(aid: 'A1', name: '活动1', addedAt: now, entryId: 'v1');
+      store.updateBackgroundState((s) => s.copyWith(
+            baselineEstablished: true,
+            knownAids: {'K1'},
+            waitlistItems: {'A1': e1},
+          ));
+
+      // 模拟后台更新 knownAids，同时前台删除并重加 A1（新 entryId: v2）
+      store.updateBackgroundState((s) {
+        final next = Map<String, WaitlistEntry>.from(s.waitlistItems)
+          ..['A1'] = WaitlistEntry(aid: 'A1', name: '活动1', addedAt: now.add(const Duration(minutes: 1)), entryId: 'v2');
+        return s.copyWith(waitlistItems: next);
+      });
+      store.updateBackgroundState((s) => s.copyWith(knownAids: {...s.knownAids, 'K2'}));
+
+      // 旧清理任务试图按 v1 删除 A1，不应删除 v2
+      store.updateBackgroundState((s) {
+        final next = Map<String, WaitlistEntry>.from(s.waitlistItems);
+        if (next['A1']?.entryId == 'v1') {
+          next.remove('A1');
+        }
+        return s.copyWith(waitlistItems: next);
+      });
+
+      final finalState = store.readBackgroundState();
+      expect(finalState.knownAids, containsAll(['K1', 'K2']));
+      expect(finalState.waitlistItems['A1']?.entryId, 'v2');
     });
   });
 }

@@ -18,7 +18,10 @@ import 'package:grademonitor/backend/auth/cas_login.dart';
 import 'package:grademonitor/backend/auth/session_store.dart';
 import 'package:grademonitor/backend/service/portal/portal_catalog_service.dart';
 import 'package:grademonitor/backend/service/portal/portal_models.dart';
+import 'package:grademonitor/backend/service/portal/portal_webview_service.dart';
+import 'package:grademonitor/backend/storage/app_prefs_storage.dart';
 import 'package:grademonitor/providers/settings_provider.dart';
+import 'package:grademonitor/views/portal/portal_favorites_grid.dart';
 import 'package:grademonitor/views/portal/portal_icon_view.dart';
 import 'package:grademonitor/views/portal/portal_webview_page.dart';
 import 'package:grademonitor/widgets/collapsing_top_bar.dart';
@@ -55,6 +58,109 @@ const List<String> _kIndexLetters = <String>[
   '#',
 ];
 
+/// 按 PKT110 实机排查结果整理的异常校园服务（空白页 82 + 网关错误 6 + 无权限 5 + 不支持 Android 1）。
+/// 受「设置 → 高级 → 隐藏异常校园服务」开关控制。
+const Set<String> _kUnavailableServiceNames = <String>{
+  // 无权限（5）
+  '本科教学制度规范化管理平台',
+  '商学院2026级专业学位研究生外语课程免修免考申请（MBA专业硕士）',
+  '宿舍管理',
+  '学生信息管理',
+  '研究生教育信息系统',
+  // Bad Gateway 网关错误（6）
+  '毕业生各类学籍档案查阅补办',
+  '毕业生学历学位核实',
+  '档案馆-需求采集办理系统（预约前台）',
+  '开具四六级成绩证明',
+  '提供毕业证书、学位证书补办所需材料',
+  '学术世界',
+  // 不支持 Android 访问（1）
+  '人大商学院OA系统',
+  // 空白页（82）
+  '毕业生宿舍自购电退电费',
+  '毕业生就业政审查阅档案',
+  '毕业生户口迁出',
+  '版权维权',
+  '产后访视',
+  '出国用中英文学籍档案证明自助打印',
+  '出生（亲属关系）佐证证明办理',
+  '存档证明办理',
+  '藏书馆图书借阅',
+  '党员集中培训',
+  '大创、本科生科研基金项目信息变更申请',
+  '大创、本科生科研基金项目立项/结项证明申请',
+  '打印复印扫描服务',
+  '档案内容复印',
+  '档案转递办理及状态查询',
+  '个人所得税综合所得年度汇算清缴',
+  '公费医疗报销',
+  '古籍图书预约',
+  '古籍部图书复制',
+  '馆际互借服务',
+  '会计档案查阅（纸质件或2019年后凭证附件）',
+  '婚育、生育证明',
+  '横向项目与纵向二类项目合同类文件审核、签章',
+  '横向项目与纵向二类项目结项',
+  '横纵向课题入账',
+  '还借款（报销还借款、线上还借款、线下还借款）',
+  '借款',
+  '境外汇款',
+  '开具《居住登记卡介绍信》《居住证介绍信》',
+  '开具学籍状态变动证明',
+  '开具集体户籍有关证明信',
+  '开具非北京户籍大学生出入境证件办理所需相关材料',
+  '开通明德楼进门闸机权限',
+  '科技查新',
+  '科技类横向科研项目合同签订',
+  '科技类横向科研项目投标及申报',
+  '科技类横向科研项目结余经费再立项',
+  '科技类科研项目相关材料加盖学校公章',
+  '科技类纵向科研项目经费校外拨转',
+  '科技类纵向科研项目结余经费再立项',
+  '科技类纵向科研项目预算调整',
+  '科研经费校外拨转',
+  '科研项目结项',
+  '课程认定申请',
+  '立德楼、明德楼教室区域遗留物品领取事项',
+  '立德楼储物柜相关使用事项咨询',
+  '领取叶酸',
+  '其他收入确认',
+  '清华东路校区物业综合办理（办公室开门，设备、设施报修，录像查询，外来人员进入、物品进出，临时消杀，健康驿站人员监测）',
+  '人大文化科技园入园指南',
+  '数据库咨询',
+  '申请军训或体质测试免、减、缓医疗证明',
+  '申请资信证明',
+  '图书外借与归还',
+  '图书赔偿金、违约金缴纳',
+  '文化大厦和兴发大厦会议室场地租赁',
+  '文献传递服务',
+  '文科类科研项目外协合作协议签订及经费外拨',
+  '文科类科研项目结余经费申请新立项目',
+  '文科类科研项目预算调整',
+  '文科类纵向科研项目子课题校内立项',
+  '网上预算申报系统',
+  '休学期间或赴境外交换期间课程成绩注销申请',
+  '学生公寓服务热线',
+  '学生公寓门锁维修与钥匙配制',
+  '学生劳务费及奖助学金发放',
+  '学生国家公派项目、校级出国交流项目派出业务',
+  '心理门诊预约挂号',
+  '校园卡补办业务',
+  '校园纪念品采购',
+  '校车使用预订申请',
+  '线上参加国际学术会议备案',
+  '因公出国用汇',
+  '因公出国（境）外汇业务',
+  '孕产妇建立母子健康档案',
+  '用户培训',
+  '疫苗接种及咨询、开具疫苗接种证明',
+  '专题/定题检索',
+  '中关村校区国内学生公寓入住申请',
+  '中国人民大学大学生创业园入驻流程',
+  '在学本科生成绩查询表盖章',
+  '在校生学宿费缴纳',
+};
+
 class PortalPage extends ConsumerStatefulWidget {
   const PortalPage({super.key, this.embedded = false});
 
@@ -75,67 +181,133 @@ class _PortalPageState extends ConsumerState<PortalPage> {
   bool _loading = true;
   bool _refreshing = false;
   String _query = '';
-  String _loadedAccount = '';
   String? _activeIndexLetter;
+  int _favoritesRevision = 0;
+  int _loadGeneration = 0;
+  int _syncGeneration = 0;
+  String? _refreshingAccount;
 
   @override
   void initState() {
     super.initState();
+    appPrefsRevisionProvider.addListener(_onPrefsChanged);
     Future.microtask(_loadAndSync);
+  }
+
+  void _onPrefsChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    _loadGeneration++;
+    _syncGeneration++;
+    appPrefsRevisionProvider.removeListener(_onPrefsChanged);
     _scrollController.dispose();
     super.dispose();
   }
 
   String _currentAccount() => ref.read(settingsProvider).username.trim();
 
+  void _onAccountChanged(String nextAccount) {
+    _syncGeneration++;
+    _refreshingAccount = null;
+    if (mounted) {
+      setState(() {
+        _snapshot = null;
+        _favorites = const <String>{};
+        _loading = true;
+        _refreshing = false;
+        _favoritesRevision++;
+      });
+    } else {
+      _snapshot = null;
+      _favorites = const <String>{};
+      _loading = true;
+      _refreshing = false;
+    }
+    Future.microtask(_loadAndSync);
+  }
+
   Future<void> _loadAndSync() async {
+    final generation = ++_loadGeneration;
     final account = _currentAccount();
-    final snap = await PortalCatalogService.instance.loadSnapshot(
-      account: account,
-    );
-    final favs = PortalCatalogService.instance.loadFavorites(account);
-    if (!mounted) return;
-    setState(() {
-      _loadedAccount = account;
-      _snapshot = snap;
-      _favorites = favs;
-      _loading = false;
-    });
-    unawaited(_syncPermissionsSilently(account));
+    final sessionGen = PortalWebViewService.instance.generation;
+    try {
+      final snap = await PortalCatalogService.instance.loadSnapshot(
+        account: account,
+      );
+      final favs = PortalCatalogService.instance.loadFavorites(account);
+      if (!mounted ||
+          generation != _loadGeneration ||
+          account != _currentAccount() ||
+          sessionGen != PortalWebViewService.instance.generation) {
+        return;
+      }
+      setState(() {
+        _snapshot = snap;
+        _favorites = favs;
+        _loading = false;
+      });
+      if (snap.isStale(maxAge: const Duration(hours: 24))) {
+        unawaited(_syncPermissionsSilently(account));
+      }
+    } catch (_) {
+      if (!mounted ||
+          generation != _loadGeneration ||
+          account != _currentAccount() ||
+          sessionGen != PortalWebViewService.instance.generation) {
+        return;
+      }
+      setState(() {
+        _loading = false;
+      });
+    }
   }
 
   Future<void> _syncPermissionsSilently(String account) async {
-    if (_refreshing) return;
+    if (_refreshing && _refreshingAccount == account) return;
+    final syncGen = ++_syncGeneration;
+    final sessionGen = PortalWebViewService.instance.generation;
+    _refreshingAccount = account;
     if (mounted) {
       setState(() => _refreshing = true);
     } else {
       _refreshing = true;
     }
     final session = CasLogin.newSession();
+    bool isStillValid() =>
+        mounted &&
+        syncGen == _syncGeneration &&
+        _currentAccount() == account &&
+        sessionGen == PortalWebViewService.instance.generation;
     try {
       SessionStore.loadSession(session);
       final updated = await PortalCatalogService.instance.refreshFromSession(
         account: account,
         session: session,
+        shouldPersist: isStillValid,
       );
-      if (!mounted || _currentAccount() != account) return;
+      if (!isStillValid()) {
+        return;
+      }
       final favs = PortalCatalogService.instance.loadFavorites(account);
       setState(() {
         _snapshot = updated;
         _favorites = favs;
+        _favoritesRevision++;
       });
     } catch (_) {
       // 静默失败，保留本地已核验快照。
     } finally {
       session.close();
-      if (mounted) {
-        setState(() => _refreshing = false);
-      } else {
-        _refreshing = false;
+      if (syncGen == _syncGeneration && _refreshingAccount == account) {
+        _refreshingAccount = null;
+        if (mounted) {
+          setState(() => _refreshing = false);
+        } else {
+          _refreshing = false;
+        }
       }
     }
   }
@@ -178,17 +350,28 @@ class _PortalPageState extends ConsumerState<PortalPage> {
       account,
       entry.stableKey,
     );
-    setState(() => _favorites = updated);
+    setState(() {
+      _favorites = updated;
+      _favoritesRevision++;
+    });
   }
 
   List<PortalEntry> _filteredItems() {
     final all = _snapshot?.items ?? const <PortalEntry>[];
     final q = _query.trim().toLowerCase();
+    final hideUnavailable = AppPrefsStorage.readBool(
+      AppPrefsStorage.portalHideUnavailableServices,
+      fallback: true,
+    );
     return all.where((item) {
       if (item.defaultHidden ||
           item.isExplicitlyDenied ||
           item.isExcludedFromUndergrad ||
           item.isMergedDuplicate) {
+        return false;
+      }
+      if (hideUnavailable &&
+          _kUnavailableServiceNames.contains(item.name.trim())) {
         return false;
       }
       if (_selectedGroup != '全部' && item.group != _selectedGroup) {
@@ -220,7 +403,7 @@ class _PortalPageState extends ConsumerState<PortalPage> {
     }
 
     final sections = <(String, List<PortalEntry>)>[];
-    if (favItems.isNotEmpty) {
+    if (_selectedGroup == '全部' && favItems.isNotEmpty) {
       sections.add(('★', favItems));
     }
     for (final letter in _kIndexLetters) {
@@ -350,10 +533,14 @@ class _PortalPageState extends ConsumerState<PortalPage> {
 
   @override
   Widget build(BuildContext context) {
-    final account = ref.watch(settingsProvider).username.trim();
-    if (!_loading && account != _loadedAccount) {
-      Future.microtask(_loadAndSync);
-    }
+    ref.listen<String>(
+      settingsProvider.select((s) => s.username.trim()),
+      (previous, next) {
+        if (previous != next) {
+          _onAccountChanged(next);
+        }
+      },
+    );
 
     final colorScheme = Theme.of(context).colorScheme;
     final bgColor = Theme.of(context).scaffoldBackgroundColor;
@@ -490,15 +677,33 @@ class _PortalPageState extends ConsumerState<PortalPage> {
                         : Stack(
                             children: [
                               ListView.builder(
-                                controller: _scrollController,
                                 padding: const EdgeInsets.fromLTRB(
                                   16,
                                   4,
                                   34,
                                   28,
                                 ),
-                                itemCount: sections.length,
+                                itemCount: sections.length + 1,
                                 itemBuilder: (context, index) {
+                                  if (index == sections.length) {
+                                    return Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        12,
+                                        20,
+                                        12,
+                                        12,
+                                      ),
+                                      child: Text(
+                                        '${items.length} 个项目\n如未看到您想要的事项，请检查当前账号权限，或到“设置-高级”内关闭“隐藏异常校园服务”开关尝试访问。',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          height: 1.5,
+                                          color: colorScheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    );
+                                  }
                                   final (letter, secItems) = sections[index];
                                   return Column(
                                     key: _keyForSection(letter),
@@ -521,25 +726,49 @@ class _PortalPageState extends ConsumerState<PortalPage> {
                                           ),
                                         ),
                                       ),
-                                      for (final entry in secItems)
-                                        _PortalEntryCard(
-                                          entry: entry,
-                                          isFavorite: _favorites.contains(
-                                            entry.stableKey,
+                                      if (letter == '★')
+                                        PortalFavoritesGridCard(
+                                          showHeader: false,
+                                          refreshToken: _favoritesRevision,
+                                          onFavoritesChanged: () {
+                                            if (!mounted) return;
+                                            setState(() {
+                                              _favorites =
+                                                  PortalCatalogService.instance
+                                                      .loadFavorites(
+                                                _currentAccount(),
+                                              );
+                                            });
+                                          },
+                                        )
+                                      else
+                                        for (
+                                          var i = 0;
+                                          i < secItems.length;
+                                          i++
+                                        )
+                                          _PortalEntryCard(
+                                            entry: secItems[i],
+                                            isFirst: i == 0,
+                                            isLast: i == secItems.length - 1,
+                                            isFavorite: _favorites.contains(
+                                              secItems[i].stableKey,
+                                            ),
+                                            onTap: () => unawaited(
+                                              _openEntry(secItems[i]),
+                                            ),
+                                            onOpenGuide:
+                                                secItems[i].guideUrl.isNotEmpty
+                                                    ? () => unawaited(
+                                                          _openEntry(
+                                                            secItems[i],
+                                                            openGuide: true,
+                                                          ),
+                                                        )
+                                                    : null,
+                                            onToggleFavorite: () =>
+                                                _toggleFavorite(secItems[i]),
                                           ),
-                                          onTap: () =>
-                                              unawaited(_openEntry(entry)),
-                                          onOpenGuide: entry.guideUrl.isNotEmpty
-                                              ? () => unawaited(
-                                                    _openEntry(
-                                                      entry,
-                                                      openGuide: true,
-                                                    ),
-                                                  )
-                                              : null,
-                                          onToggleFavorite: () =>
-                                              _toggleFavorite(entry),
-                                        ),
                                     ],
                                   );
                                 },
@@ -673,11 +902,15 @@ class _PortalEntryCard extends StatelessWidget {
     required this.isFavorite,
     required this.onTap,
     required this.onToggleFavorite,
+    this.isFirst = true,
+    this.isLast = true,
     this.onOpenGuide,
   });
 
   final PortalEntry entry;
   final bool isFavorite;
+  final bool isFirst;
+  final bool isLast;
   final VoidCallback onTap;
   final VoidCallback onToggleFavorite;
   final VoidCallback? onOpenGuide;
@@ -689,20 +922,27 @@ class _PortalEntryCard extends StatelessWidget {
         ? entry.department
         : entry.sourceLabel;
 
+    const outerRadius = Radius.circular(24);
+    const innerRadius = Radius.circular(6);
+    final borderRadius = BorderRadius.vertical(
+      top: isFirst ? outerRadius : innerRadius,
+      bottom: isLast ? outerRadius : innerRadius,
+    );
+
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4.5),
+      padding: EdgeInsets.only(bottom: isLast ? 0 : 2),
       child: Material(
         color: colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: borderRadius,
         elevation: 0,
         child: InkWell(
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: borderRadius,
           onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(14, 11, 8, 11),
             child: Row(
               children: [
-                PortalIconView(entry: entry, size: 44),
+                PortalIconView(entry: entry, size: 38),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(

@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "GradeMonitor HarmonyOS entry module"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "GradeMonitor main ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "GradeMonitor"
+    }
+  ]
+}

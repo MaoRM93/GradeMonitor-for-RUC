@@ -91,6 +91,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   bool _checkingAuth = false;
 
   bool _showVacationSemesters = false;
+  bool _hideUnavailablePortalServices = true;
   bool _checkBetaUpdates = false;
   final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
   final ValueNotifier<int> _subPageRev = ValueNotifier<int>(0);
@@ -246,6 +247,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _showVacationSemesters = AppPrefsStorage.readBool(
       AppPrefsStorage.timetableShowVacationSemesters,
       fallback: false,
+    );
+    _hideUnavailablePortalServices = AppPrefsStorage.readBool(
+      AppPrefsStorage.portalHideUnavailableServices,
+      fallback: true,
     );
     _checkBetaUpdates = AppPrefsStorage.readBool(
       AppPrefsStorage.updateCheckBetaUpdates,
@@ -729,6 +734,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     setState(() => _showVacationSemesters = value);
   }
 
+  void _onHideUnavailablePortalServicesChanged(bool value) {
+    AppPrefsStorage.write(
+      AppPrefsStorage.portalHideUnavailableServices,
+      value,
+    );
+    setState(() => _hideUnavailablePortalServices = value);
+  }
+
   void _onCheckBetaUpdatesChanged(bool value) {
     AppPrefsStorage.write(AppPrefsStorage.updateCheckBetaUpdates, value);
     setState(() => _checkBetaUpdates = value);
@@ -853,7 +866,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     required String title,
     required Widget Function(BuildContext context) builder,
   }) {
-    _navKey.currentState?.push(
+    Navigator.of(context, rootNavigator: true).push(
       MaterialPageRoute<void>(
         builder: (ctx) => _SettingsSubPageScaffold(
           title: title,
@@ -1889,6 +1902,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 value: _showVacationSemesters,
                 onChanged: _onShowVacationSemestersChanged,
               ),
+            _SettingsToggleItem(
+              key: const ValueKey('settings_hide_unavailable_portal_services'),
+              title: '隐藏异常校园服务',
+              subtitle: '开启后隐藏空白页、网关错误、无权限及不支持 Android 的入口',
+              value: _hideUnavailablePortalServices,
+              onChanged: _onHideUnavailablePortalServicesChanged,
+            ),
           ],
         ),
       ],

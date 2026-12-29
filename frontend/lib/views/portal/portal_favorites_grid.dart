@@ -13,7 +13,9 @@ import 'package:grademonitor/backend/auth/cas_login.dart';
 import 'package:grademonitor/backend/auth/session_store.dart';
 import 'package:grademonitor/backend/service/portal/portal_catalog_service.dart';
 import 'package:grademonitor/backend/service/portal/portal_models.dart';
+import 'package:grademonitor/backend/service/portal/portal_webview_service.dart';
 import 'package:grademonitor/providers/settings_provider.dart';
+import 'package:grademonitor/views/navigation/app_navigation.dart';
 import 'package:grademonitor/views/portal/portal_icon_view.dart';
 import 'package:grademonitor/views/portal/portal_page.dart';
 import 'package:grademonitor/views/portal/portal_webview_page.dart';
@@ -54,9 +56,15 @@ class PortalFavoritesGridCard extends ConsumerStatefulWidget {
   const PortalFavoritesGridCard({
     super.key,
     this.maxCount = kMaxHomePortalFavorites,
+    this.showHeader = true,
+    this.refreshToken = 0,
+    this.onFavoritesChanged,
   });
 
   final int maxCount;
+  final bool showHeader;
+  final int refreshToken;
+  final VoidCallback? onFavoritesChanged;
 
   @override
   ConsumerState<PortalFavoritesGridCard> createState() =>
@@ -81,6 +89,14 @@ class _PortalFavoritesGridCardState
   void initState() {
     super.initState();
     Future.microtask(_load);
+  }
+
+  @override
+  void didUpdateWidget(covariant PortalFavoritesGridCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshToken != widget.refreshToken) {
+      unawaited(_load());
+    }
   }
 
   Future<void> _load() async {
@@ -205,6 +221,8 @@ class _PortalFavoritesGridCardState
 
   Future<void> _openPicker() async {
     final account = ref.read(settingsProvider).username.trim();
+    final sessionGen = PortalWebViewService.instance.generation;
+    if (account.isEmpty) return;
     final result = await showModalBottomSheet<Set<String>>(
       context: context,
       isScrollControlled: true,
@@ -219,8 +237,14 @@ class _PortalFavoritesGridCardState
         maxCount: widget.maxCount,
       ),
     );
-    if (result == null) return;
+    if (!mounted ||
+        result == null ||
+        account != ref.read(settingsProvider).username.trim() ||
+        sessionGen != PortalWebViewService.instance.generation) {
+      return;
+    }
     PortalCatalogService.instance.saveFavorites(account, result);
+    widget.onFavoritesChanged?.call();
     if (mounted) await _load();
   }
 
@@ -335,6 +359,7 @@ class _PortalFavoritesGridCardState
     } else if (action == 'delete') {
       final account = ref.read(settingsProvider).username.trim();
       PortalCatalogService.instance.toggleFavorite(account, entry.stableKey);
+      widget.onFavoritesChanged?.call();
       await _load();
       if (mounted) {
         ScaffoldMessenger.of(
@@ -403,89 +428,29 @@ class _PortalFavoritesGridCardState
     final showAddTile = _favoritesList.length < widget.maxCount;
     final tileCount = _favoritesList.length + (showAddTile ? 1 : 0);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 4),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Text(
-                '校园服务',
-                style: TextStyle(
-                  height: 1,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: colorScheme.onSurface,
-                ),
-              ),
-              const SizedBox(width: 4),
-              IconButton(
-                tooltip: '刷新数智人大收藏',
-                alignment: Alignment.center,
-                visualDensity: VisualDensity.compact,
+    final card = Material(
+      color: colorScheme.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(24),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        child: _loading
+            ? const Padding(
+                padding: EdgeInsets.symmetric(vertical: 20),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            : GridView.builder(
                 padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-                icon: _syncingRemote
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : Icon(
-                        Icons.refresh_rounded,
-                        size: 18,
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                onPressed: _syncingRemote || _loading
-                    ? null
-                    : _refreshFavorites,
-              ),
-              const Spacer(),
-              TextButton(
-                onPressed: _loading
-                    ? null
-                    : () async {
-                        await Navigator.of(context).push<void>(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const PortalPage(),
-                          ),
-                        );
-                        if (mounted) unawaited(_load());
-                      },
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                ),
-                child: const Text('全部服务'),
-              ),
-            ],
-          ),
-        ),
-        Material(
-          color: colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(24),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-            child: _loading
-                ? const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 20),
-                    child: Center(child: CircularProgressIndicator()),
-                  )
-                : GridView.builder(
-                    padding: EdgeInsets.zero,
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    itemCount: tileCount,
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 4,
-                          mainAxisSpacing: 12,
-                          crossAxisSpacing: 6,
-                          childAspectRatio: 0.86,
-                        ),
-                    itemBuilder: (context, index) {
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: tileCount,
+                gridDelegate:
+                    const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 4,
+                      mainAxisSpacing: 12,
+                      crossAxisSpacing: 6,
+                      childAspectRatio: 0.86,
+                    ),
+                itemBuilder: (context, index) {
                       if (index == _favoritesList.length) {
                         return InkWell(
                           borderRadius: BorderRadius.circular(16),
@@ -628,7 +593,74 @@ class _PortalFavoritesGridCardState
                     },
                   ),
           ),
+        );
+
+    if (!widget.showHeader) return card;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Text(
+                '校园服务',
+                style: TextStyle(
+                  height: 1,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: colorScheme.onSurface,
+                ),
+              ),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: '刷新数智人大收藏',
+                alignment: Alignment.center,
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                icon: _syncingRemote
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Icon(
+                        Icons.refresh_rounded,
+                        size: 18,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                onPressed: _syncingRemote || _loading
+                    ? null
+                    : _refreshFavorites,
+              ),
+              const Spacer(),
+              TextButton(
+                onPressed: _loading
+                    ? null
+                    : () async {
+                        if (AppNavigation.navigateTo(NavDestination.services)) {
+                          return;
+                        }
+                        await Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const PortalPage(embedded: true),
+                          ),
+                        );
+                        if (mounted) unawaited(_load());
+                      },
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+                child: const Text('全部服务'),
+              ),
+            ],
+          ),
         ),
+        card,
       ],
     );
   }

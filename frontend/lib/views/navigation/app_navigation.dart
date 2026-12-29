@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -27,6 +29,7 @@ import '../../backend/storage/settings_storage.dart';
 import '../../core/service/feature_gate_service.dart';
 import '../../core/service/platform_info.dart';
 import '../../widgets/feature_gate.dart';
+import '../../widgets/harmony_immersive_glow.dart';
 import '../../widgets/window_controls.dart';
 import '../../widgets/beta_badge.dart';
 import '../../core/service/update_service.dart';
@@ -154,6 +157,17 @@ class _LogoColorMapper extends ColorMapper {
 
 class AppNavigation extends ConsumerStatefulWidget {
   const AppNavigation({super.key});
+
+  static void Function(NavDestination)? _navigate;
+
+  /// 供子页面请求主壳切换顶层导航标签（如从首页「全部服务」切到服务页）。
+  static bool navigateTo(NavDestination dest) {
+    final fn = _navigate;
+    if (fn == null) return false;
+    fn(dest);
+    return true;
+  }
+
   @override
   ConsumerState<AppNavigation> createState() => _AppNavigationState();
 }
@@ -185,9 +199,13 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
   /// 本会话是否已弹过“预发行版本”告警（只弹一次）
   bool _preReleasePrompted = false;
 
+  late final void Function(NavDestination) _registeredNavigate;
+
   @override
   void initState() {
     super.initState();
+    _registeredNavigate = _selectDestination;
+    AppNavigation._navigate = _registeredNavigate;
     // 自动检查（开启程序/每小时）发现更新 → 弹“发现新版本”
     UpdateService.updateFound.addListener(_onAutoUpdateFound);
     // 当前版本高于最新 Release → 弹“您可能在使用预发行版本”
@@ -244,6 +262,11 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
 
   @override
   void dispose() {
+    _iosTabBarChannel?.setMethodCallHandler(null);
+    _iosTabBarChannel = null;
+    if (identical(AppNavigation._navigate, _registeredNavigate)) {
+      AppNavigation._navigate = null;
+    }
     OobeTestController.instance.removeListener(_resumeDeferredEvents);
     UpdateService.updateFound.removeListener(_onAutoUpdateFound);
     UpdateService.preReleaseFound.removeListener(_onPreReleaseFound);
@@ -608,6 +631,165 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
   IconData _mobileIcon(NavDestination d, {required bool selected}) =>
       d.iconFor(selected: selected);
 
+  MethodChannel? _iosTabBarChannel;
+  String _lastIosTabBarSig = '';
+  bool _iosTabBarSyncInFlight = false;
+  String? _pendingIosTabBarSig;
+  Map<String, dynamic>? _pendingIosTabBarPayload;
+  int _iosTabBarFailCount = 0;
+  bool _iosTabBarFallbackToFlutter = false;
+
+  Future<void> _flushIosTabBarSync(MethodChannel channel) async {
+    if (_iosTabBarSyncInFlight) return;
+    _iosTabBarSyncInFlight = true;
+    try {
+      while (mounted &&
+          identical(_iosTabBarChannel, channel) &&
+          _pendingIosTabBarSig != null &&
+          _pendingIosTabBarSig != _lastIosTabBarSig &&
+          !_iosTabBarFallbackToFlutter) {
+        final sig = _pendingIosTabBarSig!;
+        final payload = _pendingIosTabBarPayload!;
+        try {
+          await channel
+              .invokeMethod<void>('update', payload)
+              .timeout(const Duration(seconds: 2));
+          if (mounted && identical(_iosTabBarChannel, channel)) {
+            _lastIosTabBarSig = sig;
+            _iosTabBarFailCount = 0;
+          }
+        } catch (_) {
+          _iosTabBarFailCount++;
+          if (_iosTabBarFailCount >= 3) {
+            if (mounted) {
+              setState(() => _iosTabBarFallbackToFlutter = true);
+            } else {
+              _iosTabBarFallbackToFlutter = true;
+            }
+            break;
+          }
+          break;
+        }
+      }
+    } finally {
+      _iosTabBarSyncInFlight = false;
+    }
+  }
+
+  String _iosSymbol(NavDestination d, {required bool selected}) => switch (d) {
+    NavDestination.dashboard => selected ? 'square.grid.2x2.fill' : 'square.grid.2x2',
+    NavDestination.grades => selected ? 'doc.text.fill' : 'doc.text',
+    NavDestination.activities => selected ? 'megaphone.fill' : 'megaphone',
+    NavDestination.services => selected ? 'square.grid.3x3.fill' : 'square.grid.3x3',
+    NavDestination.planning => selected ? 'graduationcap.fill' : 'graduationcap',
+    NavDestination.settings => selected ? 'gearshape.fill' : 'gearshape',
+    NavDestination.forwarders => selected ? 'arrow.triangle.branch' : 'arrow.triangle.branch',
+  };
+
+  Map<String, dynamic> _iosTabBarPayload(
+    List<NavDestination> destinations,
+    NavDestination activeDest,
+  ) => <String, dynamic>{
+    'selectedId': activeDest.name,
+    'items': [
+      for (final d in destinations)
+        <String, String>{
+          'id': d.name,
+          'label': _mobileLabel(d),
+          'symbol': _iosSymbol(d, selected: false),
+          'selectedSymbol': _iosSymbol(d, selected: true),
+        },
+    ],
+  };
+
+  Widget _buildIosLiquidTabBar({
+    required List<NavDestination> destinations,
+    required NavDestination activeDest,
+  }) {
+    if (_iosTabBarFallbackToFlutter) {
+      return NavigationBar(
+        selectedIndex: destinations.indexOf(activeDest).clamp(0, destinations.length - 1),
+        onDestinationSelected: (idx) => _selectDestination(destinations[idx]),
+        destinations: [
+          for (final d in destinations)
+            NavigationDestination(
+              icon: Icon(_mobileIcon(d, selected: false)),
+              selectedIcon: Icon(_mobileIcon(d, selected: true)),
+              label: _mobileLabel(d),
+            ),
+        ],
+      );
+    }
+    final payload = _iosTabBarPayload(destinations, activeDest);
+    final sig = '${activeDest.name}|${destinations.map((d) => d.name).join(',')}';
+    final channel = _iosTabBarChannel;
+    if (channel != null && sig != _lastIosTabBarSig) {
+      _pendingIosTabBarSig = sig;
+      _pendingIosTabBarPayload = payload;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && identical(_iosTabBarChannel, channel)) {
+          unawaited(_flushIosTabBarSync(channel));
+        }
+      });
+    }
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    return SizedBox(
+      height: kBottomNavigationBarHeight + bottomInset,
+      child: UiKitView(
+        viewType: 'com.grademonitor.app/ios_tab_bar',
+        creationParams: payload,
+        creationParamsCodec: const StandardMessageCodec(),
+        onPlatformViewCreated: (viewId) {
+          _iosTabBarChannel?.setMethodCallHandler(null);
+          final ch = MethodChannel('com.grademonitor.app/ios_tab_bar_$viewId');
+          _iosTabBarChannel = ch;
+          _lastIosTabBarSig = sig;
+          _pendingIosTabBarSig = null;
+          _pendingIosTabBarPayload = null;
+          _iosTabBarFailCount = 0;
+          ch.setMethodCallHandler((call) async {
+            if (!mounted || !identical(_iosTabBarChannel, ch)) return;
+            if (call.method == 'onSelect' && call.arguments is String) {
+              final id = call.arguments as String;
+              for (final d in NavDestination.values) {
+                if (d.name == id) {
+                  _selectDestination(d);
+                  break;
+                }
+              }
+            }
+          });
+        },
+      ),
+    );
+  }
+
+  /// HarmonyOS 手机竖屏沉浸光感悬浮底部导航栏（纯 Dart 自绘近似 HDS 效果）。
+  Widget _buildOhosGlowTabBar({
+    required List<NavDestination> destinations,
+    required NavDestination activeDest,
+  }) {
+    final currentIndex = destinations.indexOf(activeDest);
+    return HarmonyImmersiveGlowNavigationBar(
+      currentIndex: currentIndex >= 0 ? currentIndex : 0,
+      onTap: (index) {
+        if (index >= 0 && index < destinations.length) {
+          _selectDestination(destinations[index]);
+        }
+      },
+      materialLevel: HarmonyGlowMaterialLevel.gentle,
+      items: destinations
+          .map(
+            (dest) => HarmonyGlowNavigationItem(
+              icon: Icon(dest.outlinedIcon),
+              activeIcon: Icon(dest.icon),
+              label: dest.label,
+            ),
+          )
+          .toList(growable: false),
+    );
+  }
+
   Widget _buildMobileBottomBar({
     required List<NavDestination> destinations,
     required NavDestination activeDest,
@@ -642,12 +824,53 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     );
   }
 
+  Widget _buildMobileLeftRail({
+    required List<NavDestination> destinations,
+    required NavDestination activeDest,
+    required Color barSurface,
+    required Color onBarSurface,
+    required Color selectedSurface,
+  }) {
+    return Material(
+      elevation: 0,
+      color: barSurface,
+      child: SafeArea(
+        right: false,
+        child: SizedBox(
+          width: 76,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                for (final dest in destinations)
+                  Expanded(
+                    child: Center(
+                      child: _MobileNavItem(
+                        icon: _mobileIcon(dest, selected: dest == activeDest),
+                        label: _mobileLabel(dest),
+                        selected: dest == activeDest,
+                        onColor: onBarSurface,
+                        selectedColor: selectedSurface,
+                        onTap: () => _selectDestination(dest),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final viewOnly = ref.watch(settingsProvider).workMode == 'view';
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final compact = isCompactLayout(context);
+    final useMobileMenu = isMobilePlatform;
     final tones = Theme.of(context).backgrounds;
     final railSurface = tones.navigationSurface;
     final railOnSurface = colorScheme.onSurface;
@@ -657,15 +880,23 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     final destFlagDisabled = !_isDestEnabled(_currentDest);
     final effectiveDest =
         destFlagDisabled ||
-            (compact &&
+            (useMobileMenu &&
                 (_currentDest == NavDestination.forwarders ||
                     _currentDest == NavDestination.grades))
-        ? (compact && _currentDest == NavDestination.grades
+        ? (useMobileMenu && _currentDest == NavDestination.grades
               ? NavDestination.planning
               : NavDestination.dashboard)
         : _currentDest;
     final showMobileNav =
+        useMobileMenu &&
         compact &&
+        _welcomePhase == 'main' &&
+        !_forceReloginRequired &&
+        !_reauthRequired &&
+        featureEnabled(FeatureGateService.flag1051SideNav);
+    final showMobileLeftRail =
+        useMobileMenu &&
+        !compact &&
         _welcomePhase == 'main' &&
         !_forceReloginRequired &&
         !_reauthRequired &&
@@ -687,18 +918,29 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: overlayStyle,
       child: Scaffold(
+        extendBody: (Platform.isIOS || isOhosPlatform) && showMobileNav,
         // 自绘标题栏已移除：内容直接铺满整个窗口，
         // Windows 的最小化/最大化/关闭改为右上角悬浮胶囊（WindowControlsOverlay），
         // 窗口拖拽由顶部透明拖拽带（WindowDragStrip）接管；
         // macOS 不使用这两个浮层，继续走系统原生红绿灯与原生拖拽。
         bottomNavigationBar: showMobileNav
-            ? _buildMobileBottomBar(
-                destinations: mobileDests,
-                activeDest: effectiveDest,
-                barSurface: railSurface,
-                onBarSurface: railOnSurface,
-                selectedSurface: selectedSurface,
-              )
+            ? (Platform.isIOS
+                  ? _buildIosLiquidTabBar(
+                      destinations: mobileDests,
+                      activeDest: effectiveDest,
+                    )
+                  : isOhosPlatform
+                  ? _buildOhosGlowTabBar(
+                      destinations: mobileDests,
+                      activeDest: effectiveDest,
+                    )
+                  : _buildMobileBottomBar(
+                      destinations: mobileDests,
+                      activeDest: effectiveDest,
+                      barSurface: railSurface,
+                      onBarSurface: railOnSurface,
+                      selectedSurface: selectedSurface,
+                    ))
             : null,
         body: Stack(
           fit: StackFit.expand,
@@ -733,6 +975,27 @@ class _AppNavigationState extends ConsumerState<AppNavigation> {
                   // 7 天周期到期：强制回到统一重新认证页
                   : _reauthRequired
                   ? ReauthPage(onCompleted: _onReauthCompleted)
+                  : showMobileLeftRail
+                  ? Row(
+                      children: [
+                        _buildMobileLeftRail(
+                          destinations: mobileDests,
+                          activeDest: effectiveDest,
+                          barSurface: railSurface,
+                          onBarSurface: railOnSurface,
+                          selectedSurface: selectedSurface,
+                        ),
+                        Expanded(
+                          child: effectiveDest == NavDestination.services ||
+                                  effectiveDest == NavDestination.dashboard
+                              ? EmbeddedContentNavigator(
+                                  key: ValueKey(effectiveDest),
+                                  child: _buildPage(effectiveDest),
+                                )
+                              : _buildPage(effectiveDest),
+                        ),
+                      ],
+                    )
                   : compact
                   ? (effectiveDest == NavDestination.services ||
                             effectiveDest == NavDestination.dashboard

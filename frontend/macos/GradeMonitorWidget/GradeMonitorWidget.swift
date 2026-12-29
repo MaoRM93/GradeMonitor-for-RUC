@@ -117,9 +117,16 @@ struct GradeMonitorWidgetEntryView: View {
         Spacer(minLength: 0)
         HStack {
           Spacer()
-          Text(emptyMessage)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(.secondary)
+          VStack(spacing: 4) {
+            Image("empty_schedule")
+              .resizable()
+              .scaledToFit()
+              .frame(width: 56, height: 54)
+            Text(emptyMessage == "暂无后续日程" ? "今天似乎没有日程安排" : emptyMessage)
+              .font(.system(size: 13, weight: .medium))
+              .foregroundStyle(.secondary)
+              .multilineTextAlignment(.center)
+          }
           Spacer()
         }
         Spacer(minLength: 0)

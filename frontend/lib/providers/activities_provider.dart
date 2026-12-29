@@ -274,6 +274,7 @@ class ActivityController extends StateNotifier<ActivityState> {
       _moreAvailable = result.activities.length >= 12 &&
           result.activities.length < result.totalCount;
       final merged = _applyLocalFlags(result.activities);
+      _pruneExpiredWaitlist(merged, result.myActivities, isPartial: result.partial);
       final nextSub = _syncJoined(state.subscription, result.myActivities, merged);
       _persist(activities: merged, myItems: result.myActivities, scores: result.scores, sub: nextSub);
       state = state.copyWith(
@@ -392,35 +393,104 @@ class ActivityController extends StateNotifier<ActivityState> {
     state = state.copyWith(subscription: sub);
   }
 
+  static int _waitlistSeq = 0;
+
   Map<String, WaitlistEntry> get waitlistItems =>
       service.store.readBackgroundState().waitlistItems;
+
+  /// 自动清理已开始或已确认报名的活动候补，释放候补名额。
+  /// 分页列表未包含某候补活动时不得直接删除，避免误删后续页或网络异常时的候补。
+  void _pruneExpiredWaitlist(
+    List<SchoolActivity> activities,
+    List<MyActivityItem> myItems, {
+    required bool isPartial,
+  }) {
+    final bg = service.store.readBackgroundState();
+    if (bg.waitlistItems.isEmpty) return;
+    final now = service.clock();
+    final byAid = <String, SchoolActivity>{
+      for (final a in activities) a.aid: a,
+    };
+    final confirmedMyAids = <String>{
+      for (final m in myItems)
+        if (isConfirmedMyActivityStatus(m.statusName)) m.aid,
+    };
+    final toRemove = <String, WaitlistEntry>{};
+
+    for (final entry in bg.waitlistItems.entries) {
+      final aid = entry.key;
+      final activity = byAid[aid];
+      if (!isPartial && confirmedMyAids.contains(aid)) {
+        toRemove[aid] = entry.value;
+      } else if (activity != null) {
+        final start = activity.startTime;
+        if (start != null && !start.isAfter(now)) {
+          toRemove[aid] = entry.value;
+        }
+      }
+    }
+
+    if (toRemove.isNotEmpty) {
+      service.store.updateBackgroundState((latestBg) {
+        final next = Map<String, WaitlistEntry>.from(latestBg.waitlistItems);
+        var removedAny = false;
+        for (final entry in toRemove.entries) {
+          final current = next[entry.key];
+          if (current != null &&
+              current.entryId == entry.value.entryId &&
+              current.addedAt == entry.value.addedAt) {
+            next.remove(entry.key);
+            removedAny = true;
+          }
+        }
+        return removedAny ? latestBg.copyWith(waitlistItems: next) : latestBg;
+      });
+    }
+  }
+
+  void pruneWaitlistForTest({
+    required List<SchoolActivity> activities,
+    required List<MyActivityItem> myItems,
+    required bool isPartial,
+  }) =>
+      _pruneExpiredWaitlist(activities, myItems, isPartial: isPartial);
 
   bool isWaitlistOn(String aid) => waitlistItems.containsKey(aid);
 
   bool addWaitlist(SchoolActivity activity) {
-    final bg = service.store.readBackgroundState();
-    if (bg.waitlistItems.containsKey(activity.aid)) return true;
-    if (bg.waitlistItems.length >= ActivityBackgroundState.maxWaitlistCount) {
-      return false;
+    var added = false;
+    service.store.updateBackgroundState((bg) {
+      if (bg.waitlistItems.containsKey(activity.aid)) {
+        added = true;
+        return bg;
+      }
+      if (bg.waitlistItems.length >= ActivityBackgroundState.maxWaitlistCount) {
+        return bg;
+      }
+      final addedAt = service.clock().toUtc();
+      final next = Map<String, WaitlistEntry>.from(bg.waitlistItems);
+      next[activity.aid] = WaitlistEntry(
+        aid: activity.aid,
+        name: activity.name,
+        lastState: RegistrationState.full,
+        addedAt: addedAt,
+        entryId: '${addedAt.microsecondsSinceEpoch}_${++_waitlistSeq}',
+      );
+      added = true;
+      return bg.copyWith(waitlistItems: next);
+    });
+    if (added) {
+      setReminder(activity.aid, enabled: true);
     }
-    final next = Map<String, WaitlistEntry>.from(bg.waitlistItems);
-    next[activity.aid] = WaitlistEntry(
-      aid: activity.aid,
-      name: activity.name,
-      lastState: RegistrationState.full,
-      addedAt: service.clock().toUtc(),
-    );
-    service.store.writeBackgroundState(bg.copyWith(waitlistItems: next));
-    setReminder(activity.aid, enabled: true);
-    return true;
+    return added;
   }
 
   void removeWaitlist(String aid) {
-    final bg = service.store.readBackgroundState();
-    if (bg.waitlistItems.containsKey(aid)) {
+    service.store.updateBackgroundState((bg) {
+      if (!bg.waitlistItems.containsKey(aid)) return bg;
       final next = Map<String, WaitlistEntry>.from(bg.waitlistItems)..remove(aid);
-      service.store.writeBackgroundState(bg.copyWith(waitlistItems: next));
-    }
+      return bg.copyWith(waitlistItems: next);
+    });
     if (isReminderOn(aid)) {
       setReminder(aid, enabled: false);
     }
@@ -478,12 +548,12 @@ class ActivityController extends StateNotifier<ActivityState> {
       } else {
         joined.add(activity.aid);
         reminders.remove(activity.aid);
-        final bg = service.store.readBackgroundState();
-        if (bg.waitlistItems.containsKey(activity.aid)) {
+        service.store.updateBackgroundState((bg) {
+          if (!bg.waitlistItems.containsKey(activity.aid)) return bg;
           final nextWaitlist = Map<String, WaitlistEntry>.from(bg.waitlistItems)
             ..remove(activity.aid);
-          service.store.writeBackgroundState(bg.copyWith(waitlistItems: nextWaitlist));
-        }
+          return bg.copyWith(waitlistItems: nextWaitlist);
+        });
         mine.add(existing ?? MyActivityItem(
           aid: updated.aid, name: updated.name, category: updated.category,
           posterUrl: updated.posterUrl, startTime: updated.startTime, endTime: updated.endTime,
@@ -610,3 +680,19 @@ final activityControllerProvider = StateNotifierProvider<ActivityController, Act
 });
 
 final activitiesProvider = activityControllerProvider;
+
+/// 严格白名单：仅当官方“我的参与”状态明确为已确认报名/参与时返回 true。
+/// 空字符串、待审核、报名失败、未报名、已取消或未知新状态一律返回 false，避免误删候补。
+bool isConfirmedMyActivityStatus(String statusName) {
+  const confirmed = <String>{
+    '已报名',
+    '已参加',
+    '已签到',
+    '报名成功',
+    '已通过',
+    '审核通过',
+    '已发放',
+    '待参加',
+  };
+  return confirmed.contains(statusName.trim());
+}

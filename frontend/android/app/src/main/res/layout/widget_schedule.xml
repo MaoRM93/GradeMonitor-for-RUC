@@ -53,15 +53,31 @@
             android:listSelector="@android:color/transparent"
             android:scrollbars="none" />
 
-        <TextView
+        <LinearLayout
             android:id="@+id/widget_empty_view"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:gravity="center"
-            android:text="点击登录"
-            android:textColor="@color/widget_on_surface_secondary"
-            android:textSize="13sp"
-            android:visibility="gone" />
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/widget_empty_icon"
+                android:layout_width="64dp"
+                android:layout_height="61dp"
+                android:contentDescription="暂无日程"
+                android:src="@drawable/empty_schedule" />
+
+            <TextView
+                android:id="@+id/widget_empty_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:gravity="center"
+                android:text="点击登录"
+                android:textColor="@color/widget_on_surface_secondary"
+                android:textSize="13sp" />
+        </LinearLayout>
     </FrameLayout>
 
     <LinearLayout

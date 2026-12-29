@@ -42,6 +42,8 @@ class AppPrefsStorage {
   static const String timetableLastWeek = 'timetable_last_week';
   static const String timetableShowVacationSemesters =
       'timetable_show_vacation_semesters';
+  static const String portalHideUnavailableServices =
+      'portal_hide_unavailable_services';
   static const String updateCheckBetaUpdates = 'update_check_beta_updates';
   static const String policyPointsCache = 'policy_points_scores_v1';
   static const String activitiesLayout = 'activities_layout';

@@ -321,4 +321,28 @@ class PortalWebViewService {
       return ok;
     });
   }
+
+  /// 调用原生 Android 文件选择器 / 相机（供 `<input type="file">` 使用）。
+  /// iOS WKWebView 原生支持文件选择与拍照，无需额外桥接。
+  Future<List<String>> pickFiles({
+    required List<String> acceptTypes,
+    required bool allowMultiple,
+    required bool isCaptureEnabled,
+  }) async {
+    if (!Platform.isAndroid) return const <String>[];
+    try {
+      final result = await _channel.invokeListMethod<String>(
+        'pickFiles',
+        <String, dynamic>{
+          'acceptTypes': acceptTypes,
+          'allowMultiple': allowMultiple,
+          'isCaptureEnabled': isCaptureEnabled,
+        },
+      );
+      return result ?? const <String>[];
+    } catch (e) {
+      _logger.warning('调用系统文件选择器失败: ${e.runtimeType}');
+      return const <String>[];
+    }
+  }
 }

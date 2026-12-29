@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'android_platform_service.dart';
 import 'ios_platform_service.dart';
+import 'ohos_platform_service.dart';
 
 /// UI 层轻量本地偏好（与后端无关的显示状态）
 ///
@@ -70,6 +71,11 @@ class UiPrefsService {
       final iosDir = IosPlatformService.instance.appDataDir;
       if (iosDir == null || iosDir.isEmpty) return null;
       return '$iosDir/$_fileName';
+    }
+    if (OhosPlatformService.isSupported) {
+      final ohosDir = OhosPlatformService.instance.appDataDir;
+      if (ohosDir == null || ohosDir.isEmpty) return null;
+      return '$ohosDir/$_fileName';
     }
     if (Platform.isMacOS) {
       final home = Platform.environment['HOME'] ?? '';

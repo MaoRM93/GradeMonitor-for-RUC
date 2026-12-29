@@ -63,7 +63,17 @@ class PortalCatalogService {
   File _favoritesFile(String account) =>
       File(CacheStorage.getDataFilePath('portal_favorites_${accountKey(account)}.json'));
 
-  /// 读取当前账号缓存的目录快照；无缓存时回退到种子目录并标为非实时同步。
+  static const int currentCatalogVersion = 2;
+
+  static PortalSourceSyncStatus _parseSyncStatus(Object? raw) {
+    final name = (raw ?? '').toString();
+    for (final s in PortalSourceSyncStatus.values) {
+      if (s.name == name) return s;
+    }
+    return PortalSourceSyncStatus.never;
+  }
+
+  /// 读取当前账号缓存的目录快照；无缓存或版本过期时回退到种子目录并标为非实时同步。
   Future<PortalCatalogSnapshot> loadSnapshot({
     required String account,
     String? overrideSeedJson,
@@ -73,6 +83,7 @@ class PortalCatalogService {
       try {
         final decoded = jsonDecode(file.readAsStringSync());
         if (decoded is Map &&
+            decoded['catalogVersion'] == currentCatalogVersion &&
             decoded['accountKey'] == accountKey(account) &&
             decoded['items'] is List) {
           final items = <PortalEntry>[
@@ -89,6 +100,14 @@ class PortalCatalogService {
                       DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
               isLiveSynced: decoded['isLiveSynced'] == true,
               items: items,
+              hallFetchedAtUtc: DateTime.tryParse(
+                (decoded['hallFetchedAtUtc'] ?? '').toString(),
+              )?.toUtc(),
+              mgmtFetchedAtUtc: DateTime.tryParse(
+                (decoded['mgmtFetchedAtUtc'] ?? '').toString(),
+              )?.toUtc(),
+              hallSyncStatus: _parseSyncStatus(decoded['hallSyncStatus']),
+              mgmtSyncStatus: _parseSyncStatus(decoded['mgmtSyncStatus']),
             );
           }
         }
@@ -109,23 +128,35 @@ class PortalCatalogService {
 
   /// 使用当前已认证会话尝试实时同步门户目录权限与入口地址。
   /// 仅按 `stableKey` / `serviceNumber` / `appId` 匹配合并，严禁按列表下标匹配。
+  /// 计算与落盘分离：传入 [shouldPersist] 时仅在提交前校验通过才写盘。
   Future<PortalCatalogSnapshot> mergeLiveResponses({
     required String account,
     required List<PortalEntry> baseItems,
     required List<Map<String, dynamic>> hallApps,
     required List<Map<String, dynamic>> mgmtApps,
+    PortalCatalogSnapshot? previousSnapshot,
+    bool? hallSucceeded,
+    bool? mgmtSucceeded,
+    bool Function()? shouldPersist,
     DateTime? nowUtc,
   }) async {
+    final hallOk = hallSucceeded ?? hallApps.isNotEmpty;
+    final mgmtOk = mgmtSucceeded ?? mgmtApps.isNotEmpty;
+
     final hallByNum = <String, Map<String, dynamic>>{};
-    for (final a in hallApps) {
-      final sn = (a['serviceNumber'] ?? '').toString().trim();
-      if (sn.isNotEmpty) hallByNum[sn] = a;
+    if (hallOk) {
+      for (final a in hallApps) {
+        final sn = (a['serviceNumber'] ?? '').toString().trim();
+        if (sn.isNotEmpty) hallByNum[sn] = a;
+      }
     }
 
     final mgmtByAppId = <int, Map<String, dynamic>>{};
-    for (final a in mgmtApps) {
-      final aid = (a['appId'] as num?)?.toInt();
-      if (aid != null) mgmtByAppId[aid] = a;
+    if (mgmtOk) {
+      for (final a in mgmtApps) {
+        final aid = (a['appId'] as num?)?.toInt();
+        if (aid != null) mgmtByAppId[aid] = a;
+      }
     }
 
     final merged = <PortalEntry>[];
@@ -154,14 +185,36 @@ class PortalCatalogService {
     }
 
     final timestamp = (nowUtc ?? DateTime.now()).toUtc();
+    final nextHallAt = hallOk ? timestamp : previousSnapshot?.hallFetchedAtUtc;
+    final nextMgmtAt = mgmtOk ? timestamp : previousSnapshot?.mgmtFetchedAtUtc;
+    final nextHallStatus = hallOk
+        ? PortalSourceSyncStatus.ok
+        : (hallSucceeded == false
+            ? PortalSourceSyncStatus.failed
+            : (previousSnapshot?.hallSyncStatus ?? PortalSourceSyncStatus.never));
+    final nextMgmtStatus = mgmtOk
+        ? PortalSourceSyncStatus.ok
+        : (mgmtSucceeded == false
+            ? PortalSourceSyncStatus.failed
+            : (previousSnapshot?.mgmtSyncStatus ?? PortalSourceSyncStatus.never));
+    final overallFetchedAt = (hallOk && mgmtOk)
+        ? timestamp
+        : (previousSnapshot?.fetchedAtUtc ?? timestamp);
+
     final snapshot = PortalCatalogSnapshot(
       account: account,
       snapshotDate: timestamp.toIso8601String().substring(0, 10),
-      fetchedAtUtc: timestamp,
-      isLiveSynced: hallApps.isNotEmpty || mgmtApps.isNotEmpty,
+      fetchedAtUtc: overallFetchedAt,
+      isLiveSynced: hallOk || mgmtOk || (previousSnapshot?.isLiveSynced ?? false),
       items: merged,
+      hallFetchedAtUtc: nextHallAt,
+      mgmtFetchedAtUtc: nextMgmtAt,
+      hallSyncStatus: nextHallStatus,
+      mgmtSyncStatus: nextMgmtStatus,
     );
-    _saveSnapshot(snapshot);
+    if (shouldPersist == null || shouldPersist()) {
+      _saveSnapshot(snapshot);
+    }
     return snapshot;
   }
 
@@ -171,10 +224,15 @@ class PortalCatalogService {
       file.parent.createSync(recursive: true);
       file.writeAsStringSync(
         jsonEncode(<String, dynamic>{
+          'catalogVersion': currentCatalogVersion,
           'accountKey': accountKey(snapshot.account),
           'snapshotDate': snapshot.snapshotDate,
           'fetchedAtUtc': snapshot.fetchedAtUtc.toIso8601String(),
           'isLiveSynced': snapshot.isLiveSynced,
+          'hallFetchedAtUtc': snapshot.hallFetchedAtUtc?.toIso8601String(),
+          'mgmtFetchedAtUtc': snapshot.mgmtFetchedAtUtc?.toIso8601String(),
+          'hallSyncStatus': snapshot.hallSyncStatus.name,
+          'mgmtSyncStatus': snapshot.mgmtSyncStatus.name,
           'items': snapshot.items.map((e) => e.toJson()).toList(),
         }),
         flush: true,
@@ -434,37 +492,57 @@ class PortalCatalogService {
     ];
   }
 
-  /// 通过当前已登录的 [HttpSession] 尝试实时刷新目录（失败则返回当前缓存）。
+  /// 通过当前已登录的 [HttpSession] 尝试实时刷新目录（双来源独立容错，失败保留既有权限）。
   Future<PortalCatalogSnapshot> refreshFromSession({
     required String account,
     required HttpSession session,
+    bool Function()? shouldPersist,
   }) async {
     final current = await loadSnapshot(account: account);
+    List<Map<String, dynamic>> hallList = const <Map<String, dynamic>>[];
+    List<Map<String, dynamic>> mgmtList = const <Map<String, dynamic>>[];
+    var hallSucceeded = false;
+    var mgmtSucceeded = false;
+
     try {
       final hallResp = await session.get(
         hallCatalogEndpoint,
         timeout: const Duration(seconds: 15),
       );
+      if (hallResp.ok) {
+        hallList = parseCatalogAppList(hallResp.text);
+        hallSucceeded = hallList.isNotEmpty;
+      }
+    } catch (e) {
+      _logger.info('刷新大厅目录失败，保留既有权限: ${e.runtimeType}');
+    }
+
+    try {
       final mgmtResp = await session.get(
         mgmtCatalogEndpoint,
         timeout: const Duration(seconds: 15),
       );
-      final hallList = hallResp.ok ? parseCatalogAppList(hallResp.text) : const <Map<String, dynamic>>[];
-      final mgmtList = mgmtResp.ok ? parseCatalogAppList(mgmtResp.text) : const <Map<String, dynamic>>[];
-      final seed = await loadSeed();
-      // 目录权限与收藏分开刷新，收藏仅由首页刷新按钮请求。
-      if (hallList.isEmpty && mgmtList.isEmpty) {
-        return current;
+      if (mgmtResp.ok) {
+        mgmtList = parseCatalogAppList(mgmtResp.text);
+        mgmtSucceeded = mgmtList.isNotEmpty;
       }
-      return await mergeLiveResponses(
-        account: account,
-        baseItems: seed,
-        hallApps: hallList,
-        mgmtApps: mgmtList,
-      );
     } catch (e) {
-      _logger.info('实时刷新门户目录失败，保留本地快照: ${e.runtimeType}');
+      _logger.info('刷新管理目录失败，保留既有权限: ${e.runtimeType}');
+    }
+
+    if (!hallSucceeded && !mgmtSucceeded) {
       return current;
     }
+
+    return await mergeLiveResponses(
+      account: account,
+      baseItems: current.items,
+      previousSnapshot: current,
+      hallApps: hallList,
+      mgmtApps: mgmtList,
+      hallSucceeded: hallSucceeded,
+      mgmtSucceeded: mgmtSucceeded,
+      shouldPersist: shouldPersist,
+    );
   }
 }

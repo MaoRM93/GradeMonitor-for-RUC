@@ -201,7 +201,7 @@ internal object ScheduleWidgetSnapshotStore {
                     teachingWeek = topTeachingWeek,
                     dateWeekText = dateWeek,
                     weekdayText = weekday,
-                    emptyMessage = "暂无后续日程",
+                    emptyMessage = "今天似乎没有日程安排",
                     emptyRoute = "timetable",
                     primaryColor = primaryColor,
                     cardBackgroundColor = cardBgColor,
@@ -226,7 +226,7 @@ internal object ScheduleWidgetSnapshotStore {
                 teachingWeek = displayWeek,
                 dateWeekText = dateWeek,
                 weekdayText = weekday,
-                emptyMessage = "暂无后续日程",
+                emptyMessage = "今天似乎没有日程安排",
                 emptyRoute = "timetable",
                 primaryColor = primaryColor,
                 cardBackgroundColor = cardBgColor,
@@ -450,7 +450,7 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             views.setPendingIntentTemplate(R.id.widget_list_view, templatePendingIntent)
 
             // Empty view state & click
-            views.setTextViewText(R.id.widget_empty_view, state.emptyMessage)
+            views.setTextViewText(R.id.widget_empty_text, state.emptyMessage)
             val emptyIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra("route", state.emptyRoute)

@@ -24,6 +24,7 @@ import 'core/service/backend_service.dart';
 import 'core/service/feature_gate_service.dart';
 import 'core/service/foreground_lifecycle_coordinator.dart';
 import 'core/service/ios_platform_service.dart';
+import 'core/service/ohos_platform_service.dart';
 import 'core/service/ui_prefs_service.dart';
 import 'widgets/ios_preview_notice.dart';
 import 'core/service/nav_signal.dart';
@@ -122,6 +123,11 @@ void main(List<String> args) async {
   // iOS 端需先解析沙盒目录与 Keychain 镜像，再进行主题、日志与后端初始化。
   if (Platform.isIOS) {
     await IosPlatformService.instance.init();
+    await UiPrefsService.ensureLoaded();
+  }
+  // HarmonyOS (OHOS) 端需先解析沙箱目录与设备形态，再进行主题、日志与后端初始化。
+  if (isOhosPlatform) {
+    await OhosPlatformService.instance.init();
     await UiPrefsService.ensureLoaded();
   }
 

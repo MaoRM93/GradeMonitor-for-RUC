@@ -357,6 +357,121 @@ final class IosQrBridge: NSObject, UIImagePickerControllerDelegate, UINavigation
   }
 }
 
+/// iOS 26+/27+ 原生液态玻璃底栏 PlatformView（`com.grademonitor.app/ios_tab_bar`）。
+final class IosLiquidTabBarFactory: NSObject, FlutterPlatformViewFactory {
+  static let viewType = "com.grademonitor.app/ios_tab_bar"
+  private let messenger: FlutterBinaryMessenger
+
+  init(messenger: FlutterBinaryMessenger) {
+    self.messenger = messenger
+    super.init()
+  }
+
+  func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
+    return FlutterStandardMessageCodec.sharedInstance()
+  }
+
+  func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?) -> FlutterPlatformView {
+    return IosLiquidTabBarView(frame: frame, viewId: viewId, args: args, messenger: messenger)
+  }
+}
+
+final class IosLiquidTabBarView: NSObject, FlutterPlatformView, UITabBarDelegate {
+  private let container = UIView()
+  private let tabBar = UITabBar()
+  private let channel: FlutterMethodChannel
+  private var itemIds: [String] = []
+
+  init(frame: CGRect, viewId: Int64, args: Any?, messenger: FlutterBinaryMessenger) {
+    channel = FlutterMethodChannel(
+      name: "\(IosLiquidTabBarFactory.viewType)_\(viewId)",
+      binaryMessenger: messenger
+    )
+    super.init()
+    container.frame = frame
+    container.backgroundColor = .clear
+    container.isOpaque = false
+
+    tabBar.delegate = self
+    tabBar.isTranslucent = true
+    tabBar.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(tabBar)
+    NSLayoutConstraint.activate([
+      tabBar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+      tabBar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      tabBar.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+    ])
+
+    if #available(iOS 26.0, *) {
+      // iOS 26+（含 iOS 27 及更高版本）原生 Liquid Glass 材质与动态折射效果
+      let appearance = UITabBarAppearance()
+      appearance.configureWithDefaultBackground()
+      tabBar.standardAppearance = appearance
+      tabBar.scrollEdgeAppearance = appearance
+    }
+
+    if let dict = args as? [String: Any] {
+      applyItems(dict)
+    }
+
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+      let dict = call.arguments as? [String: Any] ?? [:]
+      switch call.method {
+      case "update":
+        self.applyItems(dict)
+        result(true)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  func view() -> UIView {
+    return container
+  }
+
+  private func applyItems(_ dict: [String: Any]) {
+    let rawItems = dict["items"] as? [[String: Any]] ?? []
+    let selectedId = dict["selectedId"] as? String ?? ""
+    let newIds = rawItems.enumerated().map { idx, item in
+      item["id"] as? String ?? "\(idx)"
+    }
+    if newIds != itemIds {
+      var built: [UITabBarItem] = []
+      for (idx, item) in rawItems.enumerated() {
+        let label = item["label"] as? String ?? ""
+        let symbol = item["symbol"] as? String ?? "square.grid.2x2"
+        let selectedSymbol = item["selectedSymbol"] as? String ?? symbol
+        let barItem = UITabBarItem(
+          title: label,
+          image: UIImage(systemName: symbol),
+          selectedImage: UIImage(systemName: selectedSymbol)
+        )
+        barItem.tag = idx
+        built.append(barItem)
+      }
+      itemIds = newIds
+      tabBar.items = built
+    }
+    if let selIdx = itemIds.firstIndex(of: selectedId),
+       let currentItems = tabBar.items,
+       selIdx < currentItems.count,
+       tabBar.selectedItem !== currentItems[selIdx] {
+      tabBar.selectedItem = currentItems[selIdx]
+    }
+  }
+
+  func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
+    let idx = item.tag
+    guard idx >= 0 && idx < itemIds.count else { return }
+    channel.invokeMethod("onSelect", arguments: itemIds[idx])
+  }
+}
+
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   override func application(
@@ -373,5 +488,11 @@ final class IosQrBridge: NSObject, UIImagePickerControllerDelegate, UINavigation
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     IosPlatformBridge.register(with: engineBridge.applicationRegistrar.messenger())
     IosQrBridge.register(with: engineBridge.applicationRegistrar.messenger())
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "IosLiquidTabBarPlugin") {
+      registrar.register(
+        IosLiquidTabBarFactory(messenger: registrar.messenger()),
+        withId: IosLiquidTabBarFactory.viewType
+      )
+    }
   }
 }

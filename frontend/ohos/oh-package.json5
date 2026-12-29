@@ -1,0 +1,13 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "grademonitor_ohos",
+  "version": "112.0.0",
+  "description": "GradeMonitor native HarmonyOS host project",
+  "main": "",
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@ohos/flutter_ohos": "file:./har/flutter.har"
+  },
+  "devDependencies": {}
+}

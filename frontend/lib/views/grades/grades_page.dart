@@ -619,11 +619,8 @@ class _GradesPageState extends ConsumerState<GradesPage> {
                         children: [
                           actionButtons,
                           if (hasScope) ...[
-                            const Spacer(),
-                            SizedBox(
-                              width: rightControlWidth,
-                              child: scopeDropdown,
-                            ),
+                            const SizedBox(width: 8),
+                            Expanded(child: scopeDropdown),
                           ],
                         ],
                       ),

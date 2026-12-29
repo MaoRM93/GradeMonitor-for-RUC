@@ -8,11 +8,11 @@
 [Setup]
 AppId={{7B8A9C0D-1E2F-3A4B-5C6D-7E8F9A0B1C2D}
 AppName=GradeMonitor
-AppVersion=109.0.0.214
+AppVersion=112.0.0.100
 AppPublisher=GradeMonitor
-AppVerName=GradeMonitor Ver.109.0.0.214
-VersionInfoVersion=109.0.0.214
-VersionInfoProductVersion=109.0.0.214
+AppVerName=GradeMonitor Ver.112.0.0.100
+VersionInfoVersion=112.0.0.100
+VersionInfoProductVersion=112.0.0.100
 VersionInfoProductName=GradeMonitor
 VersionInfoCompany=GradeMonitor
 DefaultDirName={localappdata}\Programs\GradeMonitor
@@ -20,7 +20,7 @@ DefaultGroupName=GradeMonitor
 DisableProgramGroupPage=yes
 OutputDir=..\dist
 ; 全平台统一命名规范：GradeMonitor_xxx.x.x.xxx_<OS>_<Platform>.dmg/exe/apk
-OutputBaseFilename=GradeMonitor_109.0.0.214_Windows_x64
+OutputBaseFilename=GradeMonitor_112.0.0.100_Windows_x64
 SetupIconFile=..\frontend\assets\app_icon.ico
 UninstallDisplayIcon={app}\grademonitor.exe
 Compression=lzma2
